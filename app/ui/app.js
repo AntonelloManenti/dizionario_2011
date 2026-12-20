@@ -705,9 +705,15 @@ window.sendAiChat = async function() {
       return;
     }
     chatHistory.push({ role: 'assistant', content: data.text });
+    const formatProv = (name, model) => {
+      if (!model) return name || '';
+      if (name && name.includes(model)) return name;
+      return `${name} (${model})`;
+    };
+    const usedLabel = formatProv(data.used_provider_name, data.used_model);
     const fb = data.used_fallback
-      ? `Fallback da ${data.fallback_from} → ${data.used_provider_name} (${data.used_model})`
-      : `${data.used_provider_name} (${data.used_model})`;
+      ? `Fallback da ${data.fallback_from} → ${usedLabel}`
+      : usedLabel;
     const dbCount = Number(data.db_context_count ?? 0);
     const dbNote = data.db_context_summary
       ? `Contesto: ${data.db_context_summary}`

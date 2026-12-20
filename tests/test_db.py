@@ -235,6 +235,22 @@ class TestDatabase(unittest.TestCase):
             self.assertEqual(res["row_count"], 1)
             self.assertEqual(res["rows"][0]["titolo_it"], "La dolce vita")
 
+    def test_direct_id_lookup_returns_full_review(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "id.db"
+            _create_sample_db(db)
+            long_rev = "Recensione molto lunga " * 40
+            conn = sqlite3.connect(str(db))
+            conn.execute("UPDATE films SET recensione = ? WHERE id = 1", (long_rev,))
+            conn.commit()
+            conn.close()
+
+            for q in ("riassumi id1", "id 1", "#1", "scheda 1"):
+                rag = retrieve_ai_rag_context(db, q, limit=10, review_chars=100)
+                self.assertEqual(rag["mode"], "id_lookup")
+                self.assertEqual(len(rag["cards"]), 1)
+                self.assertEqual(rag["cards"][0]["recensione"], long_rev)
+
 
 if __name__ == "__main__":
     unittest.main()

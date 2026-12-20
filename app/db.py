@@ -573,6 +573,31 @@ def retrieve_ai_rag_context(
     try:
         cur = conn.cursor()
 
+        # Direct ID lookup mode (e.g. "id8905", "id 8905", "#8905", "scheda 8905") -> full untruncated review
+        id_match = re.search(r"(?:\bid\s*|#|scheda\s+)(\d{1,6})\b", q, re.IGNORECASE)
+        if id_match:
+            target_id = int(id_match.group(1))
+            cur.execute(
+                """
+                SELECT f.id, f.titolo_it, f.titolo_orig, f.stelle, f.anno, f.paese, f.colore,
+                       f.durata_min, f.regista, f."cast", f.recensione
+                FROM films f
+                WHERE f.id = ?
+                """,
+                (target_id,),
+            )
+            row = cur.fetchone()
+            cards = [dict(row)] if row else []
+            summary = f"Scheda ID {target_id}: {cards[0].get('titolo_it') or ''}" if cards else f"Scheda ID {target_id} non trovata"
+            return {
+                "mode": "id_lookup",
+                "entities": [],
+                "cards": cards,
+                "compact_list": [],
+                "summary": summary,
+                "total_cards": len(cards),
+            }
+
         # Multi-entity comparison mode: dedicated SQL stats + balanced cards per entity
         if len(comp_entities) >= 2:
             per_entity = max(3, limit // len(comp_entities))
@@ -888,13 +913,16 @@ def execute_readonly_sql(
         fetched = cur.fetchmany(100)
         columns = [desc[0] for desc in (cur.description or [])]
 
+        is_single_id_query = len(fetched) == 1 and bool(re.search(r"\bWHERE\b.*\bid\s*=\s*\d+", safe_sql, re.IGNORECASE))
+        effective_rev_chars = max(review_chars, 8000) if is_single_id_query else review_chars
+
         rows: list[dict[str, Any]] = []
         total_len = 0
         truncated = False
         for r in fetched:
             d = dict(r)
             if "recensione" in d and isinstance(d["recensione"], str):
-                d["recensione"] = _truncate_clean(d["recensione"], review_chars)
+                d["recensione"] = _truncate_clean(d["recensione"], effective_rev_chars)
             row_len = sum(len(str(v or "")) for v in d.values()) + 20
             if rows and total_len + row_len > max_chars:
                 truncated = True

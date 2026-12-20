@@ -68,6 +68,7 @@ def build_text_to_sql_prompts(
         "REGOLE QUERY:\n"
         "- Usa solo le colonne reali: id, titolo_it, stelle, titolo_orig, paese, anno, colore, durata_min, regista, \"cast\", recensione.\n"
         "- Quota sempre \"cast\" con i doppi apici.\n"
+        "- Se l'utente cita un ID numerico (es. id8905, id 8905, #8905, scheda 8905), usa WHERE id = 8905 includendo la colonna recensione.\n"
         "- Per ricerche su regista/attore/titolo usa LIKE '%nome%' (es. regista LIKE '%Scorsese%').\n"
         "- Per elenchi o filmografie in ordine cronologico, seleziona solo colonne compatte "
         "(anno, titolo_it, titolo_orig, stelle, durata_min, paese) senza recensione, ordinando per anno ASC (o DESC se richiesto dal più recente) con LIMIT 100.\n"
