@@ -75,6 +75,8 @@ def build_text_to_sql_prompts(
         "- Per confronti tra soggetti, usa aggregazioni (COUNT(*), ROUND(AVG(stelle), 2), MIN(stelle), MAX(stelle)) "
         "oppure UNION ALL tra sotto-query.\n"
         "- Per ricerche testuali nelle recensioni usa LIKE '%parola%' oppure JOIN films_fts ON films.id = films_fts.rowid WHERE films_fts MATCH '...'.\n"
+        "- Per domande sulla lunghezza della recensione ('recensione più lunga' o 'più corta'), usa SEMPRE LENGTH(recensione) e MAI MAX(recensione) né durata_min.\n"
+        "  Esempio 'recensione più lunga': SELECT id, titolo_it, anno, regista, stelle, LENGTH(recensione) AS lunghezza_caratteri, recensione FROM films WHERE recensione IS NOT NULL AND recensione != '' ORDER BY LENGTH(recensione) DESC LIMIT 1\n"
         "- Usa sempre un LIMIT <= 100."
     )
     user_parts = [f"Schema database:\n{schema_text}"]

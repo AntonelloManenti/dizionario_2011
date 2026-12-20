@@ -490,7 +490,20 @@ mark {
   white-space: pre-wrap;
 }
 .chat-msg.user { background: #dbeafe; color: #0f172a; align-self: flex-end; max-width: 85%; }
-.chat-msg.ai { background: #ffffff; border: 1px solid var(--border-light); color: #0f172a; align-self: flex-start; max-width: 95%; }
+.chat-msg.ai { background: #ffffff; border: 1px solid var(--border-light); color: #0f172a; align-self: flex-start; max-width: 95%; white-space: normal; }
+.md-body { line-height: 1.55; }
+.md-list { margin: 4px 0 6px 18px; padding: 0; }
+.md-list li { margin-bottom: 3px; }
+.md-h { font-weight: 800; margin: 6px 0 3px; color: var(--text); }
+.md-gap { height: 6px; }
+.md-inline {
+  background: var(--surface-chip);
+  border: 1px solid var(--border-light);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.86em;
+}
 .chat-meta { font-size: 0.78rem; color: var(--muted); margin-top: 4px; }
 
 .provider-row {

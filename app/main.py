@@ -6,6 +6,7 @@ import argparse
 import json
 import mimetypes
 import os
+import re
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -48,6 +49,13 @@ def _get_ui_dir() -> Path:
     if UI_DIR.is_dir():
         return UI_DIR
     return get_resource_root() / "app" / "ui"
+
+
+def _get_assets_dir() -> Path:
+    local_assets = Path(__file__).resolve().parent.parent / "assets"
+    if local_assets.is_dir():
+        return local_assets
+    return get_resource_root() / "assets"
 
 
 class AppContext:
@@ -108,6 +116,14 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
         def do_GET(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
+
+            if path == "/icon.png":
+                icon_path = _get_assets_dir() / "icon.png"
+                if not icon_path.is_file():
+                    self._send_json({"error": "Icona non trovata"}, 404)
+                    return
+                self._send_bytes(icon_path.read_bytes(), "image/png")
+                return
 
             if path in ("/", "/index.html", "/styles.css", "/app.js"):
                 filename = "index.html" if path in ("/", "/index.html") else path.lstrip("/")
@@ -329,8 +345,13 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         self._send_json({"ok": False, "cancelled": True, "error": "Richiesta interrotta dall'utente."})
                         return
 
-                    # Use deterministic Python/FTS5 pipeline as fallback if Text-to-SQL failed or returned 0 rows
-                    use_fallback_rag = sql_res is None or sql_res.get("row_count", 0) == 0
+                    # Use deterministic Python/FTS5 pipeline as fallback if Text-to-SQL failed, returned 0 rows,
+                    # or missed LENGTH(recensione) on a review-length question
+                    asks_rev_len = bool(
+                        re.search(r"\brecension[ei]\s+pi[uù]\s+(?:lung|cort)", last_user_msg, re.IGNORECASE)
+                    )
+                    bad_len_sql = asks_rev_len and ("length(recensione)" not in executed_sql.lower())
+                    use_fallback_rag = sql_res is None or sql_res.get("row_count", 0) == 0 or bad_len_sql
                     if use_fallback_rag:
                         rag_ctx = retrieve_ai_rag_context(
                             ctx.db_path, last_user_msg, limit=ctx_limit, review_chars=rev_chars

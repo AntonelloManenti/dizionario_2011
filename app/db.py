@@ -573,6 +573,49 @@ def retrieve_ai_rag_context(
     try:
         cur = conn.cursor()
 
+        # Direct review length lookup (e.g. "recensione più lunga", "recensioni più lunghe", "recensione più corta")
+        len_match = re.search(
+            r"\brecension[ei]\s+pi[uù]\s+(lung[ah]e?|cort[ah]e?)\b", q, re.IGNORECASE
+        )
+        if len_match:
+            is_short = len_match.group(1).lower().startswith("cort")
+            dir_sql = "ASC" if is_short else "DESC"
+            num_m = re.search(r"\b(\d{1,2})\b", q)
+            if num_m:
+                top_n = max(1, min(20, int(num_m.group(1))))
+            elif re.search(r"\brecensioni\b", q, re.IGNORECASE):
+                top_n = 5
+            else:
+                top_n = 1
+            cur.execute(
+                f"""
+                SELECT f.id, f.titolo_it, f.titolo_orig, f.stelle, f.anno, f.paese, f.colore,
+                       f.durata_min, f.regista, f."cast",
+                       LENGTH(f.recensione) AS lunghezza_caratteri, f.recensione
+                FROM films f
+                WHERE f.recensione IS NOT NULL AND f.recensione != ''
+                ORDER BY LENGTH(f.recensione) {dir_sql}
+                LIMIT ?
+                """,
+                (top_n,),
+            )
+            len_cards = []
+            for r in cur.fetchall():
+                d = dict(r)
+                if top_n > 1:
+                    d["recensione"] = _truncate_clean(d.get("recensione"), review_chars)
+                len_cards.append(d)
+            label_adj = "corta" if is_short else "lunga"
+            chars_info = f" ({len_cards[0]['lunghezza_caratteri']} caratteri)" if len_cards else ""
+            return {
+                "mode": "review_length",
+                "entities": [],
+                "cards": len_cards,
+                "compact_list": [],
+                "summary": f"Recensione più {label_adj}{chars_info}",
+                "total_cards": len(len_cards),
+            }
+
         # Direct ID lookup mode (e.g. "id8905", "id 8905", "#8905", "scheda 8905") -> full untruncated review
         id_match = re.search(r"(?:\bid\s*|#|scheda\s+)(\d{1,6})\b", q, re.IGNORECASE)
         if id_match:
@@ -913,8 +956,8 @@ def execute_readonly_sql(
         fetched = cur.fetchmany(100)
         columns = [desc[0] for desc in (cur.description or [])]
 
-        is_single_id_query = len(fetched) == 1 and bool(re.search(r"\bWHERE\b.*\bid\s*=\s*\d+", safe_sql, re.IGNORECASE))
-        effective_rev_chars = max(review_chars, 8000) if is_single_id_query else review_chars
+        is_single_row_lookup = len(fetched) == 1
+        effective_rev_chars = max(review_chars, max_chars) if is_single_row_lookup else review_chars
 
         rows: list[dict[str, Any]] = []
         total_len = 0

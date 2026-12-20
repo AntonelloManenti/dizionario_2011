@@ -38,6 +38,59 @@ function escHtml(s) {
     .replace(/"/g, '&quot;');
 }
 
+function formatProviderLabel(name, model) {
+  const n = String(name || '').trim();
+  const m = String(model || '').trim();
+  if (!m) return n;
+  if (n && n.toLowerCase().includes(m.toLowerCase())) return n;
+  return n ? `${n} (${m})` : m;
+}
+
+function renderSafeMarkdown(md) {
+  const safe = escHtml(md || '');
+  const codeSpans = [];
+  const text = safe.replace(/`([^`\n]+)`/g, (_, code) => {
+    const idx = codeSpans.length;
+    codeSpans.push(`<code class="md-inline">${code}</code>`);
+    return `\u0000CODE${idx}\u0000`;
+  });
+
+  const formatInline = (line) => line
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^\*])\*([^\*\n]+?)\*(?!\*)/g, '$1<em>$2</em>')
+    .replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codeSpans[Number(i)]);
+
+  const lines = text.split(/\r?\n/);
+  const out = [];
+  let inList = false;
+
+  for (const rawLine of lines) {
+    const bullet = rawLine.match(/^\s*(?:\*|-|•)\s+(.+)$/);
+    if (bullet) {
+      if (!inList) {
+        out.push('<ul class="md-list">');
+        inList = true;
+      }
+      out.push(`<li>${formatInline(bullet[1])}</li>`);
+      continue;
+    }
+    if (inList) {
+      out.push('</ul>');
+      inList = false;
+    }
+    const heading = rawLine.match(/^\s*#{1,3}\s+(.+)$/);
+    if (heading) {
+      out.push(`<div class="md-h">${formatInline(heading[1])}</div>`);
+    } else if (rawLine.trim() === '') {
+      out.push('<div class="md-gap"></div>');
+    } else {
+      out.push(`<div>${formatInline(rawLine)}</div>`);
+    }
+  }
+  if (inList) out.push('</ul>');
+  return out.join('');
+}
+
 function highlight(text, q) {
   const safe = escHtml(text);
   if (!q) return safe;
@@ -465,7 +518,7 @@ window.startEditAiVerify = function(itemKey) {
     panel.innerHTML = `<div class="sub-panel">Nessun provider AI abilitato. Configuralo in <strong>Impostazioni</strong>.</div>`;
     return;
   }
-  const opts = providers.map(p => `<option value="${escHtml(p.id)}">${escHtml(p.name)} (${escHtml(p.model)})</option>`).join('');
+  const opts = providers.map(p => `<option value="${escHtml(p.id)}">${escHtml(formatProviderLabel(p.name, p.model))}</option>`).join('');
   panel.innerHTML = `
     <div class="sub-panel">
       <h3>Verifica assistita online con AI</h3>
@@ -631,7 +684,7 @@ window.openAiChat = function(itemKey = null) {
   if (providers.length === 0) {
     selectorHtml = `<div class="sub-panel">Nessun provider AI abilitato. Configuralo prima in <strong>Impostazioni</strong>.</div>`;
   } else {
-    const opts = providers.map(p => `<option value="${escHtml(p.id)}">${escHtml(p.name)} (${escHtml(p.model)})</option>`).join('');
+    const opts = providers.map(p => `<option value="${escHtml(p.id)}">${escHtml(formatProviderLabel(p.name, p.model))}</option>`).join('');
     selectorHtml = `
       <div class="edit-field" style="margin-bottom:10px;">
         <label for="chatProviderSel">Scegli quale AI avviare/usare (lazy-start)</label>
@@ -648,7 +701,7 @@ window.openAiChat = function(itemKey = null) {
     <h2 class="modal-title">Chiedi a AI</h2>
     ${ctxLabel}
     ${selectorHtml}
-    <div id="chatMessages" class="chat-box"></div>
+    <div id="chatMessages" class="chat-box" style="display:none;"></div>
     <div class="edit-field" style="display:flex;flex-direction:row;gap:8px;">
       <input id="chatInput" type="text" placeholder="Fai una domanda sui film o chiedi un confronto..." />
       <button type="button" class="btn-ai" onclick="sendAiChat()">Invia</button>
@@ -672,6 +725,7 @@ window.sendAiChat = async function() {
   const signal = activeAiController.signal;
 
   inp.value = '';
+  box.style.display = 'flex';
   chatHistory.push({ role: 'user', content: text });
   box.innerHTML += `<div class="chat-msg user">${escHtml(text)}</div>`;
   const waitEl = document.createElement('div');
@@ -705,12 +759,7 @@ window.sendAiChat = async function() {
       return;
     }
     chatHistory.push({ role: 'assistant', content: data.text });
-    const formatProv = (name, model) => {
-      if (!model) return name || '';
-      if (name && name.includes(model)) return name;
-      return `${name} (${model})`;
-    };
-    const usedLabel = formatProv(data.used_provider_name, data.used_model);
+    const usedLabel = formatProviderLabel(data.used_provider_name, data.used_model);
     const fb = data.used_fallback
       ? `Fallback da ${data.fallback_from} → ${usedLabel}`
       : usedLabel;
@@ -721,7 +770,7 @@ window.sendAiChat = async function() {
     const sqlHtml = data.executed_sql
       ? `<details class="sql-details"><summary>Query eseguita (${dbCount} righe)</summary><code class="sql-code">${escHtml(data.executed_sql)}</code></details>`
       : '';
-    waitEl.innerHTML = `${escHtml(data.text)}<div class="chat-meta">${escHtml(dbNote)} &middot; ${escHtml(fb)}</div>${sqlHtml}`;
+    waitEl.innerHTML = `<div class="md-body">${renderSafeMarkdown(data.text)}</div><div class="chat-meta">${escHtml(dbNote)} &middot; ${escHtml(fb)}</div>${sqlHtml}`;
     box.scrollTop = box.scrollHeight;
   } catch (err) {
     activeAiController = null;

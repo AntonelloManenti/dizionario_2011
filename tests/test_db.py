@@ -251,6 +251,26 @@ class TestDatabase(unittest.TestCase):
                 self.assertEqual(len(rag["cards"]), 1)
                 self.assertEqual(rag["cards"][0]["recensione"], long_rev)
 
+    def test_review_length_query_uses_length_and_preserves_full_text(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "len.db"
+            _create_sample_db(db)
+            longest = "Testo lunghissimo " * 50
+            conn = sqlite3.connect(str(db))
+            conn.execute(
+                "INSERT INTO films (titolo_it, stelle, anno, regista, recensione) VALUES (?, ?, ?, ?, ?)",
+                ("Film Lungo", 4.0, 1980, "Regista X", longest),
+            )
+            conn.commit()
+            conn.close()
+
+            rag = retrieve_ai_rag_context(db, "trovami la recensione più lunga", limit=10, review_chars=100)
+            self.assertEqual(rag["mode"], "review_length")
+            self.assertEqual(len(rag["cards"]), 1)
+            self.assertEqual(rag["cards"][0]["titolo_it"], "Film Lungo")
+            self.assertEqual(rag["cards"][0]["lunghezza_caratteri"], len(longest))
+            self.assertEqual(rag["cards"][0]["recensione"], longest)
+
 
 if __name__ == "__main__":
     unittest.main()
