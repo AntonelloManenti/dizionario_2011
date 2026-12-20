@@ -712,7 +712,10 @@ window.sendAiChat = async function() {
     const dbNote = data.db_context_summary
       ? `Contesto: ${data.db_context_summary}`
       : `Basato su ${dbCount} ${dbCount === 1 ? 'scheda' : 'schede'} di mereghetti_full.db`;
-    waitEl.innerHTML = `${escHtml(data.text)}<div class="chat-meta">${escHtml(dbNote)} &middot; ${escHtml(fb)}</div>`;
+    const sqlHtml = data.executed_sql
+      ? `<details class="sql-details"><summary>Query eseguita (${dbCount} righe)</summary><code class="sql-code">${escHtml(data.executed_sql)}</code></details>`
+      : '';
+    waitEl.innerHTML = `${escHtml(data.text)}<div class="chat-meta">${escHtml(dbNote)} &middot; ${escHtml(fb)}</div>${sqlHtml}`;
     box.scrollTop = box.scrollHeight;
   } catch (err) {
     activeAiController = null;

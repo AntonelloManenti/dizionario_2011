@@ -558,3 +558,26 @@ mark {
   color: #ffffff;
 }
 .btn-stop:hover { background: #b91c1c; }
+
+.sql-details {
+  margin-top: 6px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.sql-details summary {
+  cursor: pointer;
+  user-select: none;
+  font-weight: 600;
+}
+.sql-code {
+  display: block;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #0f172a;
+  color: #fde68a;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

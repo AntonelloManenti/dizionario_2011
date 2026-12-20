@@ -318,6 +318,9 @@ _AI_STOPWORDS = {
     "confronta", "confronto", "tra", "due", "determinato", "periodo", "regista", "registi",
     "attore", "attori", "attrice", "attrici", "titolo", "titoli", "anno", "anni", "decennio",
     "dimmi", "trova", "cerca", "elenca", "mostra", "parlami", "secondo", "mereghetti",
+    "ordine", "cronologico", "cronologica", "vecchio", "vecchi", "recente", "recenti",
+    "ultimi", "ultimo", "primo", "primi", "filmografia", "elenco", "lista",
+    "completa", "completo", "dall", "dal", "fino", "senza", "anche", "solo", "commento",
 }
 
 _PRAISE_TERMS = (
@@ -353,6 +356,26 @@ def _extract_ai_query_plan(question: str) -> dict[str, Any]:
         k in q_low for k in ("toni", "entusiast", "elog", "lode", "esaltant", "appassionat", "capolavor")
     )
 
+    # List / chronological intent
+    list_intent = any(
+        k in q_low
+        for k in (
+            "ordine cronologico",
+            "dal più vecchio",
+            "dal piu vecchio",
+            "dal più recente",
+            "dal piu recente",
+            "ultimi film",
+            "filmografia",
+            "elenco",
+            "lista",
+            "tutti i film",
+            "quali film",
+        )
+    )
+    chrono_dir = "DESC" if any(k in q_low for k in ("dal più recente", "dal piu recente", "ultimi film", "più recenti")) else "ASC"
+    wants_reviews = any(k in q_low for k in ("recension", "comment", "miglior", "peggior", "analisi", "critica"))
+
     # Years / decades
     year_min: int | None = None
     year_max: int | None = None
@@ -375,6 +398,9 @@ def _extract_ai_query_plan(question: str) -> dict[str, Any]:
     return {
         "sort_dir": sort_dir,
         "praise_intent": praise_intent,
+        "list_intent": list_intent,
+        "chrono_dir": chrono_dir,
+        "wants_reviews": wants_reviews,
         "year_min": year_min,
         "year_max": year_max,
         "tokens": tokens,
@@ -573,10 +599,70 @@ def retrieve_ai_rag_context(
 
             flat_cards = list(cards_by_id.values())
             return {
+                "mode": "comparison",
                 "entities": entities_out,
                 "cards": flat_cards,
+                "compact_list": [],
                 "summary": " + ".join(summary_parts),
                 "total_cards": len(flat_cards),
+            }
+
+        # Lightweight List / Chronological mode (up to 100 rows, no long review text unless mixed)
+        if plan["list_intent"] and plan["tokens"]:
+            subject_phrase = " ".join(plan["tokens"])
+            clauses = []
+            params: list[Any] = []
+            if plan["year_min"] is not None:
+                clauses.append("f.anno >= ?")
+                params.append(plan["year_min"])
+            if plan["year_max"] is not None:
+                clauses.append("f.anno <= ?")
+                params.append(plan["year_max"])
+            like = f"%{subject_phrase}%"
+            clauses.append('(f.regista LIKE ? OR f."cast" LIKE ? OR f.titolo_it LIKE ? OR f.titolo_orig LIKE ?)')
+            params.extend([like, like, like, like])
+            where_sql = " WHERE " + " AND ".join(clauses)
+
+            chrono_order = (
+                f"CASE WHEN f.anno IS NULL THEN 1 ELSE 0 END ASC, "
+                f"f.anno {plan['chrono_dir']}, f.titolo_it COLLATE NOCASE ASC"
+            )
+            cur.execute(
+                f"""
+                SELECT f.id, f.anno, f.titolo_it, f.titolo_orig, f.stelle, f.durata_min, f.paese, f.regista
+                FROM films f{where_sql}
+                ORDER BY {chrono_order}
+                LIMIT 100
+                """,
+                params,
+            )
+            compact_list = [dict(r) for r in cur.fetchall()]
+
+            mixed_cards: list[dict[str, Any]] = []
+            if plan["wants_reviews"] and compact_list:
+                cur.execute(
+                    f"""
+                    SELECT f.id, f.titolo_it, f.titolo_orig, f.stelle, f.anno, f.paese, f.colore,
+                           f.durata_min, f.regista, f."cast", f.recensione
+                    FROM films f{where_sql}
+                    ORDER BY {order_clause}
+                    LIMIT 4
+                    """,
+                    params,
+                )
+                for r in cur.fetchall():
+                    d = dict(r)
+                    d["recensione"] = _truncate_clean(d.get("recensione"), review_chars)
+                    mixed_cards.append(d)
+
+            order_label = "dal più recente" if plan["chrono_dir"] == "DESC" else "in ordine cronologico"
+            return {
+                "mode": "mixed_list" if mixed_cards else "list",
+                "entities": [],
+                "cards": mixed_cards,
+                "compact_list": compact_list,
+                "summary": f"Modalità elenco: {len(compact_list)} film per '{subject_phrase.title()}' {order_label}",
+                "total_cards": len(compact_list),
             }
 
         # Single-subject / general query mode
@@ -695,8 +781,10 @@ def retrieve_ai_rag_context(
             else ""
         )
         return {
+            "mode": "standard",
             "entities": entities_out,
             "cards": flat_cards,
+            "compact_list": [],
             "summary": summary,
             "total_cards": len(flat_cards),
         }
@@ -712,3 +800,114 @@ def search_for_ai_context(
 ) -> list[dict[str, Any]]:
     """Backward-compatible wrapper returning flat list of retrieved film cards."""
     return retrieve_ai_rag_context(db_path, query, limit=limit, review_chars=review_chars)["cards"]
+
+
+_FORBIDDEN_SQL_RE = re.compile(
+    r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|ATTACH|DETACH|PRAGMA|VACUUM|CREATE|REPLACE|REINDEX|TRIGGER|SAVEPOINT|RELEASE|BEGIN|COMMIT|ROLLBACK)\b",
+    re.IGNORECASE,
+)
+
+
+def validate_readonly_sql(raw_sql: str) -> str:
+    """Validate and normalize an AI-generated SQLite query for strict read-only execution."""
+    cleaned = (raw_sql or "").strip()
+    fence = re.search(r"```(?:sql)?\s*(.*?)\s*```", cleaned, flags=re.DOTALL | re.IGNORECASE)
+    if fence:
+        cleaned = fence.group(1).strip()
+
+    # Strip trailing single semicolon
+    cleaned = cleaned.rstrip("; \t\r\n")
+    if not cleaned:
+        raise ValueError("Query SQL vuota.")
+
+    if ";" in cleaned:
+        raise ValueError("Query multiple non consentite.")
+
+    if not re.match(r"^(SELECT|WITH)\b", cleaned, re.IGNORECASE):
+        raise ValueError("Sono consentite solo query di lettura SELECT o WITH.")
+
+    forbidden = _FORBIDDEN_SQL_RE.search(cleaned)
+    if forbidden:
+        raise ValueError(f"Parola chiave non consentita in sola lettura: {forbidden.group(1).upper()}")
+
+    if not re.search(r"\bLIMIT\s+\d+\b", cleaned, re.IGNORECASE):
+        cleaned = f"{cleaned} LIMIT 100"
+
+    return cleaned
+
+
+def get_schema_for_text_to_sql(db_path: Path) -> str:
+    """Return exact SQLite schema and 2 sample rows (read-only) for Text-to-SQL."""
+    schema_lines = [
+        "Tabella `films`: id (INTEGER), titolo_it (TEXT), stelle (REAL), titolo_orig (TEXT), "
+        "paese (TEXT), anno (INTEGER), colore (TEXT), durata_min (INTEGER), regista (TEXT), "
+        '"cast" (TEXT), recensione (TEXT), editato (INTEGER), verificato (INTEGER), verificato_fonte (TEXT).',
+        "Indice virtuale FTS5 `films_fts` (content='films', content_rowid='id'): "
+        'titolo_it, titolo_orig, regista, "cast", recensione, paese, anno.',
+    ]
+    if db_path.is_file():
+        conn = sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                'SELECT id, titolo_it, stelle, titolo_orig, paese, anno, colore, durata_min, regista, "cast", recensione '
+                "FROM films WHERE titolo_it IS NOT NULL AND regista IS NOT NULL LIMIT 2"
+            )
+            samples = []
+            for r in cur.fetchall():
+                d = dict(r)
+                d["recensione"] = _truncate_clean(d.get("recensione"), 120)
+                samples.append(d)
+            if samples:
+                import json
+
+                schema_lines.append("Esempi di righe:\n" + json.dumps(samples, ensure_ascii=False))
+        finally:
+            conn.close()
+    return "\n".join(schema_lines)
+
+
+def execute_readonly_sql(
+    db_path: Path,
+    raw_sql: str,
+    *,
+    max_chars: int = 8000,
+    review_chars: int = 400,
+) -> dict[str, Any]:
+    """Execute a validated SELECT/WITH query against SQLite opened strictly in read-only mode."""
+    if not db_path.is_file():
+        raise FileNotFoundError(f"Database non trovato: {db_path}")
+
+    safe_sql = validate_readonly_sql(raw_sql)
+    conn = sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        cur = conn.cursor()
+        cur.execute(safe_sql)
+        fetched = cur.fetchmany(100)
+        columns = [desc[0] for desc in (cur.description or [])]
+
+        rows: list[dict[str, Any]] = []
+        total_len = 0
+        truncated = False
+        for r in fetched:
+            d = dict(r)
+            if "recensione" in d and isinstance(d["recensione"], str):
+                d["recensione"] = _truncate_clean(d["recensione"], review_chars)
+            row_len = sum(len(str(v or "")) for v in d.values()) + 20
+            if rows and total_len + row_len > max_chars:
+                truncated = True
+                break
+            rows.append(d)
+            total_len += row_len
+
+        return {
+            "sql": safe_sql,
+            "columns": columns,
+            "rows": rows,
+            "row_count": len(rows),
+            "truncated": truncated,
+        }
+    finally:
+        conn.close()

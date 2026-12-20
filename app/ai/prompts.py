@@ -14,16 +14,18 @@ def build_chat_system_prompt(
     current_film: dict[str, Any] | None = None,
     rag_context: dict[str, Any] | None = None,
 ) -> str:
-    """Build strict grounding system prompt with aggregate stats and read-only DB cards."""
+    """Build strict grounding system prompt with aggregate stats, compact lists, and DB cards."""
     entities = (rag_context or {}).get("entities") or []
+    compact_list = (rag_context or {}).get("compact_list") or []
     parts = [
         "Sei l'assistente del dizionario cinematografico Mereghetti 2011.",
         "REGOLA TASSATIVA DI GROUNDING:",
-        "- Rispondi in italiano SOLO in base alle statistiche complessive e alle schede estratte dal database locale mereghetti_full.db fornite qui sotto.",
+        "- Rispondi in italiano SOLO in base ai dati estratti dal database locale mereghetti_full.db forniti qui sotto.",
         "- Cita sempre titolo, anno, regista e numero di stelle esattamente come riportati nel database.",
         "- Se sono presenti statistiche aggregate per un soggetto (es. totale film, media stelle, voto min/max), usa quei numeri per l'analisi complessiva e NON affermare che un regista ha solo il numero di film del campione di esempio.",
+        "- Quando ricevi un ELENCO COMPLETO compatto, DEVI riportare TUTTI i titoli forniti nell'ordine richiesto, senza fermarti ai primi 3 e senza omettere film.",
         "- NON inventare mai voti, film, registi o recensioni non presenti nel contesto fornito.",
-        "- Se le schede fornite non contengono informazioni pertinenti alla domanda, dichiaralo chiaramente senza inventare nulla.",
+        "- Se i dati forniti non contengono informazioni pertinenti alla domanda, dichiaralo chiaramente senza inventare nulla.",
         "- Puoi organizzare la risposta con elenchi o tabelle Markdown chiare.",
     ]
     if current_film:
@@ -33,12 +35,83 @@ def build_chat_system_prompt(
         stats_block = [{"soggetto": e["label"], **e["stats"]} for e in entities]
         parts.append("\n[STATISTICHE COMPLESSIVE DAL DATABASE]")
         parts.append(json.dumps(stats_block, ensure_ascii=False))
+    if compact_list:
+        lines = ["anno | titolo_it | (titolo_orig) | stelle | durata | paese"]
+        for r in compact_list:
+            orig = f"({r['titolo_orig']})" if r.get("titolo_orig") else ""
+            dur = f"{r['durata_min']}'" if r.get("durata_min") else ""
+            lines.append(
+                f"{r.get('anno') or ''} | {r.get('titolo_it') or ''} | {orig} | {r.get('stelle') or ''} | {dur} | {r.get('paese') or ''}"
+            )
+        parts.append(f"\n[ELENCO COMPLETO DAL DATABASE ({len(compact_list)} film)]")
+        parts.append("\n".join(lines))
     if db_matches:
-        parts.append(f"\n[SCHEDE DI ESEMPIO DAL DATABASE ({len(db_matches)} schede)]")
+        parts.append(f"\n[SCHEDE CON RECENSIONE ({len(db_matches)} schede)]")
         parts.append(json.dumps(db_matches, ensure_ascii=False))
-    elif not current_film:
+    elif not current_film and not compact_list:
         parts.append("\n[ESTRATTI DAL DATABASE LOCALE: 0 schede trovate]")
     return "\n".join(parts)
+
+
+def build_text_to_sql_prompts(
+    question: str,
+    schema_text: str,
+    *,
+    current_film: dict[str, Any] | None = None,
+    failed_sql: str = "",
+    error_feedback: str = "",
+) -> tuple[str, str]:
+    """Build Step 1 Text-to-SQL prompts (returns ONLY a SQLite SELECT/WITH query)."""
+    system_prompt = (
+        "Sei un generatore di query SQLite in sola lettura per il database mereghetti_full.db.\n"
+        "Restituisci ESCLUSIVAMENTE una singola query SQLite valida che inizi con SELECT o WITH (nessun commento o testo extra).\n"
+        "REGOLE QUERY:\n"
+        "- Usa solo le colonne reali: id, titolo_it, stelle, titolo_orig, paese, anno, colore, durata_min, regista, \"cast\", recensione.\n"
+        "- Quota sempre \"cast\" con i doppi apici.\n"
+        "- Per ricerche su regista/attore/titolo usa LIKE '%nome%' (es. regista LIKE '%Scorsese%').\n"
+        "- Per elenchi o filmografie in ordine cronologico, seleziona solo colonne compatte "
+        "(anno, titolo_it, titolo_orig, stelle, durata_min, paese) senza recensione, ordinando per anno ASC (o DESC se richiesto dal più recente) con LIMIT 100.\n"
+        "- Per confronti tra soggetti, usa aggregazioni (COUNT(*), ROUND(AVG(stelle), 2), MIN(stelle), MAX(stelle)) "
+        "oppure UNION ALL tra sotto-query.\n"
+        "- Per ricerche testuali nelle recensioni usa LIKE '%parola%' oppure JOIN films_fts ON films.id = films_fts.rowid WHERE films_fts MATCH '...'.\n"
+        "- Usa sempre un LIMIT <= 100."
+    )
+    user_parts = [f"Schema database:\n{schema_text}"]
+    if current_film:
+        user_parts.append(
+            f"Film attualmente aperto nella scheda: id={current_film.get('id')}, titolo_it={current_film.get('titolo_it')}, regista={current_film.get('regista')}."
+        )
+    user_parts.append(f"Domanda utente: {question}")
+    if error_feedback:
+        user_parts.append(f"La query precedente ha generato un errore SQLite.\nQuery errata: {failed_sql}\nErrore: {error_feedback}\nCorreggi e restituisci SOLO la nuova query SQLite valida.")
+    return system_prompt, "\n\n".join(user_parts)
+
+
+def build_sql_answer_prompts(
+    question: str,
+    executed_sql: str,
+    sql_result: dict[str, Any],
+    *,
+    current_film: dict[str, Any] | None = None,
+) -> tuple[str, str]:
+    """Build Step 2 grounded answer prompt using the real SQLite result."""
+    system_prompt = (
+        "Sei l'assistente del dizionario cinematografico Mereghetti 2011.\n"
+        "REGOLA TASSATIVA DI GROUNDING:\n"
+        "- Rispondi in italiano SOLO in base ai dati estratti da SQLite forniti qui sotto.\n"
+        "- Cita sempre titolo, anno, regista e numero di stelle presenti nei risultati.\n"
+        "- Se la query ha restituito un elenco o una tabella, riporta TUTTI i titoli trovati nell'ordine dei risultati senza fermarti ai primi 3.\n"
+        "- NON inventare mai voti, film o informazioni assenti dai risultati.\n"
+        "- Se i risultati sono vuoti (0 righe), dichiaralo chiaramente."
+    )
+    parts = [f"Domanda utente: {question}", f"Query SQL eseguita:\n{executed_sql}"]
+    if current_film:
+        parts.append("Film attualmente aperto:\n" + json.dumps(current_film, ensure_ascii=False))
+    parts.append(
+        f"Risultati estratti ({sql_result.get('row_count', 0)} righe):\n"
+        + json.dumps(sql_result.get("rows", []), ensure_ascii=False)
+    )
+    return system_prompt, "\n\n".join(parts)
 
 
 def build_verify_prompt(

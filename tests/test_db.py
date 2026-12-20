@@ -7,12 +7,15 @@ from pathlib import Path
 
 from app.db import (
     ensure_local_db,
+    execute_readonly_sql,
     get_film_by_id,
+    get_schema_for_text_to_sql,
     mark_film_verified,
     retrieve_ai_rag_context,
     search_films,
     search_for_ai_context,
     update_film,
+    validate_readonly_sql,
 )
 
 
@@ -174,6 +177,63 @@ class TestDatabase(unittest.TestCase):
             self.assertEqual(len(rag["entities"][1]["cards"]), 5)
             self.assertEqual(rag["total_cards"], 10)
             self.assertIn("tot. 6 film, 5 schede", rag["summary"])
+
+    def test_retrieve_ai_rag_context_chronological_list_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "list.db"
+            _create_sample_db(db)
+            conn = sqlite3.connect(str(db))
+            for i in range(15):
+                conn.execute(
+                    "INSERT INTO films (titolo_it, stelle, anno, regista, recensione) VALUES (?, ?, ?, ?, ?)",
+                    (f"Scorsese {1970 + i}", 3.5, 1970 + i, "Martin Scorsese", "Lunga recensione " * 20),
+                )
+            conn.commit()
+            conn.close()
+
+            rag = retrieve_ai_rag_context(db, "film di Scorsese in ordine cronologico", limit=10)
+            self.assertEqual(rag["mode"], "list")
+            self.assertEqual(len(rag["compact_list"]), 15)
+            self.assertEqual(rag["cards"], [])
+            years = [r["anno"] for r in rag["compact_list"]]
+            self.assertEqual(years, sorted(years))
+            self.assertIn("Modalità elenco: 15 film", rag["summary"])
+
+            rag_mixed = retrieve_ai_rag_context(
+                db, "elenco dei film di Scorsese in ordine cronologico con la recensione migliore", limit=10
+            )
+            self.assertEqual(rag_mixed["mode"], "mixed_list")
+            self.assertEqual(len(rag_mixed["compact_list"]), 15)
+            self.assertEqual(len(rag_mixed["cards"]), 4)
+
+    def test_text_to_sql_validation_and_readonly_execution(self) -> None:
+        # Reject forbidden write/admin statements and multi-statements
+        for bad in (
+            "DELETE FROM films",
+            "UPDATE films SET stelle = 4",
+            "INSERT INTO films (titolo_it) VALUES ('x')",
+            "DROP TABLE films",
+            "ALTER TABLE films ADD COLUMN x TEXT",
+            "ATTACH DATABASE 'x.db' AS x",
+            "PRAGMA table_info(films)",
+            "VACUUM",
+            "SELECT * FROM films; DROP TABLE films",
+        ):
+            with self.assertRaises(ValueError):
+                validate_readonly_sql(bad)
+
+        # Normalize fenced SQL and append LIMIT 100
+        safe = validate_readonly_sql("```sql\nSELECT anno, titolo_it FROM films ORDER BY anno ASC;\n```")
+        self.assertEqual(safe, "SELECT anno, titolo_it FROM films ORDER BY anno ASC LIMIT 100")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "ro.db"
+            _create_sample_db(db)
+            schema = get_schema_for_text_to_sql(db)
+            self.assertIn("Tabella `films`", schema)
+            res = execute_readonly_sql(db, "SELECT anno, titolo_it, stelle FROM films WHERE regista LIKE '%Fellini%'")
+            self.assertEqual(res["row_count"], 1)
+            self.assertEqual(res["rows"][0]["titolo_it"], "La dolce vita")
 
 
 if __name__ == "__main__":

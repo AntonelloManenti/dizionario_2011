@@ -16,6 +16,8 @@ from app import __version__
 from app.ai.discovery import discover_local_models, find_new_local_models
 from app.ai.prompts import (
     build_chat_system_prompt,
+    build_sql_answer_prompts,
+    build_text_to_sql_prompts,
     build_verify_prompt,
     parse_and_sanitize_ai_proposals,
 )
@@ -23,7 +25,9 @@ from app.ai.providers import call_with_fallback
 from app.config import configure_ssl_environment, get_resource_root, load_settings, save_settings
 from app.db import (
     ensure_local_db,
+    execute_readonly_sql,
     get_film_by_id,
+    get_schema_for_text_to_sql,
     mark_film_verified,
     retrieve_ai_rag_context,
     search_films,
@@ -269,7 +273,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     )
                     is_local = (chosen_prov or {}).get("kind") == "local"
                     ctx_limit = 10 if is_local else 20
-                    rev_chars = 450 if is_local else 650
+                    rev_chars = 400 if is_local else 650
+                    max_sql_chars = 6000 if is_local else 16000
 
                     current_film = get_film_by_id(ctx.db_path, int(film_id)) if film_id else None
                     last_user_msg = ""
@@ -277,16 +282,89 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         if m.get("role") == "user":
                             last_user_msg = str(m.get("content") or "")
                             break
-                    rag_ctx = retrieve_ai_rag_context(
-                        ctx.db_path, last_user_msg, limit=ctx_limit, review_chars=rev_chars
-                    )
+
+                    # Step 1: Text-to-SQL (read-only) with max 1 retry, then deterministic fallback
+                    schema_text = get_schema_for_text_to_sql(ctx.db_path)
+                    sql_res: dict[str, Any] | None = None
+                    executed_sql = ""
+                    failed_sql = ""
+                    sql_err = ""
+
+                    for attempt_idx in range(2):
+                        if cancel_ev.is_set():
+                            self._send_json({"ok": False, "cancelled": True, "error": "Richiesta interrotta dall'utente."})
+                            return
+                        sql_sys, sql_usr = build_text_to_sql_prompts(
+                            last_user_msg,
+                            schema_text,
+                            current_film=current_film,
+                            failed_sql=failed_sql,
+                            error_feedback=sql_err,
+                        )
+                        gen_res = call_with_fallback(
+                            settings,
+                            provider_id,
+                            [{"role": "user", "content": sql_usr}],
+                            system_prompt=sql_sys,
+                            cancel_event=cancel_ev,
+                        )
+                        if gen_res.get("cancelled"):
+                            self._send_json(gen_res)
+                            return
+                        if not gen_res.get("ok"):
+                            break
+                        candidate_sql = gen_res.get("text", "")
+                        try:
+                            sql_res = execute_readonly_sql(
+                                ctx.db_path, candidate_sql, max_chars=max_sql_chars, review_chars=rev_chars
+                            )
+                            executed_sql = sql_res["sql"]
+                            break
+                        except Exception as exc:
+                            failed_sql = candidate_sql
+                            sql_err = str(exc)
+                            sql_res = None
+
+                    if cancel_ev.is_set():
+                        self._send_json({"ok": False, "cancelled": True, "error": "Richiesta interrotta dall'utente."})
+                        return
+
+                    # Use deterministic Python/FTS5 pipeline as fallback if Text-to-SQL failed or returned 0 rows
+                    use_fallback_rag = sql_res is None or sql_res.get("row_count", 0) == 0
+                    if use_fallback_rag:
+                        rag_ctx = retrieve_ai_rag_context(
+                            ctx.db_path, last_user_msg, limit=ctx_limit, review_chars=rev_chars
+                        )
+                        if sql_res is not None and rag_ctx["total_cards"] == 0:
+                            # Both found 0 rows; keep valid Text-to-SQL result
+                            use_fallback_rag = False
+
+                    if not use_fallback_rag and sql_res is not None:
+                        ans_sys, ans_usr = build_sql_answer_prompts(
+                            last_user_msg, executed_sql, sql_res, current_film=current_film
+                        )
+                        ans_messages = list(messages[:-1]) + [{"role": "user", "content": ans_usr}]
+                        result = call_with_fallback(
+                            settings, provider_id, ans_messages, system_prompt=ans_sys, cancel_event=cancel_ev
+                        )
+                        result["sql_mode"] = "text_to_sql"
+                        result["executed_sql"] = executed_sql
+                        result["db_context_count"] = sql_res["row_count"]
+                        result["db_context_summary"] = f"Text-to-SQL: {sql_res['row_count']} righe estratte"
+                        self._send_json(result)
+                        return
+
+                    # Deterministic RAG fallback
                     db_matches = rag_ctx["cards"]
                     sys_prompt = build_chat_system_prompt(db_matches, current_film, rag_context=rag_ctx)
                     result = call_with_fallback(
                         settings, provider_id, messages, system_prompt=sys_prompt, cancel_event=cancel_ev
                     )
-                    matched_ids = {m.get("id") for m in db_matches}
-                    total_cards = len(db_matches) + (1 if current_film and current_film.get("id") not in matched_ids else 0)
+                    matched_ids = {m.get("id") for m in db_matches} | {c.get("id") for c in rag_ctx.get("compact_list", [])}
+                    base_count = rag_ctx.get("total_cards", len(db_matches))
+                    total_cards = base_count + (1 if current_film and current_film.get("id") not in matched_ids else 0)
+                    result["sql_mode"] = "fallback_rag"
+                    result["executed_sql"] = ""
                     result["db_context_count"] = total_cards
                     result["db_context_summary"] = rag_ctx.get("summary", "")
                     self._send_json(result)
