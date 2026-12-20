@@ -1,0 +1,184 @@
+name: Build Desktop Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: 'x64'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Inject GitHub repository for auto-updater
+        shell: pwsh
+        run: |
+          (Get-Content app/updater.py) -replace '<owner>/dizionario_2011', '${{ github.repository }}' | Set-Content app/updater.py -Encoding UTF8
+
+      - name: Build Windows x64 executable
+        run: |
+          pyinstaller --noconfirm --windowed --onedir --name dizionario_2011 `
+            --add-data "app/ui;app/ui" `
+            --add-data "data/db/mereghetti_full.db;data/db" `
+            app/main.py
+
+      - name: Build Windows Installer (.exe)
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          if (-not $ver -or $ver -eq "main" -or $ver -eq "dev") { $ver = "0.1.0" }
+          $iss = @"
+          [Setup]
+          AppName=dizionario_2011
+          AppVersion=$ver
+          DefaultDirName={autopf}\dizionario_2011
+          DefaultGroupName=dizionario_2011
+          OutputDir=dist
+          OutputBaseFilename=dizionario_2011-windows-x64-setup
+          Compression=lzma
+          SolidCompression=yes
+          ArchitecturesInstallIn64BitMode=x64compatible
+          CloseApplications=yes
+          RestartApplications=yes
+
+          [Files]
+          Source: "dist\dizionario_2011\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+          [Icons]
+          Name: "{group}\dizionario_2011"; Filename: "{app}\dizionario_2011.exe"
+          Name: "{autodesktop}\dizionario_2011"; Filename: "{app}\dizionario_2011.exe"
+          "@
+          Set-Content -Path installer.iss -Value $iss -Encoding UTF8
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
+
+      - name: Optional Windows Authenticode signing
+        if: env.WINDOWS_CERT_PFX != ''
+        env:
+          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        shell: pwsh
+        run: |
+          [IO.File]::WriteAllBytes("cert.pfx", [Convert]::FromBase64String($env:WINDOWS_CERT_PFX))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Select-Object -Last 1
+          & $signtool.FullName sign /f cert.pfx /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 dist\dizionario_2011-windows-x64-setup.exe
+          Remove-Item cert.pfx
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dizionario_2011-windows-x64
+          path: dist/dizionario_2011-windows-x64-setup.exe
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip3 install -r requirements.txt pyinstaller
+
+      - name: Inject GitHub repository for auto-updater
+        run: |
+          python3 -c "p='app/updater.py'; s=open(p).read().replace('<owner>/dizionario_2011', '${{ github.repository }}'); open(p,'w').write(s)"
+
+      - name: Build macOS arm64 (M4) app
+        run: |
+          pyinstaller --noconfirm --windowed --onedir --target-architecture arm64 \
+            --name dizionario_2011 \
+            --add-data "app/ui:app/ui" \
+            --add-data "data/db/mereghetti_full.db:data/db" \
+            app/main.py
+
+      - name: Optional macOS code signing
+        if: env.APPLE_CERTIFICATE != ''
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          echo "$APPLE_CERTIFICATE" | base64 --decode > cert.p12
+          security create-keychain -p actions build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p actions build.keychain
+          security import cert.p12 -k build.keychain -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k actions build.keychain
+          codesign --deep --force --options runtime --sign "$APPLE_SIGNING_IDENTITY" dist/dizionario_2011.app
+          rm -f cert.p12
+
+      - name: Package .dmg
+        run: |
+          mkdir -p dmg_stage
+          cp -R dist/dizionario_2011.app dmg_stage/
+          ln -s /Applications dmg_stage/Applications
+          hdiutil create -volname "dizionario_2011" -srcfolder dmg_stage -ov -format UDZO dist/dizionario_2011-macos-arm64.dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dizionario_2011-macos-arm64
+          path: dist/dizionario_2011-macos-arm64.dmg
+
+  release:
+    needs: [build-windows, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Generate latest.json updater manifest
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          WIN_FILE="artifacts/dizionario_2011-windows-x64/dizionario_2011-windows-x64-setup.exe"
+          MAC_FILE="artifacts/dizionario_2011-macos-arm64/dizionario_2011-macos-arm64.dmg"
+          WIN_SHA=$(sha256sum "$WIN_FILE" | awk '{print $1}')
+          MAC_SHA=$(sha256sum "$MAC_FILE" | awk '{print $1}')
+          PUB_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          BASE_URL="https://github.com/${{ github.repository }}/releases/download/${GITHUB_REF_NAME}"
+
+          cat > artifacts/latest.json <<EOF
+          {
+            "version": "${VERSION}",
+            "notes": "Release ${GITHUB_REF_NAME} di dizionario_2011",
+            "pub_date": "${PUB_DATE}",
+            "platforms": {
+              "windows-x86_64": {
+                "url": "${BASE_URL}/dizionario_2011-windows-x64-setup.exe",
+                "sha256": "${WIN_SHA}"
+              },
+              "macos-aarch64": {
+                "url": "${BASE_URL}/dizionario_2011-macos-arm64.dmg",
+                "sha256": "${MAC_SHA}"
+              }
+            }
+          }
+          EOF
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/dizionario_2011-windows-x64/dizionario_2011-windows-x64-setup.exe
+            artifacts/dizionario_2011-macos-arm64/dizionario_2011-macos-arm64.dmg
+            artifacts/latest.json

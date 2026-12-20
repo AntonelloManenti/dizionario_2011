@@ -1,0 +1,26 @@
+# Regole tassative di progetto — dizionario_2011
+
+## 1. Identità e target di piattaforma
+- Repository e nome pubblico del progetto: `dizionario_2011` (non usare "Mereghetti" nel nome del repository né nei titoli pubblici).
+- Target esclusivo: app desktop per **Windows (x64)** e **macOS Apple Silicon (M4 / arm64)**.
+- Nessuna piattaforma mobile prevista in questa fase.
+
+## 2. Regola tassativa Database (`data/db/mereghetti_full.db`)
+- Il file `data/db/mereghetti_full.db` (tabella `films` + indice FTS5 `films_fts`) deve essere committato e pushato **solo la prima volta** nel repository iniziale, poi non va mai più modificato né ripushato nei rilasci successivi.
+- Quando l'app locale viene aggiornata a una nuova versione, **NON deve mai riscaricare né sovrascrivere** il database locale se già presente sul dispositivo dell'utente, poiché l'utente potrebbe averlo modificato tramite `Edit`.
+- La valutazione `stelle` è quella originale presente nel database e **non va mai sostituita** da voti provenienti da siti esterni (Wikipedia, IMDb, TMDB, ecc.).
+
+## 3. Coerenza grafica
+- Qualsiasi intervento grafico, nuovo pannello, modale, bottone o stato deve essere rigorosamente coerente con la grafica generale dell'app: stessa palette, tipografia, raggi dei bordi, spaziature e stile dei bottoni.
+
+## 4. Architettura AI e verifica metadati
+- **Discovery modelli locali:** discovery automatica dei modelli AI locali al primo avvio (con selezione a checkbox) e controllo leggero per nuovi modelli alle aperture successive.
+- **Multi-provider e fallback:** le impostazioni AI devono supportare **più provider/API contemporaneamente**, sia **cloud** che **locali** (URL server/endpoint locale + eventuale API key), con una catena di **fallback configurabile**.
+- **Lazy-start AI locale:** l'AI locale **non deve mai avviarsi all'apertura dell'app**; si avvia esclusivamente *on demand* quando l'utente clicca "Chiedi a AI" e seleziona il provider.
+- **Verifica metadati:** verifica rapida dei metadati tramite API **Wikipedia/Wikidata** (esclusi sempre `recensione` e `stelle`), più modalità `Edit` manuale e verifica assistita AI (che non sovrascrive mai in autonomia, ma propone solo un diff revisionabile).
+
+## 5. Hardware locale, Branch e Manutenzione
+- **Hardware locale:** Windows CPU-only, 8 GB RAM — evitare build locali pesanti quando possono essere eseguite su GitHub Actions.
+- **Branch:** lavorare sempre su `dev`; toccare `main` esclusivamente secondo `docs/skills/release_protocol.md`.
+- **Mappa progetto:** aggiornare `PROJECT_MAP.md` ogni volta che si aggiungono, spostano o rimuovono file sorgente o configurazioni, mantenendo il file entro le **70 righe**.
+- **Comando `committa`:** seguire rigorosamente `docs/skills/release_protocol.md` (esattamente 3 opzioni cliccabili; nessun controllo o polling automatico delle build su GitHub Actions dopo il push).

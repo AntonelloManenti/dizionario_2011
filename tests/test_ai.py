@@ -1,0 +1,56 @@
+"""Unit tests for AI discovery, fallback chain, and stelle protection."""
+
+import unittest
+
+from app.ai.discovery import find_new_local_models
+from app.ai.prompts import parse_and_sanitize_ai_proposals
+from app.ai.providers import ProviderError, call_with_fallback
+
+
+class TestAI(unittest.TestCase):
+    def test_find_new_local_models_respects_known_and_ignored(self) -> None:
+        discovered = [
+            {"id": "local:ollama:llama3", "name": "Ollama (llama3)"},
+            {"id": "local:ollama:qwen2", "name": "Ollama (qwen2)"},
+            {"id": "local:ollama:mistral", "name": "Ollama (mistral)"},
+        ]
+        settings = {
+            "providers": [{"id": "local:ollama:llama3"}],
+            "ignored_local_models": ["local:ollama:qwen2"],
+        }
+        new_ones = find_new_local_models(discovered, settings)
+        self.assertEqual([m["id"] for m in new_ones], ["local:ollama:mistral"])
+
+    def test_call_with_fallback_switches_on_failure(self) -> None:
+        settings = {
+            "providers": [
+                {"id": "p1", "name": "Cloud Primary", "model": "gpt-4o", "enabled": True},
+                {"id": "p2", "name": "Ollama Local", "model": "llama3", "enabled": True},
+            ],
+            "fallback_order": ["p1", "p2"],
+        }
+
+        def fake_caller(prov, messages, system_prompt=""):
+            if prov["id"] == "p1":
+                raise ProviderError("Quota esaurita")
+            return "Risposta dal modello locale"
+
+        res = call_with_fallback(settings, "p1", [{"role": "user", "content": "ciao"}], caller=fake_caller)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["used_fallback"])
+        self.assertEqual(res["used_provider_id"], "p2")
+        self.assertEqual(res["fallback_from"], "Cloud Primary")
+
+    def test_sanitize_ai_proposals_blocks_stelle_and_recensione_by_default(self) -> None:
+        raw = '{"proposals": {"stelle": 2.0, "anno": 1963, "recensione": "Nuovo testo"}}'
+        film = {"anno": 1962, "stelle": 4.0, "recensione": "Originale"}
+        out = parse_and_sanitize_ai_proposals(raw, film, check_ocr_typos=False)
+        self.assertEqual(out["proposals"], {"anno": 1963})
+
+        out_ocr = parse_and_sanitize_ai_proposals(raw, film, check_ocr_typos=True)
+        self.assertIn("recensione", out_ocr["proposals"])
+        self.assertNotIn("stelle", out_ocr["proposals"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,941 @@
+const form = document.getElementById('searchForm');
+const input = document.getElementById('q');
+const resultsEl = document.getElementById('results');
+const heroEl = document.getElementById('hero');
+const advToggle = document.getElementById('advToggle');
+const advPanel = document.getElementById('advPanel');
+const resetBtn = document.getElementById('resetBtn');
+const mainAskAiBtn = document.getElementById('mainAskAiBtn');
+const aiSettingsBtn = document.getElementById('aiSettingsBtn');
+const modal = document.getElementById('modal');
+const modalBody = document.getElementById('modalBody');
+const modalClose = document.getElementById('modalClose');
+
+let currentItemsMap = {};
+let activeKey = null;
+let lastQuery = '';
+let currentAppVersion = '0.1.0';
+let appSettings = {
+  wizard_completed: false,
+  providers: [],
+  ignored_local_models: [],
+  fallback_order: [],
+  tmdb_api_key: '',
+  omdb_api_key: '',
+};
+let chatHistory = [];
+let chatFilmContext = null;
+
+function escHtml(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function highlight(text, q) {
+  const safe = escHtml(text);
+  if (!q) return safe;
+  const escapedQ = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return safe.replace(new RegExp(`(${escapedQ})`, 'gi'), '<mark>$1</mark>');
+}
+
+function formatStars(val) {
+  if (val === null || val === undefined || val === '') return '';
+  const num = Number(val);
+  const full = Math.floor(num);
+  const half = (num - full) >= 0.4 ? '½' : '';
+  return '★'.repeat(full) + half + ` (${num.toFixed(1)})`;
+}
+
+function cleanPersonQuery(rawName) {
+  return String(rawName || '').replace(/\[[^\]]*\]/g, '').trim();
+}
+
+function buildClickableChips(rawStr, mode, q) {
+  if (!rawStr) return '';
+  const parts = String(rawStr).split(',').map(s => s.trim()).filter(Boolean);
+  return parts.map(part => {
+    const clean = cleanPersonQuery(part);
+    const enc = encodeURIComponent(clean);
+    return `<button type="button" class="tag-link" onclick="quickSearch('${mode}', decodeURIComponent('${enc}'))">${highlight(part, q)}</button>`;
+  }).join(' ');
+}
+
+function closeModal() {
+  modal.classList.remove('open');
+}
+
+modalClose.addEventListener('click', closeModal);
+modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+
+function resetFiltersOnly() {
+  document.getElementById('starsMin').value = '';
+  document.getElementById('starsMax').value = '';
+  document.getElementById('yearMin').value = '';
+  document.getElementById('yearMax').value = '';
+  document.getElementById('durMin').value = '';
+  document.getElementById('durMax').value = '';
+  document.getElementById('colore').value = '';
+  document.getElementById('paese').value = '';
+}
+
+window.quickSearch = function(mode, value) {
+  closeModal();
+  resetFiltersOnly();
+  const cbs = document.querySelectorAll('input[name="fields"]');
+  if (mode === 'person') {
+    input.value = value;
+    cbs.forEach(cb => cb.checked = (cb.value === 'regista' || cb.value === 'cast'));
+  } else if (mode === 'year') {
+    input.value = '';
+    document.getElementById('yearMin').value = value;
+    document.getElementById('yearMax').value = value;
+    cbs.forEach(cb => cb.checked = true);
+  } else if (mode === 'country') {
+    input.value = '';
+    document.getElementById('paese').value = value;
+    cbs.forEach(cb => cb.checked = true);
+  } else if (mode === 'color') {
+    input.value = '';
+    document.getElementById('colore').value = String(value).toLowerCase().startsWith('b') ? 'b/n' : 'col';
+    cbs.forEach(cb => cb.checked = true);
+  }
+  runSearch(false);
+};
+
+advToggle.addEventListener('click', () => {
+  const open = advPanel.classList.toggle('open');
+  advToggle.textContent = open ? 'Ricerca avanzata ▴' : 'Ricerca avanzata ▾';
+});
+
+resetBtn.addEventListener('click', () => {
+  input.value = '';
+  resetFiltersOnly();
+  document.querySelectorAll('input[name="fields"]').forEach(cb => cb.checked = true);
+  resultsEl.innerHTML = '';
+  heroEl.classList.remove('compact');
+});
+
+async function runSearch(keepScroll = false) {
+  const q = input.value.trim();
+  lastQuery = q;
+  const params = new URLSearchParams();
+  if (q) params.set('q', q);
+
+  const ids = [
+    ['stars_min', 'starsMin'], ['stars_max', 'starsMax'],
+    ['year_min', 'yearMin'], ['year_max', 'yearMax'],
+    ['dur_min', 'durMin'], ['dur_max', 'durMax'],
+    ['colore', 'colore'], ['paese', 'paese'],
+  ];
+  for (const [paramName, elId] of ids) {
+    const v = document.getElementById(elId).value.trim();
+    if (v) params.set(paramName, v);
+  }
+
+  const checkedFields = Array.from(document.querySelectorAll('input[name="fields"]:checked')).map(cb => cb.value);
+  if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
+
+  heroEl.classList.add('compact');
+  currentItemsMap = {};
+
+  try {
+    const resp = await fetch('/api/search?' + params.toString());
+    const data = await resp.json();
+    if (!resp.ok || data.error) {
+      resultsEl.innerHTML = `<div class="error-msg">${escHtml(data.error || 'Errore ricerca')}</div>`;
+      return;
+    }
+    if (!data.groups || data.groups.length === 0) {
+      resultsEl.innerHTML = '<div class="empty-msg">Nessun risultato trovato.</div>';
+      return;
+    }
+
+    let html = '';
+    let idxCounter = 0;
+    for (const g of data.groups) {
+      html += `<div class="section">`;
+      html += `<div class="section-header"><span>${escHtml(g.label)}</span><span class="badge" style="background:${g.color}">${g.items.length}</span></div>`;
+      for (const f of g.items) {
+        const key = 'item_' + (idxCounter++);
+        currentItemsMap[key] = f;
+        const metaParts = [];
+        if (f.titolo_orig) metaParts.push(highlight(f.titolo_orig, q));
+        if (f.paese) metaParts.push(highlight(f.paese, q));
+        if (f.anno) metaParts.push(highlight(String(f.anno), q));
+        if (f.colore) metaParts.push(escHtml(f.colore));
+        if (f.durata_min) metaParts.push(escHtml(f.durata_min + "'"));
+
+        html += `<article class="card" style="border-left-color:${g.color}" onclick="openModal('${key}')">`;
+        html += `<div class="card-top"><h2 class="film-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2><div class="stars">${formatStars(f.stelle)}</div></div>`;
+        if (metaParts.length) html += `<div class="meta">${metaParts.join(' &middot; ')}</div>`;
+        if (f.regista) html += `<div class="meta"><strong>Regia:</strong> ${highlight(f.regista, q)}</div>`;
+        html += `</article>`;
+      }
+      html += `</div>`;
+    }
+    resultsEl.innerHTML = html;
+    if (!keepScroll) window.scrollTo({ top: 0, behavior: 'smooth' });
+  } catch (err) {
+    resultsEl.innerHTML = `<div class="error-msg">Errore locale: ${escHtml(err.message)}</div>`;
+  }
+}
+
+form.addEventListener('submit', (e) => {
+  e.preventDefault();
+  runSearch(false);
+});
+
+// ======================== SCHEDA FILM & WIKIPEDIA ========================
+function renderModalView(itemKey) {
+  const f = currentItemsMap[itemKey];
+  if (!f) return;
+  activeKey = itemKey;
+  const q = lastQuery;
+
+  const metaChips = [];
+  if (f.titolo_orig) metaChips.push(`<span>${highlight(f.titolo_orig, q)}</span>`);
+  if (f.paese) metaChips.push(`<button type="button" class="tag-link" onclick="quickSearch('country', decodeURIComponent('${encodeURIComponent(f.paese)}'))">${highlight(f.paese, q)}</button>`);
+  if (f.anno) metaChips.push(`<button type="button" class="tag-link" onclick="quickSearch('year', '${escHtml(f.anno)}')">${highlight(String(f.anno), q)}</button>`);
+  if (f.colore) metaChips.push(`<button type="button" class="tag-link" onclick="quickSearch('color', '${escHtml(f.colore)}')">${escHtml(f.colore)}</button>`);
+  if (f.durata_min) metaChips.push(`<span>${escHtml(f.durata_min + "'")}</span>`);
+
+  let badgesHtml = '';
+  if (f.editato || f.verificato) {
+    badgesHtml += '<div class="status-badges">';
+    if (f.editato) badgesHtml += '<span class="status-pill edited">Modificata manualmente</span>';
+    if (f.verificato) badgesHtml += `<span class="status-pill verified">Info verificate con ${escHtml(f.verificato_fonte || 'Wikipedia')}</span>`;
+    badgesHtml += '</div>';
+  }
+
+  let html = `
+    <div class="modal-top-actions">
+      <button type="button" class="btn-ai" onclick="openAiChat('${itemKey}')">Chiedi a AI</button>
+    </div>
+    <h2 class="modal-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
+  `;
+  if (f.stelle !== null && f.stelle !== undefined && f.stelle !== '') {
+    html += `<div class="modal-stars">${formatStars(f.stelle)}</div>`;
+  }
+  html += badgesHtml;
+  if (metaChips.length) html += `<div class="modal-meta">${metaChips.join(' &middot; ')}</div>`;
+  if (f.regista) html += `<div class="modal-meta"><strong>Regia:</strong> ${buildClickableChips(f.regista, 'person', q)}</div>`;
+  if (f.cast) html += `<div class="modal-meta"><strong>Cast:</strong> ${buildClickableChips(f.cast, 'person', q)}</div>`;
+  if (f.recensione) html += `<div class="modal-review">${highlight(f.recensione, q)}</div>`;
+
+  html += `
+    <div id="wikiPanel"></div>
+    <div class="modal-footer">
+      <button type="button" class="btn-std" onclick="verifyWikipedia('${itemKey}')">Verifica su Wikipedia</button>
+      <button type="button" class="btn-std" onclick="renderModalEdit('${itemKey}')">Edit</button>
+    </div>
+  `;
+  modalBody.innerHTML = html;
+  modal.classList.add('open');
+  modal.scrollTop = 0;
+}
+window.openModal = renderModalView;
+
+window.verifyWikipedia = async function(itemKey) {
+  const f = currentItemsMap[itemKey];
+  if (!f) return;
+  const panel = document.getElementById('wikiPanel');
+  panel.innerHTML = `<div class="sub-panel">Controllo su Wikipedia/Wikidata in corso (senza AI)...</div>`;
+
+  try {
+    const resp = await fetch('/api/verify-wiki', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: f.id }),
+    });
+    const res = await resp.json();
+    if (!res.ok || res.offline) {
+      panel.innerHTML = `<div class="sub-panel"><strong>Offline / Errore:</strong> ${escHtml(res.message || res.error || 'Impossibile verificare.')}</div>`;
+      return;
+    }
+    if (!res.found) {
+      panel.innerHTML = `<div class="sub-panel">${escHtml(res.message || 'Pagina non trovata.')}</div>`;
+      return;
+    }
+
+    if (!res.diffs || res.diffs.length === 0) {
+      if (res.film) currentItemsMap[itemKey] = res.film;
+      renderModalView(itemKey);
+      const p2 = document.getElementById('wikiPanel');
+      p2.innerHTML = `<div class="sub-panel"><strong>Info verificate con ${escHtml(res.source)}</strong> &mdash; <a href="${escHtml(res.url)}" target="_blank" rel="noopener">Apri pagina consultata</a></div>`;
+      return;
+    }
+
+    let rowsHtml = res.diffs.map((d, idx) => `
+      <div class="diff-row">
+        <strong>${escHtml(d.field)}</strong>
+        <div><small>DB:</small> ${escHtml(d.db_value ?? '(vuoto)')}</div>
+        <div><small>${escHtml(res.source)}:</small> ${escHtml(d.online_value)}</div>
+        <button type="button" class="btn-save" onclick="applyWikiField('${itemKey}', ${idx})">Accetta</button>
+      </div>
+    `).join('');
+
+    window._pendingWikiRes = res;
+    panel.innerHTML = `
+      <div class="sub-panel">
+        <h3>Confronto DB vs ${escHtml(res.source)} (<a href="${escHtml(res.url)}" target="_blank" rel="noopener">pagina consultata</a>)</h3>
+        <p style="font-size:0.85rem;color:#475569;margin:0 0 8px;">Nota: recensione e stelle restano sempre invariate.</p>
+        ${rowsHtml}
+        <div class="modal-footer" style="margin-top:10px;padding-top:10px;">
+          <button type="button" class="btn-cancel" onclick="document.getElementById('wikiPanel').innerHTML=''">Ignora</button>
+          <button type="button" class="btn-save" onclick="applyAllWiki('${itemKey}')">Accetta tutte</button>
+        </div>
+      </div>
+    `;
+  } catch (err) {
+    panel.innerHTML = `<div class="sub-panel">Errore di rete: ${escHtml(err.message)}</div>`;
+  }
+};
+
+window.applyWikiField = async function(itemKey, diffIdx) {
+  const f = currentItemsMap[itemKey];
+  const res = window._pendingWikiRes;
+  if (!f || !res || !res.diffs[diffIdx]) return;
+  const d = res.diffs[diffIdx];
+  const payload = { ...f, [d.field]: d.online_value };
+  const r = await fetch('/api/update', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await r.json();
+  if (data.ok && data.film) {
+    currentItemsMap[itemKey] = data.film;
+    res.diffs.splice(diffIdx, 1);
+    if (res.diffs.length === 0) {
+      await fetch('/api/mark-verified', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: f.id, fonte: res.source }),
+      });
+    }
+    renderModalView(itemKey);
+    runSearch(true);
+  }
+};
+
+window.applyAllWiki = async function(itemKey) {
+  const f = currentItemsMap[itemKey];
+  const res = window._pendingWikiRes;
+  if (!f || !res) return;
+  const payload = { ...f };
+  for (const d of res.diffs) {
+    payload[d.field] = d.online_value;
+  }
+  const r = await fetch('/api/update', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await r.json();
+  if (data.ok && data.film) {
+    const vr = await fetch('/api/mark-verified', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: f.id, fonte: res.source }),
+    });
+    const vdata = await vr.json();
+    currentItemsMap[itemKey] = vdata.film || data.film;
+    renderModalView(itemKey);
+    runSearch(true);
+  }
+};
+
+// ======================== EDIT & AI VERIFICA ASSISTITA ========================
+window.renderModalEdit = function(itemKey) {
+  const f = currentItemsMap[itemKey];
+  if (!f) return;
+  const starOpts = ['', '0.5', '1.0', '1.5', '2.0', '2.5', '3.0', '3.5', '4.0']
+    .map(v => {
+      const sel = (v === '' && (f.stelle === null || f.stelle === undefined)) || (v !== '' && Number(f.stelle) === Number(v)) ? 'selected' : '';
+      return `<option value="${v}" ${sel}>${v === '' ? 'Nessuno' : v + ' ★'}</option>`;
+    }).join('');
+
+  modalBody.innerHTML = `
+    <div class="modal-top-actions">
+      <button type="button" class="btn-ai" onclick="startEditAiVerify('${itemKey}')">Chiedi a AI (Verifica online)</button>
+    </div>
+    <h2 class="modal-title">Modifica scheda</h2>
+    <div id="editAiPanel"></div>
+    <div class="edit-grid">
+      <div class="edit-field full"><label for="ed_titolo_it">Titolo italiano</label><input id="ed_titolo_it" type="text" value="${escHtml(f.titolo_it)}" /></div>
+      <div class="edit-field full"><label for="ed_titolo_orig">Titolo originale</label><input id="ed_titolo_orig" type="text" value="${escHtml(f.titolo_orig)}" /></div>
+      <div class="edit-field"><label for="ed_stelle">Valutazione (stelle)</label><select id="ed_stelle">${starOpts}</select></div>
+      <div class="edit-field"><label for="ed_anno">Anno</label><input id="ed_anno" type="number" value="${escHtml(f.anno)}" /></div>
+      <div class="edit-field"><label for="ed_durata_min">Durata (minuti)</label><input id="ed_durata_min" type="number" value="${escHtml(f.durata_min)}" /></div>
+      <div class="edit-field"><label for="ed_colore">Colore</label><input id="ed_colore" type="text" value="${escHtml(f.colore)}" placeholder="col o b/n" /></div>
+      <div class="edit-field"><label for="ed_paese">Paese</label><input id="ed_paese" type="text" value="${escHtml(f.paese)}" /></div>
+      <div class="edit-field full"><label for="ed_regista">Regista</label><input id="ed_regista" type="text" value="${escHtml(f.regista)}" /></div>
+      <div class="edit-field full"><label for="ed_cast">Cast (separato da virgole)</label><input id="ed_cast" type="text" value="${escHtml(f.cast)}" /></div>
+      <div class="edit-field full"><label for="ed_recensione">Recensione</label><textarea id="ed_recensione">${escHtml(f.recensione)}</textarea></div>
+    </div>
+    <div class="modal-footer">
+      <span id="saveStatus" class="save-status"></span>
+      <button type="button" class="btn-cancel" onclick="renderModalView('${itemKey}')">Annulla</button>
+      <button type="button" class="btn-save" onclick="saveFilmEdit('${itemKey}')">Salva</button>
+    </div>
+  `;
+};
+
+window.saveFilmEdit = async function(itemKey) {
+  const f = currentItemsMap[itemKey];
+  if (!f) return;
+  const statusEl = document.getElementById('saveStatus');
+  const payload = {
+    id: f.id,
+    titolo_it: document.getElementById('ed_titolo_it').value.trim(),
+    titolo_orig: document.getElementById('ed_titolo_orig').value.trim(),
+    stelle: document.getElementById('ed_stelle').value === '' ? null : Number(document.getElementById('ed_stelle').value),
+    anno: document.getElementById('ed_anno').value.trim() === '' ? null : Number(document.getElementById('ed_anno').value.trim()),
+    durata_min: document.getElementById('ed_durata_min').value.trim() === '' ? null : Number(document.getElementById('ed_durata_min').value.trim()),
+    colore: document.getElementById('ed_colore').value.trim(),
+    paese: document.getElementById('ed_paese').value.trim(),
+    regista: document.getElementById('ed_regista').value.trim(),
+    cast: document.getElementById('ed_cast').value.trim(),
+    recensione: document.getElementById('ed_recensione').value.trim(),
+  };
+
+  try {
+    const resp = await fetch('/api/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) {
+      statusEl.className = 'save-status err';
+      statusEl.textContent = 'Errore: ' + (data.error || resp.status);
+      return;
+    }
+    currentItemsMap[itemKey] = data.film || { ...f, ...payload, editato: 1 };
+    renderModalView(itemKey);
+    runSearch(true);
+  } catch (err) {
+    statusEl.className = 'save-status err';
+    statusEl.textContent = 'Errore di rete: ' + err.message;
+  }
+};
+
+function getEnabledProviders() {
+  return (appSettings.providers || []).filter(p => p.enabled !== false);
+}
+
+window.startEditAiVerify = function(itemKey) {
+  const panel = document.getElementById('editAiPanel');
+  const providers = getEnabledProviders();
+  if (providers.length === 0) {
+    panel.innerHTML = `<div class="sub-panel">Nessun provider AI abilitato. Configuralo in <strong>Impostazioni AI</strong>.</div>`;
+    return;
+  }
+  const opts = providers.map(p => `<option value="${escHtml(p.id)}">${escHtml(p.name)} (${escHtml(p.model)})</option>`).join('');
+  panel.innerHTML = `
+    <div class="sub-panel">
+      <h3>Verifica assistita online con AI</h3>
+      <p style="font-size:0.86rem;color:#475569;margin:0 0 10px;">
+        Le <strong>stelle</strong> sono sempre bloccate e non verranno mai modificate.
+      </p>
+      <div class="edit-field" style="margin-bottom:8px;">
+        <label for="verifyProviderSel">Scegli provider AI</label>
+        <select id="verifyProviderSel">${opts}</select>
+      </div>
+      <label style="font-size:0.88rem;display:flex;gap:6px;align-items:center;margin-bottom:10px;">
+        <input type="checkbox" id="verifyOcrCheck" /> Controlla anche eventuali refusi OCR nella recensione
+      </label>
+      <button type="button" class="btn-ai" onclick="runEditAiVerify('${itemKey}')">Avvia verifica fonti + AI</button>
+      <div id="verifyLiveBox" style="margin-top:10px;"></div>
+    </div>
+  `;
+};
+
+window.runEditAiVerify = async function(itemKey) {
+  const f = currentItemsMap[itemKey];
+  if (!f) return;
+  const providerId = document.getElementById('verifyProviderSel').value;
+  const checkOcr = document.getElementById('verifyOcrCheck').checked;
+  const liveBox = document.getElementById('verifyLiveBox');
+
+  liveBox.innerHTML = `
+    <div class="live-log-item"><span>Stato rete:</span><strong>Interrogazione fonti online in corso...</strong></div>
+    <div class="live-log-item"><span>Wikipedia IT / Wikidata:</span><span>in corso...</span></div>
+  `;
+
+  try {
+    const srcResp = await fetch('/api/ai/verify-sources', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ film: f }),
+    });
+    const srcData = await srcResp.json();
+    const netLabel = srcData.online ? 'Online' : 'Offline / Nessuna risposta';
+    let logsHtml = `<div class="live-log-item"><span>Stato rete:</span><strong>${netLabel}</strong></div>`;
+    for (const s of (srcData.sources || [])) {
+      const link = s.url ? ` (<a href="${escHtml(s.url)}" target="_blank" rel="noopener">link</a>)` : '';
+      logsHtml += `<div class="live-log-item"><span>${escHtml(s.source)}${link}</span><strong>${escHtml(s.status)}</strong></div>`;
+    }
+    logsHtml += `<div class="live-log-item"><span>Analisi AI in corso...</span><span>attendi</span></div>`;
+    liveBox.innerHTML = logsHtml;
+
+    const aiResp = await fetch('/api/ai/verify-propose', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provider_id: providerId,
+        film: f,
+        collected: srcData.collected || {},
+        check_ocr_typos: checkOcr,
+      }),
+    });
+    const aiData = await aiResp.json();
+    if (!aiData.ok) {
+      liveBox.innerHTML = logsHtml + `<div class="error-msg" style="color:#b91c1c;background:#fee2e2;">${escHtml(aiData.error)}</div>`;
+      return;
+    }
+
+    const fbNote = aiData.used_fallback
+      ? `<p style="font-size:0.84rem;color:#b45309;">Fallback attivato: ha risposto <strong>${escHtml(aiData.used_provider_name)}</strong> (${escHtml(aiData.used_model)})</p>`
+      : `<p style="font-size:0.84rem;color:#475569;">Modello: <strong>${escHtml(aiData.used_provider_name)}</strong></p>`;
+
+    const props = aiData.proposals || {};
+    const keys = Object.keys(props);
+    if (keys.length === 0) {
+      liveBox.innerHTML = logsHtml.replace('attendi', 'completata') + fbNote + `<p>Nessuna correzione proposta rispetto ai dati attuali.</p>`;
+      return;
+    }
+
+    window._aiProposals = props;
+    const diffHtml = keys.map(k => `
+      <div class="diff-row" style="grid-template-columns:110px 1fr 1fr;">
+        <strong>${escHtml(k)}</strong>
+        <div><small>Attuale:</small> ${escHtml(f[k] ?? '(vuoto)')}</div>
+        <div class="edit-field"><input type="text" data-ai-field="${escHtml(k)}" value="${escHtml(props[k])}" /></div>
+      </div>
+    `).join('');
+
+    liveBox.innerHTML = logsHtml.replace('attendi', 'completata') + fbNote + `
+      <div style="margin-top:10px;">
+        <strong>Proposte revisionabili (stelle escluse):</strong>
+        ${diffHtml}
+        <div class="modal-footer" style="margin-top:10px;padding-top:10px;">
+          <button type="button" class="btn-cancel" onclick="document.getElementById('editAiPanel').innerHTML=''">Rifiuta tutto</button>
+          <button type="button" class="btn-save" onclick="applyAiProposalsToForm()">Accetta e applica al form</button>
+        </div>
+      </div>
+    `;
+  } catch (err) {
+    liveBox.innerHTML = `<div class="error-msg">Errore: ${escHtml(err.message)}</div>`;
+  }
+};
+
+window.applyAiProposalsToForm = function() {
+  const inputs = document.querySelectorAll('[data-ai-field]');
+  inputs.forEach(el => {
+    const field = el.getAttribute('data-ai-field');
+    if (field === 'stelle') return; // Tassativo: mai toccare le stelle
+    const target = document.getElementById('ed_' + field);
+    if (target) target.value = el.value;
+  });
+  document.getElementById('editAiPanel').innerHTML = '<div class="sub-panel">Proposte applicate al form (stelle intatte). Premi <strong>Salva</strong> per confermare su DB.</div>';
+};
+
+// ======================== AI CHAT (LAZY-START) ========================
+window.openAiChat = function(itemKey = null) {
+  chatFilmContext = itemKey ? currentItemsMap[itemKey] : null;
+  chatHistory = [];
+  const providers = getEnabledProviders();
+
+  let selectorHtml = '';
+  if (providers.length === 0) {
+    selectorHtml = `<div class="sub-panel">Nessun provider AI abilitato. Configuralo prima in <strong>Impostazioni AI</strong>.</div>`;
+  } else {
+    const opts = providers.map(p => `<option value="${escHtml(p.id)}">${escHtml(p.name)} (${escHtml(p.model)})</option>`).join('');
+    selectorHtml = `
+      <div class="edit-field" style="margin-bottom:10px;">
+        <label for="chatProviderSel">Scegli quale AI avviare/usare (lazy-start)</label>
+        <select id="chatProviderSel">${opts}</select>
+      </div>
+    `;
+  }
+
+  const ctxLabel = chatFilmContext
+    ? `<p style="font-size:0.88rem;color:#475569;margin:0 0 8px;">Contesto scheda: <strong>${escHtml(chatFilmContext.titolo_it)}</strong> (${escHtml(chatFilmContext.anno || '')})</p>`
+    : `<p style="font-size:0.88rem;color:#475569;margin:0 0 8px;">Accesso in lettura al database locale dei film.</p>`;
+
+  modalBody.innerHTML = `
+    <h2 class="modal-title">Chiedi a AI</h2>
+    ${ctxLabel}
+    ${selectorHtml}
+    <div id="chatMessages" class="chat-box"></div>
+    <div class="edit-field" style="display:flex;flex-direction:row;gap:8px;">
+      <input id="chatInput" type="text" placeholder="Fai una domanda sui film o chiedi un confronto..." />
+      <button type="button" class="btn-ai" onclick="sendAiChat()">Invia</button>
+    </div>
+  `;
+  modal.classList.add('open');
+};
+
+mainAskAiBtn.addEventListener('click', () => window.openAiChat(null));
+
+window.sendAiChat = async function() {
+  const inp = document.getElementById('chatInput');
+  const box = document.getElementById('chatMessages');
+  const sel = document.getElementById('chatProviderSel');
+  const text = inp.value.trim();
+  if (!text || !sel) return;
+
+  inp.value = '';
+  chatHistory.push({ role: 'user', content: text });
+  box.innerHTML += `<div class="chat-msg user">${escHtml(text)}</div>`;
+  const waitEl = document.createElement('div');
+  waitEl.className = 'chat-msg ai';
+  waitEl.textContent = 'Elaborazione in corso...';
+  box.appendChild(waitEl);
+  box.scrollTop = box.scrollHeight;
+
+  try {
+    const resp = await fetch('/api/ai/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provider_id: sel.value,
+        messages: chatHistory,
+        film_id: chatFilmContext ? chatFilmContext.id : null,
+      }),
+    });
+    const data = await resp.json();
+    if (!data.ok) {
+      waitEl.textContent = 'Errore: ' + (data.error || 'Impossibile rispondere');
+      return;
+    }
+    chatHistory.push({ role: 'assistant', content: data.text });
+    const fb = data.used_fallback
+      ? `Fallback da ${data.fallback_from} → ${data.used_provider_name} (${data.used_model})`
+      : `${data.used_provider_name} (${data.used_model})`;
+    waitEl.innerHTML = `${escHtml(data.text)}<div class="chat-meta">${escHtml(fb)}</div>`;
+    box.scrollTop = box.scrollHeight;
+  } catch (err) {
+    waitEl.textContent = 'Errore di rete: ' + err.message;
+  }
+};
+
+// ======================== WIZARD & IMPOSTAZIONI AI ========================
+function showStartupWizard(discoveredModels) {
+  const localHtml = discoveredModels.length
+    ? `
+      <label style="display:flex;gap:6px;align-items:center;margin-bottom:8px;font-weight:700;">
+        <input type="checkbox" id="wizSelectAll" onchange="document.querySelectorAll('.wiz-local-cb').forEach(c=>c.checked=this.checked)" /> Seleziona tutti
+      </label>
+      ${discoveredModels.map((m, i) => `
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:4px;">
+          <input type="checkbox" class="wiz-local-cb" data-idx="${i}" checked /> ${escHtml(m.name)}
+        </label>
+      `).join('')}
+    `
+    : '<p style="font-size:0.9rem;color:#475569;">Nessun modello AI locale rilevato su Ollama (11434) o LM Studio (1234).</p>';
+
+  window._wizDiscovered = discoveredModels;
+  modalBody.innerHTML = `
+    <h2 class="modal-title">Configurazione iniziale AI</h2>
+    <p style="color:#475569;font-size:0.92rem;">I modelli locali non vengono avviati all'apertura dell'app (solo on demand).</p>
+    <div class="sub-panel">
+      <h3>Modelli locali trovati</h3>
+      ${localHtml}
+    </div>
+    <div class="sub-panel">
+      <h3>Provider Cloud (opzionale)</h3>
+      <div class="edit-grid">
+        <div class="edit-field"><label>Tipo</label><select id="wizCloudEngine"><option value="openai_compat">OpenAI / Compatibile</option><option value="gemini">Google Gemini</option><option value="anthropic">Anthropic Claude</option></select></div>
+        <div class="edit-field"><label>Nome</label><input id="wizCloudName" type="text" placeholder="es. Gemini Cloud" /></div>
+        <div class="edit-field"><label>Modello</label><input id="wizCloudModel" type="text" placeholder="es. gpt-4o-mini / gemini-2.5-flash" /></div>
+        <div class="edit-field"><label>API Key</label><input id="wizCloudKey" type="password" placeholder="sk-..." /></div>
+        <div class="edit-field full"><label>Endpoint (opzionale)</label><input id="wizCloudEndpoint" type="text" placeholder="https://api.openai.com" /></div>
+      </div>
+    </div>
+    <div class="sub-panel">
+      <h3>Chiavi opzionali metadati (TMDB / OMDb)</h3>
+      <div class="edit-grid">
+        <div class="edit-field"><label>TMDB API Key</label><input id="wizTmdb" type="password" value="${escHtml(appSettings.tmdb_api_key)}" /></div>
+        <div class="edit-field"><label>OMDb API Key</label><input id="wizOmdb" type="password" value="${escHtml(appSettings.omdb_api_key)}" /></div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn-save" onclick="saveWizard()">Salva configurazione</button>
+    </div>
+  `;
+  modal.classList.add('open');
+}
+
+window.saveWizard = async function() {
+  const providers = [];
+  const discovered = window._wizDiscovered || [];
+  document.querySelectorAll('.wiz-local-cb').forEach(cb => {
+    const idx = Number(cb.getAttribute('data-idx'));
+    const m = discovered[idx];
+    if (cb.checked && m) providers.push({ ...m, enabled: true });
+  });
+
+  const cModel = document.getElementById('wizCloudModel').value.trim();
+  const cKey = document.getElementById('wizCloudKey').value.trim();
+  if (cModel && cKey) {
+    const engine = document.getElementById('wizCloudEngine').value;
+    const name = document.getElementById('wizCloudName').value.trim() || `${engine} (${cModel})`;
+    providers.push({
+      id: `cloud:${engine}:${Date.now()}`,
+      name,
+      kind: 'cloud',
+      engine,
+      endpoint: document.getElementById('wizCloudEndpoint').value.trim(),
+      api_key: cKey,
+      model: cModel,
+      enabled: true,
+    });
+  }
+
+  appSettings.wizard_completed = true;
+  appSettings.providers = providers;
+  appSettings.fallback_order = providers.map(p => p.id);
+  appSettings.tmdb_api_key = document.getElementById('wizTmdb').value.trim();
+  appSettings.omdb_api_key = document.getElementById('wizOmdb').value.trim();
+
+  await fetch('/api/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(appSettings),
+  });
+  closeModal();
+};
+
+function showNewLocalModelsPrompt(newModels) {
+  window._newLocalModels = newModels;
+  modalBody.innerHTML = `
+    <h2 class="modal-title">Nuovi modelli AI locali rilevati</h2>
+    <p style="color:#475569;font-size:0.92rem;">Seleziona i nuovi modelli da abilitare o ignora quelli che non vuoi aggiungere.</p>
+    <div class="sub-panel">
+      ${newModels.map((m, i) => `
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:6px;">
+          <input type="checkbox" class="new-local-cb" data-idx="${i}" checked /> ${escHtml(m.name)}
+        </label>
+      `).join('')}
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn-cancel" onclick="ignoreAllNewModels()">Ignora tutti</button>
+      <button type="button" class="btn-save" onclick="acceptNewLocalModels()">Conferma</button>
+    </div>
+  `;
+  modal.classList.add('open');
+}
+
+window.ignoreAllNewModels = async function() {
+  const list = window._newLocalModels || [];
+  appSettings.ignored_local_models = Array.from(new Set([...(appSettings.ignored_local_models || []), ...list.map(m => m.id)]));
+  await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(appSettings) });
+  closeModal();
+};
+
+window.acceptNewLocalModels = async function() {
+  const list = window._newLocalModels || [];
+  document.querySelectorAll('.new-local-cb').forEach(cb => {
+    const m = list[Number(cb.getAttribute('data-idx'))];
+    if (!m) return;
+    if (cb.checked) {
+      appSettings.providers.push({ ...m, enabled: true });
+      appSettings.fallback_order.push(m.id);
+    } else {
+      appSettings.ignored_local_models.push(m.id);
+    }
+  });
+  await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(appSettings) });
+  closeModal();
+};
+
+window.openAiSettings = function() {
+  const provRows = (appSettings.providers || []).map((p, idx) => `
+    <div class="provider-row">
+      <label style="display:flex;align-items:center;gap:8px;">
+        <input type="checkbox" ${p.enabled !== false ? 'checked' : ''} onchange="toggleProvider(${idx}, this.checked)" />
+        <strong>${escHtml(p.name)}</strong> <small>(${escHtml(p.kind)} &middot; ${escHtml(p.model)})</small>
+      </label>
+      <div style="display:flex;gap:6px;">
+        <button type="button" class="btn-std" onclick="moveProvider(${idx}, -1)">▲</button>
+        <button type="button" class="btn-std" onclick="moveProvider(${idx}, 1)">▼</button>
+        <button type="button" class="btn-danger" onclick="removeProvider(${idx})">Rimuovi</button>
+      </div>
+    </div>
+  `).join('') || '<p style="font-size:0.9rem;color:#475569;">Nessun provider configurato.</p>';
+
+  modalBody.innerHTML = `
+    <h2 class="modal-title">Impostazioni AI e Fallback</h2>
+    <div class="sub-panel">
+      <h3>Provider configurati (ordine = catena di fallback)</h3>
+      ${provRows}
+      <button type="button" class="btn-std" style="margin-top:8px;" onclick="rescanLocalModels()">Rilancia scansione modelli locali</button>
+    </div>
+    <div class="sub-panel">
+      <h3>Aggiungi provider (Cloud o Locale)</h3>
+      <div class="edit-grid">
+        <div class="edit-field"><label>Tipo</label><select id="addKind"><option value="cloud">Cloud</option><option value="local">Locale</option></select></div>
+        <div class="edit-field"><label>Motore</label><select id="addEngine"><option value="openai_compat">OpenAI / Compatibile</option><option value="ollama">Ollama</option><option value="gemini">Google Gemini</option><option value="anthropic">Anthropic</option></select></div>
+        <div class="edit-field"><label>Nome</label><input id="addName" type="text" placeholder="es. Ollama Llama3" /></div>
+        <div class="edit-field"><label>Modello</label><input id="addModel" type="text" placeholder="es. llama3.2 / gpt-4o-mini" /></div>
+        <div class="edit-field"><label>Endpoint URL</label><input id="addEndpoint" type="text" placeholder="http://127.0.0.1:11434" /></div>
+        <div class="edit-field"><label>API Key (opz. per locali)</label><input id="addKey" type="password" /></div>
+      </div>
+      <button type="button" class="btn-save" style="margin-top:10px;" onclick="addProviderFromSettings()">Aggiungi provider</button>
+    </div>
+    <div class="sub-panel">
+      <h3>Chiavi opzionali TMDB / OMDb</h3>
+      <div class="edit-grid">
+        <div class="edit-field"><label>TMDB API Key</label><input id="setTmdb" type="password" value="${escHtml(appSettings.tmdb_api_key)}" /></div>
+        <div class="edit-field"><label>OMDb API Key</label><input id="setOmdb" type="password" value="${escHtml(appSettings.omdb_api_key)}" /></div>
+      </div>
+    </div>
+    <div class="sub-panel">
+      <h3>Aggiornamenti app (v${escHtml(currentAppVersion)})</h3>
+      <p style="font-size:0.85rem;color:#475569;margin:0 0 8px;">Aggiorna solo i binari dell'app: il database locale non viene mai sovrascritto.</p>
+      <button type="button" class="btn-std" onclick="manualCheckUpdates()">Controlla aggiornamenti</button>
+      <span id="updateCheckStatus" style="margin-left:10px;font-size:0.88rem;color:#334155;"></span>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn-save" onclick="saveSettingsModal()">Salva impostazioni</button>
+    </div>
+  `;
+  modal.classList.add('open');
+};
+aiSettingsBtn.addEventListener('click', window.openAiSettings);
+
+window.toggleProvider = (idx, val) => { appSettings.providers[idx].enabled = val; };
+window.removeProvider = (idx) => {
+  const removed = appSettings.providers.splice(idx, 1)[0];
+  if (removed) appSettings.fallback_order = (appSettings.fallback_order || []).filter(id => id !== removed.id);
+  window.openAiSettings();
+};
+window.moveProvider = (idx, delta) => {
+  const target = idx + delta;
+  if (target < 0 || target >= appSettings.providers.length) return;
+  const arr = appSettings.providers;
+  [arr[idx], arr[target]] = [arr[target], arr[idx]];
+  appSettings.fallback_order = arr.map(p => p.id);
+  window.openAiSettings();
+};
+window.addProviderFromSettings = () => {
+  const model = document.getElementById('addModel').value.trim();
+  if (!model) return;
+  const kind = document.getElementById('addKind').value;
+  const engine = document.getElementById('addEngine').value;
+  const name = document.getElementById('addName').value.trim() || `${engine} (${model})`;
+  const id = `${kind}:${engine}:${model}:${Date.now()}`;
+  appSettings.providers.push({
+    id, name, kind, engine,
+    endpoint: document.getElementById('addEndpoint').value.trim(),
+    api_key: document.getElementById('addKey').value.trim(),
+    model, enabled: true,
+  });
+  appSettings.fallback_order.push(id);
+  window.openAiSettings();
+};
+window.rescanLocalModels = async () => {
+  const r = await fetch('/api/ai/discover');
+  const d = await r.json();
+  const existingIds = new Set(appSettings.providers.map(p => p.id));
+  for (const m of (d.discovered || [])) {
+    if (!existingIds.has(m.id)) {
+      appSettings.providers.push({ ...m, enabled: true });
+      appSettings.fallback_order.push(m.id);
+    }
+  }
+  window.openAiSettings();
+};
+window.saveSettingsModal = async () => {
+  appSettings.tmdb_api_key = document.getElementById('setTmdb').value.trim();
+  appSettings.omdb_api_key = document.getElementById('setOmdb').value.trim();
+  appSettings.fallback_order = appSettings.providers.map(p => p.id);
+  await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(appSettings) });
+  closeModal();
+};
+
+// ======================== AUTO-UPDATE & STARTUP (LAZY-START) ========================
+function showUpdateModal(info) {
+  window._pendingUpdateInfo = info;
+  modalBody.innerHTML = `
+    <h2 class="modal-title">Aggiornamento disponibile (v${escHtml(info.latest_version)})</h2>
+    <p style="color:#475569;font-size:0.94rem;">
+      Versione attuale: <strong>v${escHtml(info.current_version)}</strong> &rarr; Nuova: <strong>v${escHtml(info.latest_version)}</strong>
+    </p>
+    <div class="sub-panel">
+      <p style="margin:0;font-size:0.9rem;">
+        Verranno aggiornati solo i binari e le risorse dell'app. Il tuo database locale (<code>mereghetti_full.db</code>) e le tue modifiche <strong>non verranno toccati</strong>.
+      </p>
+    </div>
+    <div id="updateInstallStatus" style="margin-top:10px;font-size:0.9rem;color:#334155;"></div>
+    <div class="modal-footer">
+      <button type="button" class="btn-cancel" onclick="closeModal()">Più tardi</button>
+      <button type="button" class="btn-save" onclick="installAppUpdate()">Aggiorna e riavvia</button>
+    </div>
+  `;
+  modal.classList.add('open');
+}
+
+window.installAppUpdate = async function() {
+  const info = window._pendingUpdateInfo;
+  if (!info) return;
+  const st = document.getElementById('updateInstallStatus');
+  st.textContent = 'Download e verifica SHA-256 in corso...';
+  try {
+    const resp = await fetch('/api/app-update/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ download_url: info.download_url, sha256: info.sha256 }),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) {
+      st.textContent = 'Errore aggiornamento: ' + (data.error || resp.status);
+      return;
+    }
+    st.textContent = 'Installazione avviata, riavvio in corso...';
+  } catch (err) {
+    st.textContent = 'Errore: ' + err.message;
+  }
+};
+
+window.manualCheckUpdates = async function() {
+  const st = document.getElementById('updateCheckStatus');
+  if (st) st.textContent = 'Controllo in corso...';
+  try {
+    const resp = await fetch('/api/app-update/check');
+    const data = await resp.json();
+    if (data.update_available) {
+      showUpdateModal(data);
+    } else if (st) {
+      st.textContent = data.message || 'Nessun aggiornamento disponibile.';
+    }
+  } catch (err) {
+    if (st) st.textContent = 'Errore: ' + err.message;
+  }
+};
+
+(async function initApp() {
+  try {
+    const resp = await fetch('/api/startup');
+    const data = await resp.json();
+    currentAppVersion = data.app_version || currentAppVersion;
+    appSettings = data.settings || appSettings;
+    if (!data.wizard_completed) {
+      showStartupWizard(data.discovered_local_models || []);
+    } else if (data.new_local_models && data.new_local_models.length > 0) {
+      showNewLocalModelsPrompt(data.new_local_models);
+    } else {
+      fetch('/api/app-update/check').then(r => r.json()).then(u => {
+        if (u && u.update_available) showUpdateModal(u);
+      }).catch(() => {});
+    }
+  } catch (err) {
+    console.error('Startup error:', err);
+  }
+})();

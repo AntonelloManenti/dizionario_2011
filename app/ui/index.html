@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>dizionario_2011</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="top-bar">
+    <button type="button" id="aiSettingsBtn" class="btn-link">Impostazioni AI</button>
+  </div>
+
+  <div id="hero" class="hero">
+    <h1 class="brand">dizionario_2011</h1>
+    <p class="subtitle">Dizionario dei film</p>
+    <form id="searchForm" class="search-box" autocomplete="off">
+      <input id="q" type="text" placeholder="Scrivi un titolo, un regista, un attore o una parola..." autofocus />
+      <button type="submit" class="btn-primary-gold">Cerca</button>
+    </form>
+
+    <div class="adv-toggle-row">
+      <button type="button" id="advToggle" class="btn-link">Ricerca avanzata ▾</button>
+      <button type="button" id="resetBtn" class="btn-link">Azzera filtri</button>
+      <button type="button" id="mainAskAiBtn" class="btn-link ai-pill">Chiedi a AI</button>
+    </div>
+
+    <div id="advPanel" class="adv-panel">
+      <div class="adv-grid">
+        <div class="adv-field">
+          <label for="starsMin">Stelle minime</label>
+          <select id="starsMin">
+            <option value="">Qualsiasi</option>
+            <option value="0.5">0.5 ★</option>
+            <option value="1">1.0 ★</option>
+            <option value="1.5">1.5 ★</option>
+            <option value="2">2.0 ★</option>
+            <option value="2.5">2.5 ★</option>
+            <option value="3">3.0 ★</option>
+            <option value="3.5">3.5 ★</option>
+            <option value="4">4.0 ★</option>
+          </select>
+        </div>
+        <div class="adv-field">
+          <label for="starsMax">Stelle massime</label>
+          <select id="starsMax">
+            <option value="">Qualsiasi</option>
+            <option value="0.5">0.5 ★</option>
+            <option value="1">1.0 ★</option>
+            <option value="1.5">1.5 ★</option>
+            <option value="2">2.0 ★</option>
+            <option value="2.5">2.5 ★</option>
+            <option value="3">3.0 ★</option>
+            <option value="3.5">3.5 ★</option>
+            <option value="4">4.0 ★</option>
+          </select>
+        </div>
+        <div class="adv-field">
+          <label for="yearMin">Anno da</label>
+          <input id="yearMin" type="number" placeholder="es. 1980" min="1895" max="2026" />
+        </div>
+        <div class="adv-field">
+          <label for="yearMax">Anno a</label>
+          <input id="yearMax" type="number" placeholder="es. 1999" min="1895" max="2026" />
+        </div>
+        <div class="adv-field">
+          <label for="durMin">Durata min (minuti)</label>
+          <input id="durMin" type="number" placeholder="es. 60" min="1" max="999" />
+        </div>
+        <div class="adv-field">
+          <label for="durMax">Durata max (minuti)</label>
+          <input id="durMax" type="number" placeholder="es. 120" min="1" max="999" />
+        </div>
+        <div class="adv-field">
+          <label for="colore">Colore</label>
+          <select id="colore">
+            <option value="">Tutti</option>
+            <option value="col">Colori (col)</option>
+            <option value="b/n">Bianco e nero (b/n)</option>
+          </select>
+        </div>
+        <div class="adv-field">
+          <label for="paese">Paese</label>
+          <input id="paese" type="text" placeholder="es. Italia, Usa..." />
+        </div>
+      </div>
+
+      <div class="adv-checks">
+        <span class="adv-checks-title">Cerca in:</span>
+        <label><input type="checkbox" name="fields" value="titolo_it" checked /> Titolo</label>
+        <label><input type="checkbox" name="fields" value="titolo_orig" checked /> Titolo orig.</label>
+        <label><input type="checkbox" name="fields" value="regista" checked /> Regista</label>
+        <label><input type="checkbox" name="fields" value="cast" checked /> Cast</label>
+        <label><input type="checkbox" name="fields" value="recensione" checked /> Recensione</label>
+        <label><input type="checkbox" name="fields" value="paese" checked /> Paese</label>
+        <label><input type="checkbox" name="fields" value="anno" checked /> Anno</label>
+      </div>
+    </div>
+  </div>
+
+  <div id="results" class="results"></div>
+
+  <div id="modal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <button type="button" id="modalClose" class="modal-close" aria-label="Chiudi">×</button>
+      <div id="modalBody"></div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

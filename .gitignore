@@ -1,0 +1,18 @@
+# File di lavoro, OCR e export intermedi
+data/ocr/*.jsonl
+data/db/*.jsonl
+*.jsonl
+*.pdf
+
+# Eccezione tassativa: data/db/mereghetti_full.db NON va ignorato alla prima pubblicazione
+# (verrà committato e pushato una sola volta al primo rilascio iniziale, poi mai più toccato).
+!data/db/mereghetti_full.db
+
+# Python & ambienti virtuali
+__pycache__/
+*.pyc
+.venv/
+
+# Sistema operativo
+.DS_Store
+Thumbs.db
