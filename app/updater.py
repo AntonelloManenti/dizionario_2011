@@ -170,8 +170,8 @@ def launch_installer_and_exit(installer_path: Path) -> None:
         # Mount .dmg, replace .app bundle in /Applications, unmount and relaunch
         mount_point = Path(tempfile.mkdtemp(prefix="dizionario_dmg_"))
         subprocess.run(["hdiutil", "attach", str(installer_path), "-mountpoint", str(mount_point), "-nobrowse", "-quiet"], check=True)
-        src_app = mount_point / "dizionario_2011.app"
-        dst_app = Path("/Applications/dizionario_2011.app")
+        src_app = mount_point / "Mereghetti 2011.app"
+        dst_app = Path("/Applications/Mereghetti 2011.app")
         script = (
             f"sleep 1 && rm -rf '{dst_app}' && cp -R '{src_app}' '{dst_app}' "
             f"&& hdiutil detach '{mount_point}' -quiet && open -a '{dst_app}'"

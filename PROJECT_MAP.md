@@ -11,6 +11,7 @@
 - `app/ai/providers.py` — chiamate multi-provider cloud/locali con catena di fallback.
 - `app/ai/prompts.py` — prompt chat read-only DB e diff assistito in Edit (blocca `stelle`).
 - `app/ui/index.html`, `app/ui/styles.css`, `app/ui/app.js` — UI unificata (ricerca, scheda, Edit, Wizard, Impostazioni, Chat, Diff).
+- `assets/icon.png`, `assets/icon.ico` — icona pellicola cinematografica dell'app (`Mereghetti 2011`).
 - `tests/test_db.py`, `tests/test_wiki.py`, `tests/test_ai.py`, `tests/test_updater.py` — test unitari leggeri.
 - `.github/workflows/build.yml` — build parallele Windows x64 (`.exe`) e macOS arm64 (`.dmg`).
 - `requirements.txt` — dipendenze runtime (`pywebview`).

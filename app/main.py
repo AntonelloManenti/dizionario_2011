@@ -284,7 +284,7 @@ def main() -> None:
 
     import webview
 
-    webview.create_window("dizionario_2011", url, width=1160, height=820, min_size=(860, 620))
+    webview.create_window("Mereghetti 2011", url, width=1160, height=820, min_size=(860, 620))
     webview.start()
     server.shutdown()
 
