@@ -81,16 +81,60 @@ def load_settings(settings_path: Path | None = None) -> dict[str, Any]:
     return merged
 
 
-def get_ssl_context() -> ssl.SSLContext:
-    """Build an SSLContext using certifi's CA bundle when available (fixes macOS bundle SSL)."""
+def resolve_ca_bundle() -> tuple[str | None, str]:
+    """Locate a valid CA certificate bundle across dev, PyInstaller bundle, and macOS system paths."""
+    certifi_err = ""
     try:
         import certifi
 
         cafile = certifi.where()
-        if cafile and os.path.isfile(cafile):
-            return ssl.create_default_context(cafile=cafile)
-    except ImportError:
-        pass
+        if cafile and os.path.isfile(cafile) and os.access(cafile, os.R_OK):
+            return cafile, f"certifi.where() ({cafile})"
+        certifi_err = f"certifi.where() mancante: {cafile}"
+    except ImportError as exc:
+        certifi_err = f"certifi non importabile: {exc}"
+
+    candidates: list[tuple[str, Path]] = []
+    if hasattr(sys, "_MEIPASS"):
+        meipass = Path(sys._MEIPASS)
+        candidates.append(("sys._MEIPASS/certifi/cacert.pem", meipass / "certifi" / "cacert.pem"))
+    exe_dir = Path(sys.executable).resolve().parent
+    candidates.append(("exe/_internal/certifi/cacert.pem", exe_dir / "_internal" / "certifi" / "cacert.pem"))
+    candidates.append(("macOS Frameworks/certifi/cacert.pem", exe_dir.parent / "Frameworks" / "certifi" / "cacert.pem"))
+    candidates.append(("macOS /etc/ssl/cert.pem", Path("/etc/ssl/cert.pem")))
+
+    for label, path in candidates:
+        if path.is_file() and os.access(path, os.R_OK):
+            return str(path), f"{label} ({path})"
+
+    return None, certifi_err or "nessun bundle CA trovato"
+
+
+def get_ssl_diagnostics() -> dict[str, Any]:
+    """Return diagnostic details about the resolved CA bundle."""
+    ca_path, source = resolve_ca_bundle()
+    return {
+        "ca_path": ca_path or "",
+        "source": source,
+        "meipass": getattr(sys, "_MEIPASS", ""),
+        "system_cert_exists": os.path.isfile("/etc/ssl/cert.pem"),
+    }
+
+
+def configure_ssl_environment() -> str | None:
+    """Set SSL_CERT_FILE at process startup when a valid CA bundle is found."""
+    ca_path, _ = resolve_ca_bundle()
+    if ca_path:
+        os.environ.setdefault("SSL_CERT_FILE", ca_path)
+        os.environ.setdefault("REQUESTS_CA_BUNDLE", ca_path)
+    return ca_path
+
+
+def get_ssl_context() -> ssl.SSLContext:
+    """Build an SSLContext using certifi or macOS system CA bundle."""
+    ca_path, _ = resolve_ca_bundle()
+    if ca_path:
+        return ssl.create_default_context(cafile=ca_path)
     return ssl.create_default_context()
 
 

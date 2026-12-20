@@ -2,10 +2,13 @@
 
 import hashlib
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+from app.config import get_ssl_diagnostics, resolve_ca_bundle
 
 from app.updater import (
     check_for_updates,
@@ -88,6 +91,19 @@ class TestUpdater(unittest.TestCase):
 
             cleanup_user_data(keep_db=False, data_dir=data_dir, db_path=db_file)
             self.assertFalse(data_dir.exists())
+
+    def test_resolve_ca_bundle_falls_back_to_meipass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cacert = Path(tmp) / "certifi" / "cacert.pem"
+            cacert.parent.mkdir(parents=True)
+            cacert.write_text("dummy-pem", encoding="utf-8")
+
+            with patch.dict(sys.modules, {"certifi": None}), patch.object(sys, "_MEIPASS", tmp, create=True):
+                ca_path, source = resolve_ca_bundle()
+                diag = get_ssl_diagnostics()
+                self.assertEqual(ca_path, str(cacert))
+                self.assertIn("_MEIPASS", source)
+                self.assertEqual(diag["ca_path"], str(cacert))
 
 
 if __name__ == "__main__":

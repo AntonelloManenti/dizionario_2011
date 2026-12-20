@@ -873,6 +873,9 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'ai') {
         ? `Disponibile v${escHtml(lastUpdateCheck.latest_version)}`
         : escHtml(lastUpdateCheck.message || 'Aggiornato'))
     : 'Controllo automatico attivo all\'avvio.';
+  const sslDiagText = lastUpdateCheck && lastUpdateCheck.ssl_info
+    ? `<p style="font-size:0.78rem;color:#64748b;margin:4px 0 10px;">Diagnostica SSL CA: <code>${escHtml(lastUpdateCheck.ssl_info.source || 'n/d')}</code></p>`
+    : '';
 
   let tabBody = '';
   if (activeSettingsTab === 'ai') {
@@ -913,6 +916,7 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'ai') {
           Controllo automatico all'avvio tramite GitHub Releases (aggiorna solo i binari, preservando <code>mereghetti_full.db</code>).
         </p>
         <p style="font-size:0.9rem;margin:0 0 10px;"><strong>Ultimo stato:</strong> <span id="updateCheckStatus">${updStatusText}</span></p>
+        ${sslDiagText}
         <button type="button" class="btn-std" onclick="manualCheckUpdates()">Controlla ora</button>
         ${lastUpdateCheck && lastUpdateCheck.update_available ? `<button type="button" class="btn-save" style="margin-left:8px;" onclick="showUpdateModal(lastUpdateCheck)">Aggiorna a v${escHtml(lastUpdateCheck.latest_version)}</button>` : ''}
       </div>

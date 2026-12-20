@@ -34,6 +34,7 @@ jobs:
         run: |
           pyinstaller --noconfirm --windowed --onedir --name "Mereghetti 2011" `
             --icon assets/icon.ico `
+            --hidden-import certifi `
             --collect-data certifi `
             --add-data "app/ui;app/ui" `
             --add-data "data/db/mereghetti_full.db;data/db" `
@@ -118,6 +119,7 @@ jobs:
           pyinstaller --noconfirm --windowed --onedir --target-architecture arm64 \
             --name "Mereghetti 2011" \
             --icon assets/icon.icns \
+            --hidden-import certifi \
             --collect-data certifi \
             --add-data "app/ui:app/ui" \
             --add-data "data/db/mereghetti_full.db:data/db" \

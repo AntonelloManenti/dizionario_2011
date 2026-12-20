@@ -20,7 +20,7 @@ from app.ai.prompts import (
     parse_and_sanitize_ai_proposals,
 )
 from app.ai.providers import call_with_fallback
-from app.config import get_resource_root, load_settings, save_settings
+from app.config import configure_ssl_environment, get_resource_root, load_settings, save_settings
 from app.db import (
     ensure_local_db,
     get_film_by_id,
@@ -333,6 +333,7 @@ def start_server(port: int = 0) -> tuple[ThreadingHTTPServer, int]:
 
 
 def main() -> None:
+    configure_ssl_environment()
     parser = argparse.ArgumentParser(description="dizionario_2011 desktop app")
     parser.add_argument("--headless", action="store_true", help="Avvia solo server locale senza finestra")
     parser.add_argument("--port", type=int, default=0, help="Porta locale")
