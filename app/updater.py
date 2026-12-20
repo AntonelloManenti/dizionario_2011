@@ -193,8 +193,11 @@ def launch_installer_and_exit(installer_path: Path) -> None:
         subprocess.run(["hdiutil", "attach", str(installer_path), "-mountpoint", str(mount_point), "-nobrowse", "-quiet"], check=True)
         src_app = mount_point / "Mereghetti 2011.app"
         dst_app = Path("/Applications/Mereghetti 2011.app")
+        lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
         script = (
             f"sleep 1 && rm -rf '{dst_app}' && cp -R '{src_app}' '{dst_app}' "
+            f"&& touch '{dst_app}' "
+            f"&& ('{lsregister}' -f '{dst_app}' >/dev/null 2>&1 || true) "
             f"&& hdiutil detach '{mount_point}' -quiet && open -a '{dst_app}'"
         )
         subprocess.Popen(["/bin/sh", "-c", script], start_new_session=True)
