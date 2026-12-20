@@ -381,35 +381,215 @@ def _extract_ai_query_plan(question: str) -> dict[str, Any]:
     }
 
 
-def search_for_ai_context(
+def _extract_comparison_entities(question: str, tokens: list[str]) -> list[dict[str, Any]]:
+    """Extract distinct subjects (directors/actors/titles or decades) from comparison questions."""
+    q_low = (question or "").lower()
+    entities: list[dict[str, Any]] = []
+
+    # 1. Check for multiple decades (e.g. "anni '70 e anni '80")
+    decades = re.findall(r"\banni\s*['’]?(\d{2})\b", q_low)
+    if len(decades) >= 2:
+        seen_dec: set[int] = set()
+        for d in decades:
+            dec = int(d)
+            base = 2000 + dec if dec < 20 else 1900 + dec
+            if base not in seen_dec:
+                seen_dec.add(base)
+                entities.append({"label": f"anni '{d}", "phrase": "", "year_min": base, "year_max": base + 9})
+        if len(entities) >= 2:
+            return entities
+
+    # 2. Check explicit comparison patterns: "confronta X con/e Y", "tra X e Y", "X vs Y", "X e Y"
+    cleaned = re.sub(
+        r"\b(confronta|confronto|differenza|differenze|tra|fra|i|gli|le|il|lo|la|film|voti|recensioni|di|del|della|dei|degli|delle|sul|sui|registi|regista|attori|attore|migliori|migliore|peggiori|peggiore)\b",
+        " ",
+        q_low,
+    )
+    parts = [p.strip(" ?.,;:!\"'") for p in re.split(r"\b(?:con|e|vs|versus|contro|o)\b", cleaned) if p.strip(" ?.,;:!\"'")]
+    # Keep parts that contain at least one meaningful token
+    meaningful_parts = []
+    for p in parts:
+        p_toks = [t for t in re.findall(r"[a-zA-ZÀ-ÿ0-9']+", p) if len(t) >= 2 and t not in _AI_STOPWORDS and not t.isdigit()]
+        if p_toks:
+            phrase = " ".join(p_toks)
+            if phrase not in [m["phrase"] for m in meaningful_parts]:
+                meaningful_parts.append({"label": phrase.title(), "phrase": phrase, "year_min": None, "year_max": None})
+
+    if len(meaningful_parts) >= 2:
+        return meaningful_parts[:4]
+
+    return []
+
+
+def _query_entity_stats_and_cards(
+    cur: sqlite3.Cursor,
+    *,
+    phrase: str,
+    year_min: int | None,
+    year_max: int | None,
+    order_clause: str,
+    card_limit: int,
+    review_chars: int,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Compute full SQL aggregate stats and fetch representative cards for a single entity."""
+    clauses: list[str] = []
+    params: list[Any] = []
+    if year_min is not None:
+        clauses.append("f.anno >= ?")
+        params.append(year_min)
+    if year_max is not None:
+        clauses.append("f.anno <= ?")
+        params.append(year_max)
+
+    if phrase:
+        like = f"%{phrase}%"
+        clauses.append('(f.regista LIKE ? OR f."cast" LIKE ? OR f.titolo_it LIKE ? OR f.titolo_orig LIKE ?)')
+        params.extend([like, like, like, like])
+
+    where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+
+    cur.execute(
+        f"""
+        SELECT
+            COUNT(*) AS total,
+            ROUND(AVG(f.stelle), 2) AS avg_stars,
+            MIN(f.stelle) AS min_stars,
+            MAX(f.stelle) AS max_stars,
+            SUM(CASE WHEN f.stelle >= 3.5 THEN 1 ELSE 0 END) AS high_rated_count,
+            MIN(f.anno) AS year_min,
+            MAX(f.anno) AS year_max
+        FROM films f{where_sql}
+        """,
+        params,
+    )
+    stat_row = dict(cur.fetchone() or {})
+    total = int(stat_row.get("total") or 0)
+
+    # Fallback to recensione LIKE if metadata yielded 0 rows for a phrase
+    if total == 0 and phrase:
+        clauses = []
+        params = []
+        if year_min is not None:
+            clauses.append("f.anno >= ?")
+            params.append(year_min)
+        if year_max is not None:
+            clauses.append("f.anno <= ?")
+            params.append(year_max)
+        clauses.append("f.recensione LIKE ?")
+        params.append(f"%{phrase}%")
+        where_sql = " WHERE " + " AND ".join(clauses)
+        cur.execute(
+            f"""
+            SELECT
+                COUNT(*) AS total,
+                ROUND(AVG(f.stelle), 2) AS avg_stars,
+                MIN(f.stelle) AS min_stars,
+                MAX(f.stelle) AS max_stars,
+                SUM(CASE WHEN f.stelle >= 3.5 THEN 1 ELSE 0 END) AS high_rated_count,
+                MIN(f.anno) AS year_min,
+                MAX(f.anno) AS year_max
+            FROM films f{where_sql}
+            """,
+            params,
+        )
+        stat_row = dict(cur.fetchone() or {})
+        total = int(stat_row.get("total") or 0)
+
+    stats = {
+        "total": total,
+        "avg_stars": stat_row.get("avg_stars"),
+        "min_stars": stat_row.get("min_stars"),
+        "max_stars": stat_row.get("max_stars"),
+        "high_rated_count": int(stat_row.get("high_rated_count") or 0),
+        "year_min": stat_row.get("year_min"),
+        "year_max": stat_row.get("year_max"),
+    }
+
+    cards: list[dict[str, Any]] = []
+    if total > 0 and card_limit > 0:
+        cur.execute(
+            f"""
+            SELECT f.id, f.titolo_it, f.titolo_orig, f.stelle, f.anno, f.paese, f.colore,
+                   f.durata_min, f.regista, f."cast", f.recensione
+            FROM films f{where_sql}
+            ORDER BY {order_clause}
+            LIMIT ?
+            """,
+            params + [card_limit],
+        )
+        for r in cur.fetchall():
+            d = dict(r)
+            d["recensione"] = _truncate_clean(d.get("recensione"), review_chars)
+            cards.append(d)
+
+    return stats, cards
+
+
+def retrieve_ai_rag_context(
     db_path: Path,
     query: str,
     limit: int = 10,
     review_chars: int = 450,
-) -> list[dict[str, Any]]:
-    """Deterministic SQL/FTS5 retrieval for lightweight AI RAG over mereghetti_full.db."""
+) -> dict[str, Any]:
+    """Deterministic SQL/FTS5 RAG retrieval with multi-entity splitting and aggregate stats."""
     q = (query or "").strip()
     if not q or not db_path.is_file():
-        return []
+        return {"entities": [], "cards": [], "summary": "", "total_cards": 0}
 
     plan = _extract_ai_query_plan(q)
-    sort_sql = f"f.stelle {plan['sort_dir']} NULLS LAST, f.titolo_it COLLATE NOCASE ASC"
-    # SQLite <3.30 compatibility: use CASE WHEN f.stelle IS NULL THEN 1 ELSE 0 END
-    order_clause = f"CASE WHEN f.stelle IS NULL THEN 1 ELSE 0 END ASC, f.stelle {plan['sort_dir']}, f.titolo_it COLLATE NOCASE ASC"
-
-    base_filters: list[str] = []
-    base_params: list[Any] = []
-    if plan["year_min"] is not None:
-        base_filters.append("f.anno >= ?")
-        base_params.append(plan["year_min"])
-    if plan["year_max"] is not None:
-        base_filters.append("f.anno <= ?")
-        base_params.append(plan["year_max"])
+    order_clause = (
+        f"CASE WHEN f.stelle IS NULL THEN 1 ELSE 0 END ASC, "
+        f"f.stelle {plan['sort_dir']}, f.titolo_it COLLATE NOCASE ASC"
+    )
+    comp_entities = _extract_comparison_entities(q, plan["tokens"])
 
     conn = _connect(db_path)
     try:
         cur = conn.cursor()
+
+        # Multi-entity comparison mode: dedicated SQL stats + balanced cards per entity
+        if len(comp_entities) >= 2:
+            per_entity = max(3, limit // len(comp_entities))
+            entities_out: list[dict[str, Any]] = []
+            cards_by_id: dict[int, dict[str, Any]] = {}
+            summary_parts: list[str] = []
+
+            for ent in comp_entities:
+                y_min = ent["year_min"] if ent["year_min"] is not None else plan["year_min"]
+                y_max = ent["year_max"] if ent["year_max"] is not None else plan["year_max"]
+                stats, ent_cards = _query_entity_stats_and_cards(
+                    cur,
+                    phrase=ent["phrase"],
+                    year_min=y_min,
+                    year_max=y_max,
+                    order_clause=order_clause,
+                    card_limit=per_entity,
+                    review_chars=review_chars,
+                )
+                entities_out.append({"label": ent["label"], "stats": stats, "cards": ent_cards})
+                summary_parts.append(f"{ent['label']} (tot. {stats['total']} film, {len(ent_cards)} schede)")
+                for c in ent_cards:
+                    cards_by_id.setdefault(int(c["id"]), c)
+
+            flat_cards = list(cards_by_id.values())
+            return {
+                "entities": entities_out,
+                "cards": flat_cards,
+                "summary": " + ".join(summary_parts),
+                "total_cards": len(flat_cards),
+            }
+
+        # Single-subject / general query mode
         has_fts = _fts_available(cur)
+        base_filters: list[str] = []
+        base_params: list[Any] = []
+        if plan["year_min"] is not None:
+            base_filters.append("f.anno >= ?")
+            base_params.append(plan["year_min"])
+        if plan["year_max"] is not None:
+            base_filters.append("f.anno <= ?")
+            base_params.append(plan["year_max"])
+
         rows_by_id: dict[int, dict[str, Any]] = {}
 
         def _collect(rows: list[sqlite3.Row]) -> None:
@@ -420,7 +600,6 @@ def search_for_ai_context(
                     d["recensione"] = _truncate_clean(d.get("recensione"), review_chars)
                     rows_by_id[fid] = d
 
-        # 1. Praise / enthusiastic tone query
         if plan["praise_intent"] and not plan["tokens"]:
             clauses = list(base_filters) + ["f.stelle >= 3.5"]
             params = list(base_params)
@@ -445,18 +624,31 @@ def search_for_ai_context(
                 cur.execute(sql, like_params + params + [limit])
                 _collect(cur.fetchall())
 
-        # 2. Entity / keyword search (bigrams first for names like "woody allen", then individual tokens)
         tokens: list[str] = plan["tokens"]
         search_phrases: list[str] = []
         if len(tokens) >= 2:
+            search_phrases.append(" ".join(tokens))
             for i in range(len(tokens) - 1):
-                search_phrases.append(f"{tokens[i]} {tokens[i + 1]}")
+                p2 = f"{tokens[i]} {tokens[i + 1]}"
+                if p2 not in search_phrases:
+                    search_phrases.append(p2)
         for t in tokens:
             if t not in search_phrases:
                 search_phrases.append(t)
 
-        # If multiple phrases/entities (e.g. comparing two directors), allocate balanced slices
-        per_phrase_limit = limit if len(search_phrases) <= 1 else max(4, limit // min(len(search_phrases), 3))
+        entities_out = []
+        if search_phrases:
+            stats, _ = _query_entity_stats_and_cards(
+                cur,
+                phrase=search_phrases[0],
+                year_min=plan["year_min"],
+                year_max=plan["year_max"],
+                order_clause=order_clause,
+                card_limit=0,
+                review_chars=review_chars,
+            )
+            if stats["total"] > 0:
+                entities_out.append({"label": search_phrases[0].title(), "stats": stats, "cards": []})
 
         for phrase in search_phrases:
             if len(rows_by_id) >= limit:
@@ -471,7 +663,7 @@ def search_for_ai_context(
                     f"ORDER BY {order_clause} LIMIT ?"
                 )
                 try:
-                    cur.execute(sql, [fts_tokens] + base_params + [per_phrase_limit])
+                    cur.execute(sql, [fts_tokens] + base_params + [limit])
                     _collect(cur.fetchall())
                 except sqlite3.OperationalError:
                     pass
@@ -484,10 +676,9 @@ def search_for_ai_context(
                     f"WHERE (f.titolo_it LIKE ? OR f.titolo_orig LIKE ? OR f.regista LIKE ? OR f.\"cast\" LIKE ? OR f.recensione LIKE ?){where_extra} "
                     f"ORDER BY {order_clause} LIMIT ?"
                 )
-                cur.execute(sql, [like, like, like, like, like] + base_params + [per_phrase_limit])
+                cur.execute(sql, [like, like, like, like, like] + base_params + [limit])
                 _collect(cur.fetchall())
 
-        # 3. Year/decade-only fallback when no keywords were extracted
         if not rows_by_id and base_filters:
             sql = (
                 "SELECT f.id, f.titolo_it, f.titolo_orig, f.stelle, f.anno, f.paese, f.colore, f.durata_min, f.regista, f.\"cast\", f.recensione "
@@ -497,6 +688,27 @@ def search_for_ai_context(
             cur.execute(sql, base_params + [limit])
             _collect(cur.fetchall())
 
-        return list(rows_by_id.values())[:limit]
+        flat_cards = list(rows_by_id.values())[:limit]
+        summary = (
+            f"{entities_out[0]['label']} (tot. {entities_out[0]['stats']['total']} film, {len(flat_cards)} schede)"
+            if entities_out
+            else ""
+        )
+        return {
+            "entities": entities_out,
+            "cards": flat_cards,
+            "summary": summary,
+            "total_cards": len(flat_cards),
+        }
     finally:
         conn.close()
+
+
+def search_for_ai_context(
+    db_path: Path,
+    query: str,
+    limit: int = 10,
+    review_chars: int = 450,
+) -> list[dict[str, Any]]:
+    """Backward-compatible wrapper returning flat list of retrieved film cards."""
+    return retrieve_ai_rag_context(db_path, query, limit=limit, review_chars=review_chars)["cards"]

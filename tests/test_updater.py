@@ -73,8 +73,15 @@ class TestUpdater(unittest.TestCase):
                 self.assertTrue(Path(p).is_file())
 
             with patch("urllib.request.urlopen", return_value=_FakeResp(payload)):
-                with self.assertRaises(ValueError):
+                with self.assertRaises(ValueError) as ctx:
                     download_and_verify_update("https://example.com/dizionario_2011.exe", "badhash")
+                self.assertIn("atteso: badhash", str(ctx.exception))
+                self.assertIn("dimensione:", str(ctx.exception))
+
+            with patch("urllib.request.urlopen", return_value=_FakeResp(b"<!DOCTYPE html><html>error</html>")):
+                with self.assertRaises(ValueError) as ctx_html:
+                    download_and_verify_update("https://example.com/dizionario_2011.dmg", expected)
+                self.assertIn("HTML", str(ctx_html.exception))
 
     def test_cleanup_user_data_respects_keep_db(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -166,30 +166,43 @@ jobs:
       - name: Generate latest.json updater manifest
         shell: bash
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          WIN_FILE="artifacts/dizionario_2011-windows-x64/dizionario_2011-windows-x64-setup.exe"
-          MAC_FILE="artifacts/dizionario_2011-macos-arm64/dizionario_2011-macos-arm64.dmg"
-          WIN_SHA=$(sha256sum "$WIN_FILE" | awk '{print $1}')
-          MAC_SHA=$(sha256sum "$MAC_FILE" | awk '{print $1}')
-          PUB_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-          BASE_URL="https://github.com/${{ github.repository }}/releases/download/${GITHUB_REF_NAME}"
+          python3 - <<'EOF'
+          import hashlib, json, os
+          from datetime import datetime, timezone
 
-          cat > artifacts/latest.json <<EOF
-          {
-            "version": "${VERSION}",
-            "notes": "Release ${GITHUB_REF_NAME} di dizionario_2011",
-            "pub_date": "${PUB_DATE}",
-            "platforms": {
-              "windows-x86_64": {
-                "url": "${BASE_URL}/dizionario_2011-windows-x64-setup.exe",
-                "sha256": "${WIN_SHA}"
+          tag = os.environ["GITHUB_REF_NAME"]
+          version = tag.lstrip("v")
+          repo = os.environ["GITHUB_REPOSITORY"]
+          base_url = f"https://github.com/{repo}/releases/download/{tag}"
+
+          win_file = "artifacts/dizionario_2011-windows-x64/dizionario_2011-windows-x64-setup.exe"
+          mac_file = "artifacts/dizionario_2011-macos-arm64/dizionario_2011-macos-arm64.dmg"
+
+          def sha256_of(path):
+              assert os.path.isfile(path) and os.path.getsize(path) > 0, f"File mancante o vuoto: {path}"
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(65536), b""):
+                      h.update(chunk)
+              return h.hexdigest().lower()
+
+          manifest = {
+              "version": version,
+              "notes": f"Release {tag} di dizionario_2011",
+              "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": {
+                  "windows-x86_64": {
+                      "url": f"{base_url}/dizionario_2011-windows-x64-setup.exe",
+                      "sha256": sha256_of(win_file),
+                  },
+                  "macos-aarch64": {
+                      "url": f"{base_url}/dizionario_2011-macos-arm64.dmg",
+                      "sha256": sha256_of(mac_file),
+                  },
               },
-              "macos-aarch64": {
-                "url": "${BASE_URL}/dizionario_2011-macos-arm64.dmg",
-                "sha256": "${MAC_SHA}"
-              }
-            }
           }
+          with open("artifacts/latest.json", "w", encoding="utf-8", newline="\n") as out:
+              json.dump(manifest, out, indent=2)
           EOF
 
       - name: Publish GitHub Release

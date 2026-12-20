@@ -9,6 +9,7 @@ from app.db import (
     ensure_local_db,
     get_film_by_id,
     mark_film_verified,
+    retrieve_ai_rag_context,
     search_films,
     search_for_ai_context,
     update_film,
@@ -146,6 +147,33 @@ class TestDatabase(unittest.TestCase):
             # 3. Decade filter ('70)
             res3 = search_for_ai_context(db, "Confronta i film di Woody Allen degli anni '70", limit=10)
             self.assertTrue(all(1970 <= r["anno"] <= 1979 for r in res3))
+
+    def test_retrieve_ai_rag_context_comparison_splits_entities_and_stats(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "cmp.db"
+            _create_sample_db(db)
+            conn = sqlite3.connect(str(db))
+            for i in range(6):
+                conn.execute(
+                    "INSERT INTO films (titolo_it, stelle, anno, regista, recensione) VALUES (?, ?, ?, ?, ?)",
+                    (f"Film Scorsese {i}", 3.5 if i < 2 else 3.0, 1976 + i, "Martin Scorsese", "Ottimo."),
+                )
+                conn.execute(
+                    "INSERT INTO films (titolo_it, stelle, anno, regista, recensione) VALUES (?, ?, ?, ?, ?)",
+                    (f"Film Allen {i}", 4.0 if i < 1 else 2.5, 1977 + i, "Woody Allen", "Brillante."),
+                )
+            conn.execute("INSERT INTO films_fts(films_fts) VALUES('rebuild')")
+            conn.commit()
+            conn.close()
+
+            rag = retrieve_ai_rag_context(db, "confronta Scorsese con Woody Allen", limit=10)
+            self.assertEqual(len(rag["entities"]), 2)
+            self.assertEqual(rag["entities"][0]["stats"]["total"], 6)
+            self.assertEqual(len(rag["entities"][0]["cards"]), 5)
+            self.assertEqual(rag["entities"][1]["stats"]["total"], 6)
+            self.assertEqual(len(rag["entities"][1]["cards"]), 5)
+            self.assertEqual(rag["total_cards"], 10)
+            self.assertIn("tot. 6 film, 5 schede", rag["summary"])
 
 
 if __name__ == "__main__":

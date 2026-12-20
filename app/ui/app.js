@@ -709,7 +709,9 @@ window.sendAiChat = async function() {
       ? `Fallback da ${data.fallback_from} → ${data.used_provider_name} (${data.used_model})`
       : `${data.used_provider_name} (${data.used_model})`;
     const dbCount = Number(data.db_context_count ?? 0);
-    const dbNote = `Basato su ${dbCount} ${dbCount === 1 ? 'scheda' : 'schede'} di mereghetti_full.db`;
+    const dbNote = data.db_context_summary
+      ? `Contesto: ${data.db_context_summary}`
+      : `Basato su ${dbCount} ${dbCount === 1 ? 'scheda' : 'schede'} di mereghetti_full.db`;
     waitEl.innerHTML = `${escHtml(data.text)}<div class="chat-meta">${escHtml(dbNote)} &middot; ${escHtml(fb)}</div>`;
     box.scrollTop = box.scrollHeight;
   } catch (err) {
