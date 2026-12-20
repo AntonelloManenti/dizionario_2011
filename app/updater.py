@@ -182,8 +182,9 @@ def launch_installer_and_exit(installer_path: Path) -> None:
     if sys.platform == "win32":
         # Inno Setup silent upgrade: updates {app} binaries, leaves %LOCALAPPDATA%\dizionario_2011\mereghetti_full.db untouched
         subprocess.Popen(
-            [str(installer_path), "/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"],
+            [str(installer_path), "/SILENT", "/CLOSEAPPLICATIONS"],
             creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+            close_fds=True,
         )
         os._exit(0)
     elif sys.platform == "darwin":
