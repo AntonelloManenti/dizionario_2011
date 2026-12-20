@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
+
+from app.config import get_ssl_context
 
 
 class ProviderError(RuntimeError):
@@ -18,7 +21,7 @@ def _post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeo
     req_headers = {"Content-Type": "application/json", "Accept": "application/json", **headers}
     req = urllib.request.Request(url, data=body, headers=req_headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")[:300]
@@ -123,6 +126,7 @@ def call_with_fallback(
     messages: list[dict[str, str]],
     system_prompt: str = "",
     caller: Any = call_single_provider,
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     """Call primary provider and automatically fall back along configured fallback_order."""
     enabled = {p["id"]: p for p in settings.get("providers", []) if p.get("enabled", True)}
@@ -145,9 +149,13 @@ def call_with_fallback(
     first_name = enabled[ordered_ids[0]].get("name", ordered_ids[0])
 
     for idx, pid in enumerate(ordered_ids):
+        if cancel_event is not None and cancel_event.is_set():
+            return {"ok": False, "cancelled": True, "error": "Richiesta interrotta dall'utente.", "attempts": attempts}
         prov = enabled[pid]
         try:
             reply = caller(prov, messages, system_prompt)
+            if cancel_event is not None and cancel_event.is_set():
+                return {"ok": False, "cancelled": True, "error": "Richiesta interrotta dall'utente.", "attempts": attempts}
             attempts.append({"provider_id": pid, "name": prov.get("name", pid), "status": "ok"})
             return {
                 "ok": True,
@@ -160,6 +168,8 @@ def call_with_fallback(
                 "attempts": attempts,
             }
         except Exception as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                return {"ok": False, "cancelled": True, "error": "Richiesta interrotta dall'utente.", "attempts": attempts}
             attempts.append({"provider_id": pid, "name": prov.get("name", pid), "status": f"errore: {exc}"})
 
     return {

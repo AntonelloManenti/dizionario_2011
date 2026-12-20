@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import ssl
 import sys
 from pathlib import Path
 from typing import Any
@@ -78,6 +79,19 @@ def load_settings(settings_path: Path | None = None) -> dict[str, Any]:
     if isinstance(data, dict):
         merged.update(data)
     return merged
+
+
+def get_ssl_context() -> ssl.SSLContext:
+    """Build an SSLContext using certifi's CA bundle when available (fixes macOS bundle SSL)."""
+    try:
+        import certifi
+
+        cafile = certifi.where()
+        if cafile and os.path.isfile(cafile):
+            return ssl.create_default_context(cafile=cafile)
+    except ImportError:
+        pass
+    return ssl.create_default_context()
 
 
 def save_settings(settings: dict[str, Any], settings_path: Path | None = None) -> dict[str, Any]:

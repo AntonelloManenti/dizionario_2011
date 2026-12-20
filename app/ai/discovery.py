@@ -7,6 +7,8 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from app.config import get_ssl_context
+
 DEFAULT_LOCAL_ENDPOINTS = [
     {"engine": "ollama", "label": "Ollama", "url": "http://127.0.0.1:11434"},
     {"engine": "openai_compat", "label": "LM Studio / Local OpenAI", "url": "http://127.0.0.1:1234"},
@@ -15,7 +17,7 @@ DEFAULT_LOCAL_ENDPOINTS = [
 
 def _fetch_json(url: str, timeout: float = 1.5) -> dict[str, Any]:
     req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 

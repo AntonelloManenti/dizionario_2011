@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from app import __version__
+from app.config import get_ssl_context, get_user_data_dir, get_user_db_path
 
 DEFAULT_REPO = os.environ.get("DIZIONARIO_GITHUB_REPO", "AntonelloManenti/dizionario_2011")
 
@@ -83,7 +85,7 @@ def check_for_updates(
             headers={"User-Agent": f"dizionario_2011/{current_version}", "Accept": "application/json"},
             method="GET",
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:
             manifest = json.loads(resp.read().decode("utf-8"))
     except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
         return {
@@ -141,7 +143,7 @@ def download_and_verify_update(download_url: str, expected_sha256: str = "") -> 
     filename = download_url.rsplit("/", 1)[-1] or "dizionario_2011_update"
     dest = Path(tempfile.gettempdir()) / filename
     req = urllib.request.Request(download_url, headers={"User-Agent": f"dizionario_2011/{__version__}"})
-    with urllib.request.urlopen(req, timeout=120.0) as resp, dest.open("wb") as out:
+    with urllib.request.urlopen(req, timeout=120.0, context=get_ssl_context()) as resp, dest.open("wb") as out:
         while True:
             chunk = resp.read(65536)
             if not chunk:
@@ -180,3 +182,64 @@ def launch_installer_and_exit(installer_path: Path) -> None:
         os._exit(0)
     else:
         raise OSError("Auto-aggiornamento supportato solo su Windows x64 e macOS arm64.")
+
+
+def cleanup_user_data(*, keep_db: bool, data_dir: Path | None = None, db_path: Path | None = None) -> None:
+    """Remove local settings/cache, preserving mereghetti_full.db when keep_db=True."""
+    target_dir = data_dir or get_user_data_dir()
+    target_db = db_path or get_user_db_path()
+    if not target_dir.exists():
+        return
+    if not keep_db:
+        shutil.rmtree(target_dir, ignore_errors=True)
+        return
+    for item in target_dir.iterdir():
+        if item.resolve() == target_db.resolve():
+            continue
+        if item.is_dir():
+            shutil.rmtree(item, ignore_errors=True)
+        else:
+            item.unlink(missing_ok=True)
+
+
+def uninstall_app(*, keep_db: bool = False) -> dict[str, Any]:
+    """Trigger OS uninstaller (Windows) or Trash move (macOS), respecting keep_db."""
+    cleanup_user_data(keep_db=keep_db)
+
+    if sys.platform == "win32":
+        candidates = [
+            Path(sys.executable).resolve().parent / "unins000.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Mereghetti 2011" / "unins000.exe",
+        ]
+        uninstaller = next((p for p in candidates if p.is_file()), None)
+        if uninstaller:
+            subprocess.Popen(
+                [str(uninstaller)],
+                creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+            )
+            return {"ok": True, "exit_app": True, "message": "Programma di disinstallazione avviato."}
+        return {
+            "ok": True,
+            "exit_app": False,
+            "message": "Dati locali rimossi. Se l'app è in esecuzione da sorgente, chiudi la finestra.",
+        }
+
+    if sys.platform == "darwin":
+        app_bundle = Path("/Applications/Mereghetti 2011.app")
+        if app_bundle.exists():
+            subprocess.Popen(
+                [
+                    "osascript",
+                    "-e",
+                    'tell application "Finder" to delete POSIX file "/Applications/Mereghetti 2011.app"',
+                ],
+                start_new_session=True,
+            )
+            return {"ok": True, "exit_app": True, "message": "Mereghetti 2011.app spostato nel Cestino."}
+        return {
+            "ok": True,
+            "exit_app": True,
+            "message": "Trascina Mereghetti 2011.app dalla cartella Applicazioni nel Cestino per completare.",
+        }
+
+    return {"ok": True, "exit_app": False, "message": "Pulizia completata."}

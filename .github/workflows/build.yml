@@ -34,6 +34,7 @@ jobs:
         run: |
           pyinstaller --noconfirm --windowed --onedir --name "Mereghetti 2011" `
             --icon assets/icon.ico `
+            --collect-data certifi `
             --add-data "app/ui;app/ui" `
             --add-data "data/db/mereghetti_full.db;data/db" `
             app/main.py
@@ -117,9 +118,11 @@ jobs:
           pyinstaller --noconfirm --windowed --onedir --target-architecture arm64 \
             --name "Mereghetti 2011" \
             --icon assets/icon.icns \
+            --collect-data certifi \
             --add-data "app/ui:app/ui" \
             --add-data "data/db/mereghetti_full.db:data/db" \
             app/main.py
+          find "dist/Mereghetti 2011.app" -name "cacert.pem" | grep -q .
 
       - name: Optional macOS code signing
         if: env.APPLE_CERTIFICATE != ''

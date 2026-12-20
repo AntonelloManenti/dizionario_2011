@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from app.updater import (
     check_for_updates,
+    cleanup_user_data,
     download_and_verify_update,
     is_newer_version,
 )
@@ -71,6 +72,22 @@ class TestUpdater(unittest.TestCase):
             with patch("urllib.request.urlopen", return_value=_FakeResp(payload)):
                 with self.assertRaises(ValueError):
                     download_and_verify_update("https://example.com/dizionario_2011.exe", "badhash")
+
+    def test_cleanup_user_data_respects_keep_db(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "app_data"
+            data_dir.mkdir()
+            db_file = data_dir / "mereghetti_full.db"
+            cfg_file = data_dir / "settings.json"
+            db_file.write_text("db-content", encoding="utf-8")
+            cfg_file.write_text("{}", encoding="utf-8")
+
+            cleanup_user_data(keep_db=True, data_dir=data_dir, db_path=db_file)
+            self.assertTrue(db_file.is_file())
+            self.assertFalse(cfg_file.exists())
+
+            cleanup_user_data(keep_db=False, data_dir=data_dir, db_path=db_file)
+            self.assertFalse(data_dir.exists())
 
 
 if __name__ == "__main__":

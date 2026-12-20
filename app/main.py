@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import mimetypes
+import os
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,7 +29,12 @@ from app.db import (
     search_for_ai_context,
     update_film,
 )
-from app.updater import check_for_updates, download_and_verify_update, launch_installer_and_exit
+from app.updater import (
+    check_for_updates,
+    download_and_verify_update,
+    launch_installer_and_exit,
+    uninstall_app,
+)
 from app.wiki import gather_online_sources_for_ai, verify_film_wikipedia
 
 UI_DIR = Path(__file__).resolve().parent / "ui"
@@ -46,6 +52,26 @@ class AppContext:
     def __init__(self, db_path: Path, settings_path: Path | None = None) -> None:
         self.db_path = db_path
         self.settings_path = settings_path
+        self.active_ai_requests: dict[str, threading.Event] = {}
+        self.ai_lock = threading.Lock()
+
+    def register_ai_request(self, request_id: str) -> threading.Event:
+        ev = threading.Event()
+        with self.ai_lock:
+            self.active_ai_requests[request_id] = ev
+        return ev
+
+    def cancel_ai_request(self, request_id: str) -> bool:
+        with self.ai_lock:
+            ev = self.active_ai_requests.get(request_id)
+        if ev is None:
+            return False
+        ev.set()
+        return True
+
+    def finish_ai_request(self, request_id: str) -> None:
+        with self.ai_lock:
+            self.active_ai_requests.pop(request_id, None)
 
 
 def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
@@ -120,6 +146,20 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json({"ok": False, "error": str(exc)}, 500)
                 return
 
+            if path == "/api/app/uninstall":
+                keep_db = bool(data.get("keep_db", False))
+                res = uninstall_app(keep_db=keep_db)
+                self._send_json(res)
+                if res.get("exit_app"):
+                    threading.Timer(0.4, lambda: os._exit(0)).start()
+                return
+
+            if path == "/api/ai/cancel":
+                req_id = str(data.get("request_id") or "")
+                cancelled = ctx.cancel_ai_request(req_id) if req_id else False
+                self._send_json({"ok": True, "cancelled": cancelled})
+                return
+
             if path == "/api/settings":
                 self._send_json({"settings": load_settings(ctx.settings_path)})
                 return
@@ -165,6 +205,20 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json({"ok": False, "error": str(exc)}, 500)
                 return
 
+            if path == "/api/app/uninstall":
+                keep_db = bool(data.get("keep_db", False))
+                res = uninstall_app(keep_db=keep_db)
+                self._send_json(res)
+                if res.get("exit_app"):
+                    threading.Timer(0.4, lambda: os._exit(0)).start()
+                return
+
+            if path == "/api/ai/cancel":
+                req_id = str(data.get("request_id") or "")
+                cancelled = ctx.cancel_ai_request(req_id) if req_id else False
+                self._send_json({"ok": True, "cancelled": cancelled})
+                return
+
             if path == "/api/settings":
                 saved = save_settings(data, ctx.settings_path)
                 self._send_json({"ok": True, "settings": saved})
@@ -206,16 +260,23 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 provider_id = data.get("provider_id")
                 messages = data.get("messages") or []
                 film_id = data.get("film_id")
-                current_film = get_film_by_id(ctx.db_path, int(film_id)) if film_id else None
-                last_user_msg = ""
-                for m in reversed(messages):
-                    if m.get("role") == "user":
-                        last_user_msg = str(m.get("content") or "")
-                        break
-                db_matches = search_for_ai_context(ctx.db_path, last_user_msg, limit=8)
-                sys_prompt = build_chat_system_prompt(db_matches, current_film)
-                result = call_with_fallback(settings, provider_id, messages, system_prompt=sys_prompt)
-                self._send_json(result)
+                req_id = str(data.get("request_id") or f"chat-{threading.get_ident()}")
+                cancel_ev = ctx.register_ai_request(req_id)
+                try:
+                    current_film = get_film_by_id(ctx.db_path, int(film_id)) if film_id else None
+                    last_user_msg = ""
+                    for m in reversed(messages):
+                        if m.get("role") == "user":
+                            last_user_msg = str(m.get("content") or "")
+                            break
+                    db_matches = search_for_ai_context(ctx.db_path, last_user_msg, limit=8)
+                    sys_prompt = build_chat_system_prompt(db_matches, current_film)
+                    result = call_with_fallback(
+                        settings, provider_id, messages, system_prompt=sys_prompt, cancel_event=cancel_ev
+                    )
+                    self._send_json(result)
+                finally:
+                    ctx.finish_ai_request(req_id)
                 return
 
             if path == "/api/ai/verify-sources":
@@ -235,18 +296,24 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 film = data.get("film") or {}
                 collected = data.get("collected") or {}
                 check_ocr = bool(data.get("check_ocr_typos", False))
-                sys_prompt, user_prompt = build_verify_prompt(film, collected, check_ocr_typos=check_ocr)
-                ai_res = call_with_fallback(
-                    settings,
-                    provider_id,
-                    [{"role": "user", "content": user_prompt}],
-                    system_prompt=sys_prompt,
-                )
-                if not ai_res.get("ok"):
-                    self._send_json(ai_res)
-                    return
-                parsed = parse_and_sanitize_ai_proposals(ai_res["text"], film, check_ocr_typos=check_ocr)
-                self._send_json({**ai_res, **parsed})
+                req_id = str(data.get("request_id") or f"verify-{threading.get_ident()}")
+                cancel_ev = ctx.register_ai_request(req_id)
+                try:
+                    sys_prompt, user_prompt = build_verify_prompt(film, collected, check_ocr_typos=check_ocr)
+                    ai_res = call_with_fallback(
+                        settings,
+                        provider_id,
+                        [{"role": "user", "content": user_prompt}],
+                        system_prompt=sys_prompt,
+                        cancel_event=cancel_ev,
+                    )
+                    if not ai_res.get("ok"):
+                        self._send_json(ai_res)
+                        return
+                    parsed = parse_and_sanitize_ai_proposals(ai_res["text"], film, check_ocr_typos=check_ocr)
+                    self._send_json({**ai_res, **parsed})
+                finally:
+                    ctx.finish_ai_request(req_id)
                 return
 
             self._send_json({"error": "Endpoint non trovato"}, 404)

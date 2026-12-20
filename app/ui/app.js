@@ -15,6 +15,10 @@ let currentItemsMap = {};
 let activeKey = null;
 let lastQuery = '';
 let currentAppVersion = '0.1.0';
+let lastUpdateCheck = null;
+let activeAiController = null;
+let activeAiRequestId = null;
+let activeSettingsTab = 'ai';
 let appSettings = {
   wizard_completed: false,
   providers: [],
@@ -261,27 +265,53 @@ window.verifyWikipedia = async function(itemKey) {
       return;
     }
 
-    if (!res.diffs || res.diffs.length === 0) {
+    const comp = res.comparison || [];
+    const diffs = res.diffs || [];
+    const wdLink = res.wikidata_url ? ` &middot; <a href="${escHtml(res.wikidata_url)}" target="_blank" rel="noopener">Wikidata</a>` : '';
+
+    if (diffs.length === 0) {
       if (res.film) currentItemsMap[itemKey] = res.film;
       renderModalView(itemKey);
       const p2 = document.getElementById('wikiPanel');
-      p2.innerHTML = `<div class="sub-panel"><strong>Info verificate con ${escHtml(res.source)}</strong> &mdash; <a href="${escHtml(res.url)}" target="_blank" rel="noopener">Apri pagina consultata</a></div>`;
+      const compHtml = comp.map(c => {
+        const badge = c.status === 'missing'
+          ? '<span style="color:#64748b;">Mancante su Wikipedia/Wikidata</span>'
+          : '<span style="color:#16a34a;font-weight:700;">&#10003; Uguale</span>';
+        return `<div class="diff-row"><strong>${escHtml(c.label)}</strong><div><small>DB:</small> ${escHtml(c.db_value ?? '(vuoto)')}</div><div><small>Online:</small> ${escHtml(c.online_value ?? '(mancante)')}</div>${badge}</div>`;
+      }).join('');
+      p2.innerHTML = `<div class="sub-panel"><strong>Info verificate con ${escHtml(res.source)}</strong> &mdash; <a href="${escHtml(res.url)}" target="_blank" rel="noopener">Apri Wikipedia</a>${wdLink}${compHtml}</div>`;
       return;
     }
 
-    let rowsHtml = res.diffs.map((d, idx) => `
-      <div class="diff-row">
-        <strong>${escHtml(d.field)}</strong>
-        <div><small>DB:</small> ${escHtml(d.db_value ?? '(vuoto)')}</div>
-        <div><small>${escHtml(res.source)}:</small> ${escHtml(d.online_value)}</div>
-        <button type="button" class="btn-save" onclick="applyWikiField('${itemKey}', ${idx})">Accetta</button>
-      </div>
-    `).join('');
+    let rowsHtml = comp.map(c => {
+      if (c.status === 'diff') {
+        const idx = diffs.findIndex(d => d.field === c.field);
+        return `
+          <div class="diff-row">
+            <strong>${escHtml(c.label)}</strong>
+            <div><small>DB:</small> ${escHtml(c.db_value ?? '(vuoto)')}</div>
+            <div><small>${escHtml(res.source)}:</small> ${escHtml(c.online_value)}</div>
+            <button type="button" class="btn-save" onclick="applyWikiField('${itemKey}', ${idx})">Accetta</button>
+          </div>
+        `;
+      }
+      const badge = c.status === 'missing'
+        ? '<span style="color:#64748b;font-size:0.84rem;">Mancante online</span>'
+        : '<span style="color:#16a34a;font-size:0.84rem;font-weight:700;">&#10003; Uguale</span>';
+      return `
+        <div class="diff-row">
+          <strong>${escHtml(c.label)}</strong>
+          <div><small>DB:</small> ${escHtml(c.db_value ?? '(vuoto)')}</div>
+          <div><small>Online:</small> ${escHtml(c.online_value ?? '(mancante)')}</div>
+          ${badge}
+        </div>
+      `;
+    }).join('');
 
     window._pendingWikiRes = res;
     panel.innerHTML = `
       <div class="sub-panel">
-        <h3>Confronto DB vs ${escHtml(res.source)} (<a href="${escHtml(res.url)}" target="_blank" rel="noopener">pagina consultata</a>)</h3>
+        <h3>Confronto DB vs ${escHtml(res.source)} (<a href="${escHtml(res.url)}" target="_blank" rel="noopener">Wikipedia</a>${wdLink})</h3>
         <p style="font-size:0.85rem;color:#475569;margin:0 0 8px;">Nota: recensione e stelle restano sempre invariate.</p>
         ${rowsHtml}
         <div class="modal-footer" style="margin-top:10px;padding-top:10px;">
@@ -432,7 +462,7 @@ window.startEditAiVerify = function(itemKey) {
   const panel = document.getElementById('editAiPanel');
   const providers = getEnabledProviders();
   if (providers.length === 0) {
-    panel.innerHTML = `<div class="sub-panel">Nessun provider AI abilitato. Configuralo in <strong>Impostazioni AI</strong>.</div>`;
+    panel.innerHTML = `<div class="sub-panel">Nessun provider AI abilitato. Configuralo in <strong>Impostazioni</strong>.</div>`;
     return;
   }
   const opts = providers.map(p => `<option value="${escHtml(p.id)}">${escHtml(p.name)} (${escHtml(p.model)})</option>`).join('');
@@ -455,12 +485,39 @@ window.startEditAiVerify = function(itemKey) {
   `;
 };
 
+window.stopActiveAiRequest = async function(mode) {
+  if (activeAiController) {
+    activeAiController.abort();
+    activeAiController = null;
+  }
+  const reqId = activeAiRequestId;
+  activeAiRequestId = null;
+  if (reqId) {
+    fetch('/api/ai/cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ request_id: reqId }),
+    }).catch(() => {});
+  }
+  if (mode === 'verify') {
+    const stopBtn = document.getElementById('verifyStopBtn');
+    if (stopBtn) stopBtn.remove();
+    const st = document.getElementById('verifyAiStatusRow');
+    if (st) st.innerHTML = `<span>Analisi AI:</span><strong>Richiesta interrotta dall'utente.</strong>`;
+  }
+};
+
 window.runEditAiVerify = async function(itemKey) {
   const f = currentItemsMap[itemKey];
   if (!f) return;
   const providerId = document.getElementById('verifyProviderSel').value;
   const checkOcr = document.getElementById('verifyOcrCheck').checked;
   const liveBox = document.getElementById('verifyLiveBox');
+
+  if (activeAiController) activeAiController.abort();
+  activeAiController = new AbortController();
+  activeAiRequestId = 'verify-' + Date.now();
+  const signal = activeAiController.signal;
 
   liveBox.innerHTML = `
     <div class="live-log-item"><span>Stato rete:</span><strong>Interrogazione fonti online in corso...</strong></div>
@@ -472,6 +529,7 @@ window.runEditAiVerify = async function(itemKey) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ film: f }),
+      signal,
     });
     const srcData = await srcResp.json();
     const netLabel = srcData.online ? 'Online' : 'Offline / Nessuna risposta';
@@ -480,8 +538,8 @@ window.runEditAiVerify = async function(itemKey) {
       const link = s.url ? ` (<a href="${escHtml(s.url)}" target="_blank" rel="noopener">link</a>)` : '';
       logsHtml += `<div class="live-log-item"><span>${escHtml(s.source)}${link}</span><strong>${escHtml(s.status)}</strong></div>`;
     }
-    logsHtml += `<div class="live-log-item"><span>Analisi AI in corso...</span><span>attendi</span></div>`;
-    liveBox.innerHTML = logsHtml;
+    const aiRowHtml = `<div id="verifyAiStatusRow" class="live-log-item" style="align-items:center;"><span>Analisi AI in corso...</span><button type="button" id="verifyStopBtn" class="btn-stop" onclick="stopActiveAiRequest('verify')">Interrompi</button></div>`;
+    liveBox.innerHTML = logsHtml + aiRowHtml;
 
     const aiResp = await fetch('/api/ai/verify-propose', {
       method: 'POST',
@@ -491,9 +549,18 @@ window.runEditAiVerify = async function(itemKey) {
         film: f,
         collected: srcData.collected || {},
         check_ocr_typos: checkOcr,
+        request_id: activeAiRequestId,
       }),
+      signal,
     });
     const aiData = await aiResp.json();
+    activeAiController = null;
+    activeAiRequestId = null;
+
+    if (aiData.cancelled) {
+      liveBox.innerHTML = logsHtml + `<div class="live-log-item"><span>Analisi AI:</span><strong>Richiesta interrotta dall'utente.</strong></div>`;
+      return;
+    }
     if (!aiData.ok) {
       liveBox.innerHTML = logsHtml + `<div class="error-msg" style="color:#b91c1c;background:#fee2e2;">${escHtml(aiData.error)}</div>`;
       return;
@@ -506,7 +573,7 @@ window.runEditAiVerify = async function(itemKey) {
     const props = aiData.proposals || {};
     const keys = Object.keys(props);
     if (keys.length === 0) {
-      liveBox.innerHTML = logsHtml.replace('attendi', 'completata') + fbNote + `<p>Nessuna correzione proposta rispetto ai dati attuali.</p>`;
+      liveBox.innerHTML = logsHtml + `<div class="live-log-item"><span>Analisi AI:</span><strong>completata</strong></div>` + fbNote + `<p>Nessuna correzione proposta rispetto ai dati attuali.</p>`;
       return;
     }
 
@@ -519,7 +586,7 @@ window.runEditAiVerify = async function(itemKey) {
       </div>
     `).join('');
 
-    liveBox.innerHTML = logsHtml.replace('attendi', 'completata') + fbNote + `
+    liveBox.innerHTML = logsHtml + `<div class="live-log-item"><span>Analisi AI:</span><strong>completata</strong></div>` + fbNote + `
       <div style="margin-top:10px;">
         <strong>Proposte revisionabili (stelle escluse):</strong>
         ${diffHtml}
@@ -530,6 +597,15 @@ window.runEditAiVerify = async function(itemKey) {
       </div>
     `;
   } catch (err) {
+    activeAiController = null;
+    activeAiRequestId = null;
+    if (err && err.name === 'AbortError') {
+      const stopBtn = document.getElementById('verifyStopBtn');
+      if (stopBtn) stopBtn.remove();
+      const st = document.getElementById('verifyAiStatusRow');
+      if (st) st.innerHTML = `<span>Analisi AI:</span><strong>Richiesta interrotta dall'utente.</strong>`;
+      return;
+    }
     liveBox.innerHTML = `<div class="error-msg">Errore: ${escHtml(err.message)}</div>`;
   }
 };
@@ -553,7 +629,7 @@ window.openAiChat = function(itemKey = null) {
 
   let selectorHtml = '';
   if (providers.length === 0) {
-    selectorHtml = `<div class="sub-panel">Nessun provider AI abilitato. Configuralo prima in <strong>Impostazioni AI</strong>.</div>`;
+    selectorHtml = `<div class="sub-panel">Nessun provider AI abilitato. Configuralo prima in <strong>Impostazioni</strong>.</div>`;
   } else {
     const opts = providers.map(p => `<option value="${escHtml(p.id)}">${escHtml(p.name)} (${escHtml(p.model)})</option>`).join('');
     selectorHtml = `
@@ -590,12 +666,17 @@ window.sendAiChat = async function() {
   const text = inp.value.trim();
   if (!text || !sel) return;
 
+  if (activeAiController) activeAiController.abort();
+  activeAiController = new AbortController();
+  activeAiRequestId = 'chat-' + Date.now();
+  const signal = activeAiController.signal;
+
   inp.value = '';
   chatHistory.push({ role: 'user', content: text });
   box.innerHTML += `<div class="chat-msg user">${escHtml(text)}</div>`;
   const waitEl = document.createElement('div');
   waitEl.className = 'chat-msg ai';
-  waitEl.textContent = 'Elaborazione in corso...';
+  waitEl.innerHTML = `<span>Elaborazione in corso...</span> <button type="button" class="btn-stop" style="margin-left:8px;" onclick="stopActiveAiRequest('chat')">Interrompi</button>`;
   box.appendChild(waitEl);
   box.scrollTop = box.scrollHeight;
 
@@ -607,9 +688,18 @@ window.sendAiChat = async function() {
         provider_id: sel.value,
         messages: chatHistory,
         film_id: chatFilmContext ? chatFilmContext.id : null,
+        request_id: activeAiRequestId,
       }),
+      signal,
     });
     const data = await resp.json();
+    activeAiController = null;
+    activeAiRequestId = null;
+    if (data.cancelled) {
+      chatHistory.pop();
+      waitEl.innerHTML = `<em>Richiesta interrotta dall'utente.</em>`;
+      return;
+    }
     if (!data.ok) {
       waitEl.textContent = 'Errore: ' + (data.error || 'Impossibile rispondere');
       return;
@@ -621,6 +711,13 @@ window.sendAiChat = async function() {
     waitEl.innerHTML = `${escHtml(data.text)}<div class="chat-meta">${escHtml(fb)}</div>`;
     box.scrollTop = box.scrollHeight;
   } catch (err) {
+    activeAiController = null;
+    activeAiRequestId = null;
+    if (err && err.name === 'AbortError') {
+      chatHistory.pop();
+      waitEl.innerHTML = `<em>Richiesta interrotta dall'utente.</em>`;
+      return;
+    }
     waitEl.textContent = 'Errore di rete: ' + err.message;
   }
 };
@@ -755,7 +852,8 @@ window.acceptNewLocalModels = async function() {
   closeModal();
 };
 
-window.openAiSettings = function() {
+window.openAiSettings = function(tabName = activeSettingsTab || 'ai') {
+  activeSettingsTab = tabName;
   const provRows = (appSettings.providers || []).map((p, idx) => `
     <div class="provider-row">
       <label style="display:flex;align-items:center;gap:8px;">
@@ -770,45 +868,114 @@ window.openAiSettings = function() {
     </div>
   `).join('') || '<p style="font-size:0.9rem;color:#475569;">Nessun provider configurato.</p>';
 
+  const updStatusText = lastUpdateCheck
+    ? (lastUpdateCheck.update_available
+        ? `Disponibile v${escHtml(lastUpdateCheck.latest_version)}`
+        : escHtml(lastUpdateCheck.message || 'Aggiornato'))
+    : 'Controllo automatico attivo all\'avvio.';
+
+  let tabBody = '';
+  if (activeSettingsTab === 'ai') {
+    tabBody = `
+      <div class="sub-panel">
+        <h3>Provider configurati (ordine = catena di fallback)</h3>
+        ${provRows}
+        <button type="button" class="btn-std" style="margin-top:8px;" onclick="rescanLocalModels()">Rilancia scansione modelli locali</button>
+      </div>
+      <div class="sub-panel">
+        <h3>Aggiungi provider (Cloud o Locale)</h3>
+        <div class="edit-grid">
+          <div class="edit-field"><label>Tipo</label><select id="addKind"><option value="cloud">Cloud</option><option value="local">Locale</option></select></div>
+          <div class="edit-field"><label>Motore</label><select id="addEngine"><option value="openai_compat">OpenAI / Compatibile</option><option value="ollama">Ollama</option><option value="gemini">Google Gemini</option><option value="anthropic">Anthropic</option></select></div>
+          <div class="edit-field"><label>Nome</label><input id="addName" type="text" placeholder="es. Ollama Llama3" /></div>
+          <div class="edit-field"><label>Modello</label><input id="addModel" type="text" placeholder="es. llama3.2 / gpt-4o-mini" /></div>
+          <div class="edit-field"><label>Endpoint URL</label><input id="addEndpoint" type="text" placeholder="http://127.0.0.1:11434" /></div>
+          <div class="edit-field"><label>API Key (opz. per locali)</label><input id="addKey" type="password" /></div>
+        </div>
+        <button type="button" class="btn-save" style="margin-top:10px;" onclick="addProviderFromSettings()">Aggiungi provider</button>
+      </div>
+      <div class="sub-panel">
+        <h3>Chiavi opzionali TMDB / OMDb</h3>
+        <div class="edit-grid">
+          <div class="edit-field"><label>TMDB API Key</label><input id="setTmdb" type="password" value="${escHtml(appSettings.tmdb_api_key)}" /></div>
+          <div class="edit-field"><label>OMDb API Key</label><input id="setOmdb" type="password" value="${escHtml(appSettings.omdb_api_key)}" /></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-save" onclick="saveSettingsModal()">Salva impostazioni</button>
+      </div>
+    `;
+  } else if (activeSettingsTab === 'updates') {
+    tabBody = `
+      <div class="sub-panel">
+        <h3>Aggiornamenti Mereghetti 2011 (v${escHtml(currentAppVersion)})</h3>
+        <p style="font-size:0.86rem;color:#475569;margin:0 0 10px;">
+          Controllo automatico all'avvio tramite GitHub Releases (aggiorna solo i binari, preservando <code>mereghetti_full.db</code>).
+        </p>
+        <p style="font-size:0.9rem;margin:0 0 10px;"><strong>Ultimo stato:</strong> <span id="updateCheckStatus">${updStatusText}</span></p>
+        <button type="button" class="btn-std" onclick="manualCheckUpdates()">Controlla ora</button>
+        ${lastUpdateCheck && lastUpdateCheck.update_available ? `<button type="button" class="btn-save" style="margin-left:8px;" onclick="showUpdateModal(lastUpdateCheck)">Aggiorna a v${escHtml(lastUpdateCheck.latest_version)}</button>` : ''}
+      </div>
+    `;
+  } else {
+    tabBody = `
+      <div class="sub-panel">
+        <h3>Sistema / Disinstallazione</h3>
+        <p style="font-size:0.88rem;color:#475569;margin:0 0 10px;">
+          Avvia la rimozione di <strong>Mereghetti 2011</strong> dal sistema (uninstaller su Windows / spostamento nel Cestino su macOS).
+        </p>
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:12px;font-size:0.92rem;">
+          <input type="checkbox" id="uninstallKeepDb" />
+          Mantieni il database locale modificato (<code>mereghetti_full.db</code>)
+        </label>
+        <div id="uninstallConfirmBox">
+          <button type="button" class="btn-danger" onclick="promptUninstallConfirm()">Disinstalla Mereghetti 2011</button>
+        </div>
+      </div>
+    `;
+  }
+
   modalBody.innerHTML = `
-    <h2 class="modal-title">Impostazioni AI e Fallback</h2>
-    <div class="sub-panel">
-      <h3>Provider configurati (ordine = catena di fallback)</h3>
-      ${provRows}
-      <button type="button" class="btn-std" style="margin-top:8px;" onclick="rescanLocalModels()">Rilancia scansione modelli locali</button>
+    <h2 class="modal-title">Impostazioni</h2>
+    <div class="tabs-row">
+      <button type="button" class="tab-btn ${activeSettingsTab === 'ai' ? 'active' : ''}" onclick="openAiSettings('ai')">AI &amp; Provider</button>
+      <button type="button" class="tab-btn ${activeSettingsTab === 'updates' ? 'active' : ''}" onclick="openAiSettings('updates')">Aggiornamenti</button>
+      <button type="button" class="tab-btn ${activeSettingsTab === 'system' ? 'active' : ''}" onclick="openAiSettings('system')">Sistema / Disinstalla</button>
     </div>
-    <div class="sub-panel">
-      <h3>Aggiungi provider (Cloud o Locale)</h3>
-      <div class="edit-grid">
-        <div class="edit-field"><label>Tipo</label><select id="addKind"><option value="cloud">Cloud</option><option value="local">Locale</option></select></div>
-        <div class="edit-field"><label>Motore</label><select id="addEngine"><option value="openai_compat">OpenAI / Compatibile</option><option value="ollama">Ollama</option><option value="gemini">Google Gemini</option><option value="anthropic">Anthropic</option></select></div>
-        <div class="edit-field"><label>Nome</label><input id="addName" type="text" placeholder="es. Ollama Llama3" /></div>
-        <div class="edit-field"><label>Modello</label><input id="addModel" type="text" placeholder="es. llama3.2 / gpt-4o-mini" /></div>
-        <div class="edit-field"><label>Endpoint URL</label><input id="addEndpoint" type="text" placeholder="http://127.0.0.1:11434" /></div>
-        <div class="edit-field"><label>API Key (opz. per locali)</label><input id="addKey" type="password" /></div>
-      </div>
-      <button type="button" class="btn-save" style="margin-top:10px;" onclick="addProviderFromSettings()">Aggiungi provider</button>
-    </div>
-    <div class="sub-panel">
-      <h3>Chiavi opzionali TMDB / OMDb</h3>
-      <div class="edit-grid">
-        <div class="edit-field"><label>TMDB API Key</label><input id="setTmdb" type="password" value="${escHtml(appSettings.tmdb_api_key)}" /></div>
-        <div class="edit-field"><label>OMDb API Key</label><input id="setOmdb" type="password" value="${escHtml(appSettings.omdb_api_key)}" /></div>
-      </div>
-    </div>
-    <div class="sub-panel">
-      <h3>Aggiornamenti app (v${escHtml(currentAppVersion)})</h3>
-      <p style="font-size:0.85rem;color:#475569;margin:0 0 8px;">Aggiorna solo i binari dell'app: il database locale non viene mai sovrascritto.</p>
-      <button type="button" class="btn-std" onclick="manualCheckUpdates()">Controlla aggiornamenti</button>
-      <span id="updateCheckStatus" style="margin-left:10px;font-size:0.88rem;color:#334155;"></span>
-    </div>
-    <div class="modal-footer">
-      <button type="button" class="btn-save" onclick="saveSettingsModal()">Salva impostazioni</button>
-    </div>
+    ${tabBody}
   `;
   modal.classList.add('open');
 };
-aiSettingsBtn.addEventListener('click', window.openAiSettings);
+aiSettingsBtn.addEventListener('click', () => window.openAiSettings('ai'));
+
+window.promptUninstallConfirm = function() {
+  const keepDb = document.getElementById('uninstallKeepDb')?.checked || false;
+  const box = document.getElementById('uninstallConfirmBox');
+  const note = keepDb
+    ? 'Il tuo database locale <strong>mereghetti_full.db verrà conservato</strong>.'
+    : '<strong>Attenzione:</strong> verranno rimossi anche i dati locali e le modifiche al database.';
+  box.innerHTML = `
+    <p style="font-size:0.9rem;color:#b91c1c;margin:0 0 10px;">Confermi la disinstallazione di Mereghetti 2011? ${note}</p>
+    <button type="button" class="btn-cancel" onclick="openAiSettings('system')">Annulla</button>
+    <button type="button" class="btn-danger" style="margin-left:8px;" onclick="executeUninstall(${keepDb})">Conferma disinstallazione</button>
+  `;
+};
+
+window.executeUninstall = async function(keepDb) {
+  const box = document.getElementById('uninstallConfirmBox');
+  box.innerHTML = '<p style="font-size:0.9rem;">Avvio disinstallazione in corso...</p>';
+  try {
+    const resp = await fetch('/api/app/uninstall', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keep_db: keepDb }),
+    });
+    const data = await resp.json();
+    box.innerHTML = `<p style="font-size:0.9rem;">${escHtml(data.message || 'Operazione completata.')}</p>`;
+  } catch (err) {
+    box.innerHTML = `<p style="font-size:0.9rem;color:#b91c1c;">Errore: ${escHtml(err.message)}</p>`;
+  }
+};
 
 window.toggleProvider = (idx, val) => { appSettings.providers[idx].enabled = val; };
 window.removeProvider = (idx) => {
@@ -861,6 +1028,23 @@ window.saveSettingsModal = async () => {
 };
 
 // ======================== AUTO-UPDATE & STARTUP (LAZY-START) ========================
+function showUpdateBanner(info) {
+  window._pendingUpdateInfo = info;
+  const banner = document.getElementById('updateBanner');
+  if (!banner) return;
+  banner.innerHTML = `
+    <div>
+      <strong>Nuova versione disponibile: v${escHtml(info.latest_version)}</strong>
+      <span style="color:#cbd5e1;font-size:0.88rem;margin-left:6px;">(attuale v${escHtml(info.current_version)} &middot; il DB locale resta intatto)</span>
+    </div>
+    <div class="update-banner-actions">
+      <button type="button" class="btn-save" onclick="showUpdateModal(window._pendingUpdateInfo)">Aggiorna ora</button>
+      <button type="button" class="btn-link" onclick="document.getElementById('updateBanner').style.display='none'">Ricordamelo dopo</button>
+    </div>
+  `;
+  banner.style.display = 'flex';
+}
+
 function showUpdateModal(info) {
   window._pendingUpdateInfo = info;
   modalBody.innerHTML = `
@@ -910,15 +1094,33 @@ window.manualCheckUpdates = async function() {
   try {
     const resp = await fetch('/api/app-update/check');
     const data = await resp.json();
+    lastUpdateCheck = data;
     if (data.update_available) {
+      showUpdateBanner(data);
       showUpdateModal(data);
     } else if (st) {
       st.textContent = data.message || 'Nessun aggiornamento disponibile.';
     }
   } catch (err) {
-    if (st) st.textContent = 'Errore: ' + err.message;
+    lastUpdateCheck = { ok: false, update_available: false, message: 'Errore: ' + err.message };
+    if (st) st.textContent = lastUpdateCheck.message;
   }
 };
+
+function runBackgroundUpdateCheck() {
+  fetch('/api/app-update/check')
+    .then(r => r.json())
+    .then(u => {
+      lastUpdateCheck = u;
+      if (u && u.update_available) {
+        showUpdateBanner(u);
+      }
+    })
+    .catch(err => {
+      lastUpdateCheck = { ok: false, update_available: false, message: String(err) };
+      console.warn('Background update check skipped:', err);
+    });
+}
 
 (async function initApp() {
   try {
@@ -930,11 +1132,8 @@ window.manualCheckUpdates = async function() {
       showStartupWizard(data.discovered_local_models || []);
     } else if (data.new_local_models && data.new_local_models.length > 0) {
       showNewLocalModelsPrompt(data.new_local_models);
-    } else {
-      fetch('/api/app-update/check').then(r => r.json()).then(u => {
-        if (u && u.update_available) showUpdateModal(u);
-      }).catch(() => {});
     }
+    runBackgroundUpdateCheck();
   } catch (err) {
     console.error('Startup error:', err);
   }

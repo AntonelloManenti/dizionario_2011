@@ -1,5 +1,6 @@
 """Unit tests for AI discovery, fallback chain, and stelle protection."""
 
+import threading
 import unittest
 
 from app.ai.discovery import find_new_local_models
@@ -50,6 +51,29 @@ class TestAI(unittest.TestCase):
         out_ocr = parse_and_sanitize_ai_proposals(raw, film, check_ocr_typos=True)
         self.assertIn("recensione", out_ocr["proposals"])
         self.assertNotIn("stelle", out_ocr["proposals"])
+
+    def test_cancel_event_stops_without_fallback(self) -> None:
+        settings = {
+            "providers": [
+                {"id": "p1", "name": "Primary", "model": "m1", "enabled": True},
+                {"id": "p2", "name": "Fallback", "model": "m2", "enabled": True},
+            ],
+            "fallback_order": ["p1", "p2"],
+        }
+        cancel_ev = threading.Event()
+        calls = []
+
+        def fake_caller(prov, messages, system_prompt=""):
+            calls.append(prov["id"])
+            cancel_ev.set()
+            raise ProviderError("Aborted")
+
+        res = call_with_fallback(
+            settings, "p1", [{"role": "user", "content": "ciao"}], caller=fake_caller, cancel_event=cancel_ev
+        )
+        self.assertFalse(res["ok"])
+        self.assertTrue(res["cancelled"])
+        self.assertEqual(calls, ["p1"])  # Must NOT fall back to p2
 
 
 if __name__ == "__main__":
