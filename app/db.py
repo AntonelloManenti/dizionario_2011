@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import sqlite3
 from pathlib import Path
@@ -302,26 +303,200 @@ def mark_film_verified(db_path: Path, film_id: int, fonte: str) -> dict[str, Any
         conn.close()
 
 
-def search_for_ai_context(db_path: Path, query: str, limit: int = 8) -> list[dict[str, Any]]:
-    """Lightweight read-only DB lookup for AI chat context."""
+_AI_STOPWORDS = {
+    "qual", "quale", "quali", "che", "chi", "come", "cosa", "dove", "quando", "perche", "perché",
+    "è", "e", "o", "ed", "od", "sono", "ha", "hanno", "sia", "stato", "stata",
+    "il", "lo", "la", "i", "gli", "le", "un", "uno", "una",
+    "di", "a", "da", "in", "con", "su", "per", "tra", "fra",
+    "al", "allo", "alla", "ai", "agli", "alle", "del", "dello", "della", "dei", "degli", "delle",
+    "nel", "nello", "nella", "nei", "negli", "nelle", "sul", "sullo", "sulla", "sui", "sugli", "sulle",
+    "film", "recensione", "recensioni", "scheda", "schede", "voto", "voti", "stelle", "stella",
+    "migliore", "migliori", "peggiore", "peggiori", "bello", "bella", "belli", "belle", "brutto", "brutti",
+    "alto", "alta", "alti", "alte", "basso", "bassa", "bassi", "basse", "massimo", "minimo",
+    "toni", "tono", "stile", "entusiastici", "entusiastico", "entusiasta", "elogio", "elogi",
+    "più", "meno", "molto", "molti", "molte", "poco", "pochi", "tutti", "tutte", "tutto",
+    "confronta", "confronto", "tra", "due", "determinato", "periodo", "regista", "registi",
+    "attore", "attori", "attrice", "attrici", "titolo", "titoli", "anno", "anni", "decennio",
+    "dimmi", "trova", "cerca", "elenca", "mostra", "parlami", "secondo", "mereghetti",
+}
+
+_PRAISE_TERMS = (
+    "capolavoro",
+    "straordinario",
+    "sublime",
+    "magistrale",
+    "perfetto",
+    "indimenticabile",
+    "folgorante",
+    "irresistibile",
+)
+
+
+def _truncate_clean(text: str | None, max_chars: int) -> str:
+    s = (text or "").strip()
+    if len(s) <= max_chars:
+        return s
+    cut = s[:max_chars].rsplit(" ", 1)[0].strip()
+    return (cut or s[:max_chars]) + "…"
+
+
+def _extract_ai_query_plan(question: str) -> dict[str, Any]:
+    q_low = (question or "").lower()
+
+    # Sort direction
+    sort_dir = "DESC"
+    if any(k in q_low for k in ("peggior", "più brutt", "più bass", "stroncatur", "deludent", "mediocr")):
+        sort_dir = "ASC"
+
+    # Praise / enthusiastic tone intent
+    praise_intent = any(
+        k in q_low for k in ("toni", "entusiast", "elog", "lode", "esaltant", "appassionat", "capolavor")
+    )
+
+    # Years / decades
+    year_min: int | None = None
+    year_max: int | None = None
+    dec_match = re.search(r"\banni\s*['’]?(\d{2})\b", q_low)
+    if dec_match:
+        dec = int(dec_match.group(1))
+        base = 2000 + dec if dec < 20 else 1900 + dec
+        year_min, year_max = base, base + 9
+    else:
+        years = [int(y) for y in re.findall(r"\b(18\d{2}|19\d{2}|20\d{2})\b", q_low)]
+        if len(years) >= 2:
+            year_min, year_max = min(years), max(years)
+        elif len(years) == 1:
+            year_min, year_max = years[0], years[0]
+
+    # Tokenize meaningful keywords (preserving order)
+    raw_tokens = re.findall(r"[a-zA-ZÀ-ÿ0-9']+", q_low)
+    tokens = [t.strip("'") for t in raw_tokens if len(t.strip("'")) >= 2 and t.strip("'") not in _AI_STOPWORDS and not t.isdigit()]
+
+    return {
+        "sort_dir": sort_dir,
+        "praise_intent": praise_intent,
+        "year_min": year_min,
+        "year_max": year_max,
+        "tokens": tokens,
+    }
+
+
+def search_for_ai_context(
+    db_path: Path,
+    query: str,
+    limit: int = 10,
+    review_chars: int = 450,
+) -> list[dict[str, Any]]:
+    """Deterministic SQL/FTS5 retrieval for lightweight AI RAG over mereghetti_full.db."""
     q = (query or "").strip()
-    if not q:
+    if not q or not db_path.is_file():
         return []
+
+    plan = _extract_ai_query_plan(q)
+    sort_sql = f"f.stelle {plan['sort_dir']} NULLS LAST, f.titolo_it COLLATE NOCASE ASC"
+    # SQLite <3.30 compatibility: use CASE WHEN f.stelle IS NULL THEN 1 ELSE 0 END
+    order_clause = f"CASE WHEN f.stelle IS NULL THEN 1 ELSE 0 END ASC, f.stelle {plan['sort_dir']}, f.titolo_it COLLATE NOCASE ASC"
+
+    base_filters: list[str] = []
+    base_params: list[Any] = []
+    if plan["year_min"] is not None:
+        base_filters.append("f.anno >= ?")
+        base_params.append(plan["year_min"])
+    if plan["year_max"] is not None:
+        base_filters.append("f.anno <= ?")
+        base_params.append(plan["year_max"])
+
     conn = _connect(db_path)
     try:
         cur = conn.cursor()
-        like = f"%{q}%"
-        cur.execute(
-            """
-            SELECT id, titolo_it, titolo_orig, stelle, anno, paese, colore, durata_min, regista, "cast",
-                   substr(recensione, 1, 350) AS recensione_breve
-            FROM films
-            WHERE titolo_it LIKE ? OR titolo_orig LIKE ? OR regista LIKE ? OR "cast" LIKE ?
-            ORDER BY titolo_it COLLATE NOCASE ASC
-            LIMIT ?
-            """,
-            (like, like, like, like, limit),
-        )
-        return [dict(r) for r in cur.fetchall()]
+        has_fts = _fts_available(cur)
+        rows_by_id: dict[int, dict[str, Any]] = {}
+
+        def _collect(rows: list[sqlite3.Row]) -> None:
+            for r in rows:
+                d = dict(r)
+                fid = int(d["id"])
+                if fid not in rows_by_id and len(rows_by_id) < limit:
+                    d["recensione"] = _truncate_clean(d.get("recensione"), review_chars)
+                    rows_by_id[fid] = d
+
+        # 1. Praise / enthusiastic tone query
+        if plan["praise_intent"] and not plan["tokens"]:
+            clauses = list(base_filters) + ["f.stelle >= 3.5"]
+            params = list(base_params)
+            if has_fts:
+                fts_or = " OR ".join(f'recensione:"{w}"' for w in _PRAISE_TERMS)
+                sql = (
+                    "SELECT f.id, f.titolo_it, f.titolo_orig, f.stelle, f.anno, f.paese, f.colore, f.durata_min, f.regista, f.\"cast\", f.recensione "
+                    "FROM films f JOIN films_fts ON f.id = films_fts.rowid "
+                    f"WHERE films_fts MATCH ? AND {' AND '.join(clauses)} "
+                    f"ORDER BY {order_clause} LIMIT ?"
+                )
+                cur.execute(sql, [fts_or] + params + [limit])
+                _collect(cur.fetchall())
+            if len(rows_by_id) < limit:
+                like_or = " OR ".join('f.recensione LIKE ?' for _ in _PRAISE_TERMS)
+                like_params = [f"%{w}%" for w in _PRAISE_TERMS]
+                sql = (
+                    "SELECT f.id, f.titolo_it, f.titolo_orig, f.stelle, f.anno, f.paese, f.colore, f.durata_min, f.regista, f.\"cast\", f.recensione "
+                    f"FROM films f WHERE ({like_or}) AND {' AND '.join(clauses)} "
+                    f"ORDER BY {order_clause} LIMIT ?"
+                )
+                cur.execute(sql, like_params + params + [limit])
+                _collect(cur.fetchall())
+
+        # 2. Entity / keyword search (bigrams first for names like "woody allen", then individual tokens)
+        tokens: list[str] = plan["tokens"]
+        search_phrases: list[str] = []
+        if len(tokens) >= 2:
+            for i in range(len(tokens) - 1):
+                search_phrases.append(f"{tokens[i]} {tokens[i + 1]}")
+        for t in tokens:
+            if t not in search_phrases:
+                search_phrases.append(t)
+
+        # If multiple phrases/entities (e.g. comparing two directors), allocate balanced slices
+        per_phrase_limit = limit if len(search_phrases) <= 1 else max(4, limit // min(len(search_phrases), 3))
+
+        for phrase in search_phrases:
+            if len(rows_by_id) >= limit:
+                break
+            where_extra = (" AND " + " AND ".join(base_filters)) if base_filters else ""
+            if has_fts and len(phrase) >= 3:
+                fts_tokens = " ".join('"' + p.replace('"', '""') + '"' for p in phrase.split())
+                sql = (
+                    "SELECT f.id, f.titolo_it, f.titolo_orig, f.stelle, f.anno, f.paese, f.colore, f.durata_min, f.regista, f.\"cast\", f.recensione "
+                    "FROM films f JOIN films_fts ON f.id = films_fts.rowid "
+                    f"WHERE films_fts MATCH ?{where_extra} "
+                    f"ORDER BY {order_clause} LIMIT ?"
+                )
+                try:
+                    cur.execute(sql, [fts_tokens] + base_params + [per_phrase_limit])
+                    _collect(cur.fetchall())
+                except sqlite3.OperationalError:
+                    pass
+
+            if len(rows_by_id) < limit:
+                like = f"%{phrase}%"
+                sql = (
+                    "SELECT f.id, f.titolo_it, f.titolo_orig, f.stelle, f.anno, f.paese, f.colore, f.durata_min, f.regista, f.\"cast\", f.recensione "
+                    "FROM films f "
+                    f"WHERE (f.titolo_it LIKE ? OR f.titolo_orig LIKE ? OR f.regista LIKE ? OR f.\"cast\" LIKE ? OR f.recensione LIKE ?){where_extra} "
+                    f"ORDER BY {order_clause} LIMIT ?"
+                )
+                cur.execute(sql, [like, like, like, like, like] + base_params + [per_phrase_limit])
+                _collect(cur.fetchall())
+
+        # 3. Year/decade-only fallback when no keywords were extracted
+        if not rows_by_id and base_filters:
+            sql = (
+                "SELECT f.id, f.titolo_it, f.titolo_orig, f.stelle, f.anno, f.paese, f.colore, f.durata_min, f.regista, f.\"cast\", f.recensione "
+                f"FROM films f WHERE {' AND '.join(base_filters)} "
+                f"ORDER BY {order_clause} LIMIT ?"
+            )
+            cur.execute(sql, base_params + [limit])
+            _collect(cur.fetchall())
+
+        return list(rows_by_id.values())[:limit]
     finally:
         conn.close()

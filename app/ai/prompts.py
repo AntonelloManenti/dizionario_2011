@@ -13,19 +13,24 @@ def build_chat_system_prompt(
     db_matches: list[dict[str, Any]],
     current_film: dict[str, Any] | None = None,
 ) -> str:
-    """Build system prompt with read-only DB context for AI chat."""
+    """Build strict grounding system prompt with read-only DB context for AI chat."""
     parts = [
-        "Sei l'assistente AI integrato nell'app desktop dizionario_2011.",
-        "Rispondi in italiano in modo chiaro, conciso e ben strutturato (puoi usare tabelle Markdown o schemi).",
-        "Hai accesso in sola lettura al contesto estratto dal database locale dei film fornito qui sotto.",
-        "Non inventare mai voti/stelle diversi da quelli presenti nel database.",
+        "Sei l'assistente del dizionario cinematografico Mereghetti 2011.",
+        "REGOLA TASSATIVA DI GROUNDING:",
+        "- Rispondi in italiano SOLO in base alle schede estratte dal database locale mereghetti_full.db fornite qui sotto.",
+        "- Cita sempre titolo, anno, regista e numero di stelle esattamente come riportati nel database.",
+        "- NON inventare mai voti, film, registi o recensioni non presenti nel contesto fornito.",
+        "- Se le schede fornite non contengono informazioni pertinenti alla domanda, dichiaralo chiaramente senza inventare nulla.",
+        "- Puoi organizzare la risposta con elenchi o tabelle Markdown chiare.",
     ]
     if current_film:
         parts.append("\n[FILM ATTUALMENTE APERTO]")
         parts.append(json.dumps(current_film, ensure_ascii=False))
     if db_matches:
-        parts.append("\n[ESTRATTI DAL DATABASE LOCALE]")
+        parts.append(f"\n[ESTRATTI DAL DATABASE LOCALE ({len(db_matches)} schede)]")
         parts.append(json.dumps(db_matches, ensure_ascii=False))
+    elif not current_film:
+        parts.append("\n[ESTRATTI DAL DATABASE LOCALE: 0 schede trovate]")
     return "\n".join(parts)
 
 

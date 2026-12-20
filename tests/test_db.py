@@ -5,7 +5,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from app.db import ensure_local_db, get_film_by_id, mark_film_verified, search_films, update_film
+from app.db import (
+    ensure_local_db,
+    get_film_by_id,
+    mark_film_verified,
+    search_films,
+    search_for_ai_context,
+    update_film,
+)
 
 
 def _create_sample_db(path: Path) -> None:
@@ -105,6 +112,40 @@ class TestDatabase(unittest.TestCase):
             self.assertEqual(updated["verificato"], 1)
             self.assertEqual(updated["verificato_fonte"], "Wikipedia IT")
             self.assertEqual(updated["stelle"], 4.0)
+
+    def test_search_for_ai_context_rag_queries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "rag.db"
+            _create_sample_db(db)
+            conn = sqlite3.connect(str(db))
+            conn.executemany(
+                """
+                INSERT INTO films (titolo_it, stelle, titolo_orig, paese, anno, colore, durata_min, regista, cast, recensione)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    ("Io e Annie", 4.0, "Annie Hall", "Usa", 1977, "col", 93, "Woody Allen", "Woody Allen, Diane Keaton", "Capolavoro irresistibile e folgorante sulla nevrosi amorosa."),
+                    ("Manhattan", 3.5, "Manhattan", "Usa", 1979, "b/n", 96, "Woody Allen", "Woody Allen, Diane Keaton", "Straordinario omaggio in bianco e nero a New York."),
+                    ("Hollywood Ending", 2.0, "Hollywood Ending", "Usa", 2002, "col", 112, "Woody Allen", "Woody Allen", "Commedia minore e diseguale."),
+                ],
+            )
+            conn.execute("INSERT INTO films_fts(films_fts) VALUES('rebuild')")
+            conn.commit()
+            conn.close()
+
+            # 1. Best Woody Allen review -> Io e Annie (4.0) first
+            res1 = search_for_ai_context(db, "Qual è la recensione migliore ai film di Woody Allen?", limit=10)
+            self.assertEqual(res1[0]["titolo_it"], "Io e Annie")
+            self.assertEqual(res1[0]["stelle"], 4.0)
+
+            # 2. Enthusiastic tone query -> high-rated films with praise words
+            res2 = search_for_ai_context(db, "Quali recensioni hanno toni più entusiastici?", limit=10)
+            self.assertTrue(len(res2) >= 2)
+            self.assertTrue(all(r["stelle"] >= 3.5 for r in res2))
+
+            # 3. Decade filter ('70)
+            res3 = search_for_ai_context(db, "Confronta i film di Woody Allen degli anni '70", limit=10)
+            self.assertTrue(all(1970 <= r["anno"] <= 1979 for r in res3))
 
 
 if __name__ == "__main__":

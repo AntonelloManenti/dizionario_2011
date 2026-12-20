@@ -263,17 +263,30 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 req_id = str(data.get("request_id") or f"chat-{threading.get_ident()}")
                 cancel_ev = ctx.register_ai_request(req_id)
                 try:
+                    chosen_prov = next(
+                        (p for p in settings.get("providers", []) if p.get("id") == provider_id),
+                        None,
+                    )
+                    is_local = (chosen_prov or {}).get("kind") == "local"
+                    ctx_limit = 10 if is_local else 20
+                    rev_chars = 450 if is_local else 650
+
                     current_film = get_film_by_id(ctx.db_path, int(film_id)) if film_id else None
                     last_user_msg = ""
                     for m in reversed(messages):
                         if m.get("role") == "user":
                             last_user_msg = str(m.get("content") or "")
                             break
-                    db_matches = search_for_ai_context(ctx.db_path, last_user_msg, limit=8)
+                    db_matches = search_for_ai_context(
+                        ctx.db_path, last_user_msg, limit=ctx_limit, review_chars=rev_chars
+                    )
                     sys_prompt = build_chat_system_prompt(db_matches, current_film)
                     result = call_with_fallback(
                         settings, provider_id, messages, system_prompt=sys_prompt, cancel_event=cancel_ev
                     )
+                    matched_ids = {m.get("id") for m in db_matches}
+                    total_cards = len(db_matches) + (1 if current_film and current_film.get("id") not in matched_ids else 0)
+                    result["db_context_count"] = total_cards
                     self._send_json(result)
                 finally:
                     ctx.finish_ai_request(req_id)
