@@ -240,7 +240,8 @@ body {
 .meta { font-size: 0.92rem; color: var(--muted); line-height: 1.45; }
 .meta strong { color: var(--text); }
 
-mark {
+mark,
+mark.search-highlight {
   background: #fef08a;
   color: var(--text);
   padding: 0 3px;

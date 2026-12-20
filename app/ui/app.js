@@ -91,11 +91,73 @@ function renderSafeMarkdown(md) {
   return out.join('');
 }
 
+function escapeRegex(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function extractHighlightTerms(rawText, rawQuery) {
+  const query = String(rawQuery ?? '').trim();
+  if (!query) return [];
+
+  const quoted = [];
+  const remainder = query.replace(/"([^"]+)"/g, (_, phrase) => {
+    const clean = phrase.trim();
+    if (clean) quoted.push(clean);
+    return ' ';
+  }).trim();
+
+  const terms = [...quoted];
+  if (remainder) {
+    if (rawText.toLowerCase().includes(remainder.toLowerCase())) {
+      terms.push(remainder);
+    } else {
+      for (const word of remainder.split(/\s+/)) {
+        const cleanWord = word.replace(/^"+|"+$/g, '').trim();
+        if (cleanWord) terms.push(cleanWord);
+      }
+    }
+  }
+
+  const seen = new Set();
+  const unique = [];
+  for (const t of terms) {
+    const key = t.toLowerCase();
+    if (key && !seen.has(key)) {
+      seen.add(key);
+      unique.push(t);
+    }
+  }
+  unique.sort((a, b) => b.length - a.length);
+  return unique;
+}
+
 function highlight(text, q) {
-  const safe = escHtml(text);
-  if (!q) return safe;
-  const escapedQ = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return safe.replace(new RegExp(`(${escapedQ})`, 'gi'), '<mark>$1</mark>');
+  const raw = String(text ?? '');
+  if (!raw) return '';
+  const terms = extractHighlightTerms(raw, q);
+  if (terms.length === 0) return escHtml(raw);
+
+  const re = new RegExp(terms.map(escapeRegex).join('|'), 'gi');
+  let out = '';
+  let lastIdx = 0;
+  let match;
+
+  while ((match = re.exec(raw)) !== null) {
+    if (match[0].length === 0) {
+      re.lastIndex += 1;
+      continue;
+    }
+    if (match.index > lastIdx) {
+      out += escHtml(raw.slice(lastIdx, match.index));
+    }
+    out += `<mark class="search-highlight">${escHtml(match[0])}</mark>`;
+    lastIdx = match.index + match[0].length;
+  }
+
+  if (lastIdx < raw.length) {
+    out += escHtml(raw.slice(lastIdx));
+  }
+  return out;
 }
 
 function formatStars(val) {
@@ -168,8 +230,13 @@ advToggle.addEventListener('click', () => {
   advToggle.textContent = open ? 'Ricerca avanzata ▴' : 'Ricerca avanzata ▾';
 });
 
+input.addEventListener('input', () => {
+  if (!input.value.trim()) lastQuery = '';
+});
+
 resetBtn.addEventListener('click', () => {
   input.value = '';
+  lastQuery = '';
   resetFiltersOnly();
   document.querySelectorAll('input[name="fields"]').forEach(cb => cb.checked = true);
   resultsEl.innerHTML = '';
@@ -251,7 +318,7 @@ function renderModalView(itemKey) {
   const f = currentItemsMap[itemKey];
   if (!f) return;
   activeKey = itemKey;
-  const q = lastQuery;
+  const q = input.value.trim() ? lastQuery : '';
 
   const metaChips = [];
   if (f.titolo_orig) metaChips.push(`<span>${highlight(f.titolo_orig, q)}</span>`);
