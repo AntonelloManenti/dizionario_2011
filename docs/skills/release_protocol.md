@@ -26,6 +26,7 @@ Mostra prima il selettore interattivo con **esattamente queste 3 opzioni** (senz
    - Riporta il working tree locale sul branch `dev`.
 
 ## Comportamento dopo il push (GitHub Actions)
+- **Annullamento automatico dei run precedenti in coda:** il workflow `.github/workflows/build.yml` usa `concurrency` (`group: build-desktop-release`, `cancel-in-progress: true`) per annullare automaticamente eventuali build precedenti ancora in coda o in corso quando viene pushato un nuovo tag/rilascio. Se necessario e `gh` è disponibile, verifica/annulla eventuali run precedenti rimasti in `queued` prima di lasciare in esecuzione solo l'ultimo push attuale.
 - **Nessun polling automatico:** dopo il `push` su GitHub, **non** rimanere in attesa attiva né eseguire polling sullo stato delle build di GitHub Actions.
 - Fornisci subito all'utente il link diretto alla pagina dei workflow GitHub Actions per eventuale *Cancel* o *Re-run*:
   - `https://github.com/AntonelloManenti/dizionario_2011/actions`
