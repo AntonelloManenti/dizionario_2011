@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -136,45 +137,124 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest().lower()
 
 
+_progress_lock = threading.Lock()
+_update_progress: dict[str, Any] = {
+    "active": False,
+    "phase": "idle",
+    "percent": 0,
+    "downloaded_bytes": 0,
+    "total_bytes": 0,
+    "message": "",
+    "error": "",
+}
+
+
+def get_update_progress() -> dict[str, Any]:
+    """Return a snapshot of the current update download/verification progress."""
+    with _progress_lock:
+        return dict(_update_progress)
+
+
+def _set_update_progress(**kwargs: Any) -> None:
+    with _progress_lock:
+        _update_progress.update(kwargs)
+
+
 def download_and_verify_update(download_url: str, expected_sha256: str = "") -> Path:
     """Download the installer/dmg to a temp directory and verify SHA-256 if provided."""
     if not download_url:
         raise ValueError("URL di download mancante nel manifest.")
 
+    _set_update_progress(
+        active=True,
+        phase="downloading",
+        percent=0,
+        downloaded_bytes=0,
+        total_bytes=0,
+        message="Connessione al server di aggiornamento...",
+        error="",
+    )
+
     filename = download_url.rsplit("/", 1)[-1] or "dizionario_2011_update"
     dest = Path(tempfile.gettempdir()) / filename
     req = urllib.request.Request(download_url, headers={"User-Agent": f"dizionario_2011/{__version__}"})
-    with urllib.request.urlopen(req, timeout=120.0, context=get_ssl_context()) as resp, dest.open("wb") as out:
-        ctype = str(resp.headers.get("Content-Type") or "").lower() if hasattr(resp, "headers") and resp.headers else ""
-        if "text/html" in ctype:
-            raise ValueError(f"Download non valido: il server ha restituito una pagina HTML ({ctype}).")
-        while True:
-            chunk = resp.read(65536)
-            if not chunk:
-                break
-            out.write(chunk)
+    try:
+        with urllib.request.urlopen(req, timeout=120.0, context=get_ssl_context()) as resp, dest.open("wb") as out:
+            ctype = str(resp.headers.get("Content-Type") or "").lower() if hasattr(resp, "headers") and resp.headers else ""
+            if "text/html" in ctype:
+                raise ValueError(f"Download non valido: il server ha restituito una pagina HTML ({ctype}).")
+            raw_len = str(resp.headers.get("Content-Length") or "").strip() if hasattr(resp, "headers") and resp.headers else ""
+            total_bytes = int(raw_len) if raw_len.isdigit() else 0
+            downloaded = 0
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                out.write(chunk)
+                downloaded += len(chunk)
+                if total_bytes > 0:
+                    pct = min(99, int(downloaded * 100 / total_bytes))
+                    mb_done = downloaded / (1024 * 1024)
+                    mb_tot = total_bytes / (1024 * 1024)
+                    msg = f"Download in corso... {pct}% ({mb_done:.1f} / {mb_tot:.1f} MB)"
+                else:
+                    pct = 0
+                    mb_done = downloaded / (1024 * 1024)
+                    msg = f"Download in corso... ({mb_done:.1f} MB scaricati)"
+                _set_update_progress(
+                    active=True,
+                    phase="downloading",
+                    percent=pct,
+                    downloaded_bytes=downloaded,
+                    total_bytes=total_bytes,
+                    message=msg,
+                )
 
-    file_size = dest.stat().st_size if dest.is_file() else 0
-    if file_size == 0:
-        dest.unlink(missing_ok=True)
-        raise ValueError("Download fallito: file scaricato vuoto (0 byte).")
-
-    with dest.open("rb") as head_f:
-        head = head_f.read(64).lstrip().lower()
-    if head.startswith(b"<!doctype") or head.startswith(b"<html"):
-        dest.unlink(missing_ok=True)
-        raise ValueError(f"Download non valido: ricevuto contenuto HTML invece del pacchetto ({file_size} byte).")
-
-    expected = expected_sha256.strip().lower()
-    if expected:
-        actual = _sha256_file(dest).strip().lower()
-        if actual != expected:
+        file_size = dest.stat().st_size if dest.is_file() else 0
+        if file_size == 0:
             dest.unlink(missing_ok=True)
-            raise ValueError(
-                f"Checksum SHA-256 non valido (atteso: {expected}, ottenuto: {actual}, dimensione: {file_size} byte)."
-            )
+            raise ValueError("Download fallito: file scaricato vuoto (0 byte).")
 
-    return dest
+        with dest.open("rb") as head_f:
+            head = head_f.read(64).lstrip().lower()
+        if head.startswith(b"<!doctype") or head.startswith(b"<html"):
+            dest.unlink(missing_ok=True)
+            raise ValueError(f"Download non valido: ricevuto contenuto HTML invece del pacchetto ({file_size} byte).")
+
+        _set_update_progress(
+            active=True,
+            phase="verifying",
+            percent=99,
+            downloaded_bytes=file_size,
+            total_bytes=total_bytes or file_size,
+            message="Verifica integrità SHA-256 in corso... 99%",
+        )
+        expected = expected_sha256.strip().lower()
+        if expected:
+            actual = _sha256_file(dest).strip().lower()
+            if actual != expected:
+                dest.unlink(missing_ok=True)
+                raise ValueError(
+                    f"Checksum SHA-256 non valido (atteso: {expected}, ottenuto: {actual}, dimensione: {file_size} byte)."
+                )
+
+        _set_update_progress(
+            active=False,
+            phase="installing",
+            percent=100,
+            downloaded_bytes=file_size,
+            total_bytes=total_bytes or file_size,
+            message="Download completato (100%). Avvio installazione...",
+        )
+        return dest
+    except Exception as exc:
+        _set_update_progress(
+            active=False,
+            phase="error",
+            error=str(exc),
+            message=f"Errore: {exc}",
+        )
+        raise
 
 
 def launch_installer_and_exit(installer_path: Path) -> None:

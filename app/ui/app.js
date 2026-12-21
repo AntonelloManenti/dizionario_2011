@@ -1503,17 +1503,43 @@ function showUpdateModal(info) {
     <div id="updateInstallStatus" style="margin-top:10px;font-size:0.9rem;color:#334155;"></div>
     <div class="modal-footer">
       <button type="button" class="btn-cancel" onclick="closeModal()">Più tardi</button>
-      <button type="button" class="btn-save" onclick="installAppUpdate()">Aggiorna e riavvia</button>
+      <button type="button" id="installUpdateBtn" class="btn-save" onclick="installAppUpdate()">Aggiorna e riavvia</button>
     </div>
   `;
   modal.classList.add('open');
+}
+
+function renderUpdateProgressHtml(pct, message) {
+  const safePct = Math.max(0, Math.min(100, Number(pct) || 0));
+  return `
+    <div>${escHtml(message)}</div>
+    <div class="update-progress-track">
+      <div class="update-progress-fill" style="width:${safePct}%"></div>
+    </div>
+  `;
 }
 
 window.installAppUpdate = async function() {
   const info = window._pendingUpdateInfo;
   if (!info) return;
   const st = document.getElementById('updateInstallStatus');
-  st.textContent = 'Download e verifica SHA-256 in corso...';
+  const btn = document.getElementById('installUpdateBtn');
+  if (btn) btn.disabled = true;
+  st.innerHTML = renderUpdateProgressHtml(0, 'Connessione al server di aggiornamento...');
+
+  let polling = true;
+  const pollTimer = setInterval(async () => {
+    if (!polling) return;
+    try {
+      const pr = await fetch('/api/app-update/progress');
+      const p = await pr.json();
+      if (!polling) return;
+      if (p && p.message) {
+        st.innerHTML = renderUpdateProgressHtml(p.percent || 0, p.message);
+      }
+    } catch { /* ignore transient poll error */ }
+  }, 250);
+
   try {
     const resp = await fetch('/api/app-update/install', {
       method: 'POST',
@@ -1521,12 +1547,18 @@ window.installAppUpdate = async function() {
       body: JSON.stringify({ download_url: info.download_url, sha256: info.sha256 }),
     });
     const data = await resp.json();
+    polling = false;
+    clearInterval(pollTimer);
     if (!resp.ok || !data.ok) {
+      if (btn) btn.disabled = false;
       st.textContent = 'Errore aggiornamento: ' + (data.error || resp.status);
       return;
     }
-    st.textContent = 'Installazione avviata, riavvio in corso...';
+    st.innerHTML = renderUpdateProgressHtml(100, 'Installazione avviata (100%), riavvio in corso...');
   } catch (err) {
+    polling = false;
+    clearInterval(pollTimer);
+    if (btn) btn.disabled = false;
     st.textContent = 'Errore: ' + err.message;
   }
 };

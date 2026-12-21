@@ -131,6 +131,26 @@ class TestTmdbSearch(unittest.TestCase):
         self.assertEqual(disc_call["with_people"], "1032")
         self.assertEqual(disc_call["with_runtime.gte"], "90")
 
+    def test_query_plus_filters_uses_search_and_filters_in_app(self) -> None:
+        def fake_tmdb_get(path: str, api_key: str, extra_params: dict | None = None) -> dict:
+            if path == "/search/movie":
+                return {"results": [{"id": 1}, {"id": 2}]}
+            if path == "/search/person":
+                return {"results": []}
+            if path == "/movie/1":
+                return {"id": 1, "title": "Woody Allen: A Documentary", "vote_average": 7.4, "vote_count": 100, "release_date": "2011-01-01", "credits": {"crew": [], "cast": []}}
+            if path == "/movie/2":
+                return {"id": 2, "title": "Woody Low Vote", "vote_average": 3.5, "vote_count": 10, "release_date": "2015-01-01", "credits": {"crew": [], "cast": []}}
+            return {}
+
+        with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
+            res = search_tmdb("Woody", "fake-key", filters={"vote_min": "5"})
+
+        self.assertEqual(len(res["groups"]), 1)
+        items = res["groups"][0]["items"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["titolo_it"], "Woody Allen: A Documentary")
+
 
 if __name__ == "__main__":
     unittest.main()

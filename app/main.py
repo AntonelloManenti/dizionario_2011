@@ -38,6 +38,7 @@ from app.db import (
 from app.updater import (
     check_for_updates,
     download_and_verify_update,
+    get_update_progress,
     launch_installer_and_exit,
     uninstall_app,
 )
@@ -153,6 +154,10 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/app-update/check":
                 self._send_json(check_for_updates())
+                return
+
+            if path == "/api/app-update/progress":
+                self._send_json(get_update_progress())
                 return
 
             if path == "/api/ai/discover-cloud":
