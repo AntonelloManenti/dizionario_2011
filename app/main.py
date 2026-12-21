@@ -38,6 +38,7 @@ from app.ai.standalone import (
 )
 from app.config import configure_ssl_environment, get_resource_root, load_settings, save_settings
 from app.tmdb import gather_tmdb_context_for_ai, get_tmdb_genres, get_tmdb_movie_detail, search_tmdb
+from app.omdb import search_omdb
 from app.db import (
     ensure_local_db,
     execute_readonly_sql,
@@ -266,6 +267,16 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 q = flat.get("q", "")
                 settings = load_settings(ctx.settings_path)
                 res = search_tmdb(q, settings.get("tmdb_api_key", ""), filters=flat)
+                status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
+                self._send_json(res, status)
+                return
+
+            if path == "/api/omdb/search":
+                qs = urllib.parse.parse_qs(parsed.query)
+                flat = {k: v[0] for k, v in qs.items() if v}
+                q = flat.get("q", "")
+                settings = load_settings(ctx.settings_path)
+                res = search_omdb(q, settings.get("omdb_api_key", ""), filters=flat)
                 status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
                 self._send_json(res, status)
                 return

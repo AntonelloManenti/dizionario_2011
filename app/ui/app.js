@@ -209,11 +209,13 @@ async function ensureTmdbGenresLoaded() {
 }
 
 window.setSearchSource = function(src) {
-  searchSource = (src === 'tmdb') ? 'tmdb' : 'local';
+  searchSource = (src === 'tmdb') ? 'tmdb' : (src === 'omdb' ? 'omdb' : 'local');
   const localBtn = document.getElementById('sourceLocalBtn');
   const tmdbBtn = document.getElementById('sourceTmdbBtn');
+  const omdbBtn = document.getElementById('sourceOmdbBtn');
   if (localBtn) localBtn.classList.toggle('active', searchSource === 'local');
   if (tmdbBtn) tmdbBtn.classList.toggle('active', searchSource === 'tmdb');
+  if (omdbBtn) omdbBtn.classList.toggle('active', searchSource === 'omdb');
 
   const localFilters = document.getElementById('advLocalFilters');
   const tmdbFilters = document.getElementById('advTmdbFilters');
@@ -222,6 +224,15 @@ window.setSearchSource = function(src) {
 
   if (searchSource === 'tmdb') {
     ensureTmdbGenresLoaded();
+    if (!(appSettings.tmdb_api_key || '').trim()) {
+      renderMissingApiKeyPrompt('tmdb');
+      return;
+    }
+  } else if (searchSource === 'omdb') {
+    if (!(appSettings.omdb_api_key || '').trim()) {
+      renderMissingApiKeyPrompt('omdb');
+      return;
+    }
   }
 
   if (input.value.trim() || (searchSource === 'tmdb' && hasActiveTmdbFilters())) {
@@ -388,8 +399,21 @@ async function runSearch(keepScroll = false) {
   lastQuery = q;
   setFiltersDirty(false);
 
+  if (searchSource === 'tmdb' && !(appSettings.tmdb_api_key || '').trim()) {
+    renderMissingApiKeyPrompt('tmdb');
+    return;
+  }
+  if (searchSource === 'omdb' && !(appSettings.omdb_api_key || '').trim()) {
+    renderMissingApiKeyPrompt('omdb');
+    return;
+  }
+
   if (searchSource === 'tmdb' && !q && !hasActiveTmdbFilters()) {
     resultsEl.innerHTML = '<div class="empty-msg">Inserisci un titolo, un regista o un attore, oppure usa i Filtri avanzati per cercare su TMDB.</div>';
+    return;
+  }
+  if (searchSource === 'omdb' && !q) {
+    resultsEl.innerHTML = '<div class="empty-msg">Inserisci il titolo di un film per cercare su OMDb.</div>';
     return;
   }
 
@@ -411,7 +435,7 @@ async function runSearch(keepScroll = false) {
     }
 
     if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
-  } else {
+  } else if (searchSource === 'tmdb') {
     const tmdbIds = [
       ['year_min', 'tmdbYearMin'], ['year_max', 'tmdbYearMax'],
       ['genre', 'tmdbGenre'], ['country', 'tmdbCountry'],
@@ -424,6 +448,8 @@ async function runSearch(keepScroll = false) {
       if (v) params.set(paramName, v);
     }
     if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
+  } else {
+    if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
   }
 
   heroEl.classList.add('compact');
@@ -431,6 +457,8 @@ async function runSearch(keepScroll = false) {
 
   if (searchSource === 'tmdb') {
     resultsEl.innerHTML = '<div class="empty-msg">Ricerca su TMDB in corso...</div>';
+  } else if (searchSource === 'omdb') {
+    resultsEl.innerHTML = '<div class="empty-msg">Ricerca su OMDb in corso...</div>';
   }
 
   const queryHeaderHtml = q
@@ -438,14 +466,17 @@ async function runSearch(keepScroll = false) {
     : `<div class="results-query-header">Stai cercando: (solo filtri avanzati)</div>`;
 
   try {
-    const endpoint = searchSource === 'tmdb' ? '/api/tmdb/search?' : '/api/search?';
+    const endpoint = searchSource === 'tmdb'
+      ? '/api/tmdb/search?'
+      : (searchSource === 'omdb' ? '/api/omdb/search?' : '/api/search?');
     const resp = await fetch(endpoint + params.toString());
     const data = await resp.json();
     if (!resp.ok || data.error) {
-      const settingsHint = data.missing_key
-        ? ` <button type="button" class="btn-link" style="margin-left:10px;" onclick="openAiSettings('ai')">Apri Impostazioni</button>`
-        : '';
-      resultsEl.innerHTML = `${queryHeaderHtml}<div class="error-msg">${escHtml(data.error || 'Errore ricerca')}${settingsHint}</div>`;
+      if (data.missing_key && (searchSource === 'tmdb' || searchSource === 'omdb')) {
+        renderMissingApiKeyPrompt(searchSource, data.error);
+        return;
+      }
+      resultsEl.innerHTML = `${queryHeaderHtml}<div class="error-msg">${escHtml(data.error || 'Errore ricerca')}</div>`;
       return;
     }
     if (!data.groups || data.groups.length === 0) {
@@ -511,20 +542,24 @@ function renderModalView(itemKey) {
   activeKey = itemKey;
   const q = input.value.trim() ? lastQuery : '';
   const isTmdb = f.source === 'tmdb';
+  const isOmdb = f.source === 'omdb';
 
-  if (isTmdb) {
+  if (isTmdb || isOmdb) {
     const metaChips = [];
     if (f.titolo_orig) metaChips.push(`<span>${highlight(f.titolo_orig, q)}</span>`);
     if (f.paese) metaChips.push(`<span>${highlight(f.paese, q)}</span>`);
     if (f.anno) metaChips.push(`<span>${highlight(String(f.anno), q)}</span>`);
     if (f.durata_min) metaChips.push(`<span>${escHtml(f.durata_min + "'")}</span>`);
 
-    const ratingText = formatFilmRating(f, true);
+    const ratingText = isTmdb ? formatFilmRating(f, true) : (f.tmdb_vote ? `★ ${Number(f.tmdb_vote).toFixed(1)}/10 (IMDb)` : '');
+    const sourceBadge = isTmdb ? 'Fonte: TMDB (Live)' : 'Fonte: OMDb (Live)';
+    const extUrl = isTmdb ? (f.tmdb_url || 'https://www.themoviedb.org/') : (f.omdb_url || 'https://www.omdbapi.com/');
+    const extLabel = isTmdb ? 'Apri su TMDB' : 'Apri su IMDb';
     let html = `
       <div class="modal-top-actions">
         <button type="button" class="btn-ai" onclick="openAiChat('${itemKey}')">Chiedi a AI</button>
       </div>
-      <div class="status-badges"><span class="status-pill">Fonte: TMDB (Live)</span></div>
+      <div class="status-badges"><span class="status-pill">${sourceBadge}</span></div>
       <h2 class="modal-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
     `;
     if (ratingText) html += `<div class="modal-stars">${escHtml(ratingText)}</div>`;
@@ -535,7 +570,7 @@ function renderModalView(itemKey) {
 
     html += `
       <div class="modal-footer">
-        <a class="btn-std" style="text-decoration:none;" href="${escHtml(f.tmdb_url || 'https://www.themoviedb.org/')}" target="_blank" rel="noopener">Apri su TMDB</a>
+        <a class="btn-std" style="text-decoration:none;" href="${escHtml(extUrl)}" target="_blank" rel="noopener">${extLabel}</a>
       </div>
     `;
     modalBody.innerHTML = html;
@@ -1766,6 +1801,120 @@ window.uninstallLocalProvider = async (idx) => {
   window.removeProvider(idx);
 };
 
+async function persistAppSettings() {
+  await fetch('/api/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(appSettings),
+  });
+}
+
+function renderApiKeyCardHtml(kind, context = 'settings') {
+  const isTmdb = kind === 'tmdb';
+  const title = isTmdb ? 'TMDB' : 'OMDb';
+  const keyField = isTmdb ? 'tmdb_api_key' : 'omdb_api_key';
+  const currentKey = String(appSettings[keyField] || '').trim();
+  const inputId = context === 'home' ? `homeApiKey_${kind}` : (isTmdb ? 'setTmdb' : 'setOmdb');
+  const statusId = `apiKeyStatus_${context}_${kind}`;
+  const labelText = isTmdb
+    ? 'TMDB API Key (ricerca live TMDB e metadati)'
+    : 'OMDb API Key (ricerca live OMDb e verifica metadati)';
+  const placeholderText = isTmdb ? 'Inserisci API Key v3 TMDB' : 'Inserisci API Key OMDb';
+
+  const guideHtml = isTmdb
+    ? `
+      <div class="tmdb-guide-box">
+        <div class="tmdb-guide-title">Come ottenere gratuitamente la API Key di TMDB</div>
+        <ol class="tmdb-guide-list">
+          <li><strong>Crea un account:</strong> vai su <a href="https://www.themoviedb.org/" target="_blank" rel="noopener">https://www.themoviedb.org/</a>, clicca su <em>Registrati</em> e conferma la tua email.</li>
+          <li><strong>Apri le impostazioni:</strong> clicca sul tuo avatar in alto a destra e seleziona <em>Impostazioni</em>.</li>
+          <li><strong>Vai alla sezione API:</strong> nel menu a sinistra clicca su <em>API</em>.</li>
+          <li><strong>Richiedi la chiave:</strong> clicca su <em>Crea</em> (o <em>Richiedi una chiave</em>) e scegli l'opzione <em>Developer</em> (uso personale/non commerciale).</li>
+          <li><strong>Compila il modulo:</strong> accetta i termini, indica <em>Desktop Application</em> / <em>Personal Project</em>, inserisci <code>Il mestolo 2011</code> come nome app, <code>http://localhost</code> come URL e una breve descrizione.</li>
+          <li><strong>Copia la chiave:</strong> copia la <strong>API Key</strong> (32 caratteri, non il Read Access Token) e incollala nel campo qui sopra.</li>
+        </ol>
+      </div>
+    `
+    : `
+      <div class="tmdb-guide-box">
+        <div class="tmdb-guide-title">Come ottenere gratuitamente la API Key di OMDb (~1.000 richieste/giorno)</div>
+        <ol class="tmdb-guide-list">
+          <li><strong>Apri il sito ufficiale OMDb:</strong> vai su <a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener">https://www.omdbapi.com/apikey.aspx</a>.</li>
+          <li><strong>Scegli il piano gratuito:</strong> seleziona <strong>FREE! (1,000 daily limit)</strong>.</li>
+          <li><strong>Compila i dati:</strong> inserisci la tua email, nome/cognome e una breve descrizione d'uso personale (es. <em>Personal movie dictionary app</em>).</li>
+          <li><strong>Conferma via email:</strong> apri l'email ricevuta da OMDb e clicca sul link di attivazione.</li>
+          <li><strong>Incolla la chiave:</strong> copia la API Key ricevuta nell'email e incollala nel campo qui sopra.</li>
+        </ol>
+      </div>
+    `;
+
+  return `
+    <div class="sub-panel">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <h3 style="margin:0;">${title}</h3>
+        <span class="role-badge ${currentKey ? 'role-ok' : ''}">${currentKey ? 'Chiave configurata' : 'Non configurata'}</span>
+      </div>
+      <div class="edit-field">
+        <label for="${inputId}">${labelText}</label>
+        <input id="${inputId}" type="password" value="${escHtml(appSettings[keyField] || '')}" placeholder="${placeholderText}" />
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center;">
+        <button type="button" class="btn-save" onclick="saveApiKeyFromCard('${kind}', '${inputId}', '${context}')">Salva chiave ${title}</button>
+        ${currentKey ? `<button type="button" class="btn-danger" onclick="removeApiKeyFromCard('${kind}', '${context}')">Rimuovi chiave</button>` : ''}
+      </div>
+      <div id="${statusId}" style="margin-top:8px;font-size:0.84rem;color:#334155;"></div>
+      ${guideHtml}
+    </div>
+  `;
+}
+
+window.saveApiKeyFromCard = async function(kind, inputId, context = 'settings') {
+  const keyField = kind === 'tmdb' ? 'tmdb_api_key' : 'omdb_api_key';
+  const label = kind === 'tmdb' ? 'TMDB' : 'OMDb';
+  const inp = document.getElementById(inputId);
+  const val = inp ? inp.value.trim() : '';
+  appSettings[keyField] = val;
+  await persistAppSettings();
+
+  if (context === 'settings') {
+    window.openAiSettings('databases');
+    const st = document.getElementById(`apiKeyStatus_settings_${kind}`);
+    if (st) st.innerHTML = `<span style="color:#15803d;font-weight:600;">Chiave ${label} salvata nel file di configurazione.</span>`;
+    return;
+  }
+
+  if (val) {
+    if (kind === 'tmdb') ensureTmdbGenresLoaded();
+    if (input.value.trim() || (kind === 'tmdb' && hasActiveTmdbFilters())) {
+      runSearch(false);
+    } else {
+      resultsEl.innerHTML = `<div class="empty-msg">Chiave API ${label} salvata! Inserisci un titolo per cercare su ${label}.</div>`;
+    }
+  } else {
+    renderMissingApiKeyPrompt(kind);
+  }
+};
+
+window.removeApiKeyFromCard = async function(kind, context = 'settings') {
+  const keyField = kind === 'tmdb' ? 'tmdb_api_key' : 'omdb_api_key';
+  appSettings[keyField] = '';
+  await persistAppSettings();
+  if (context === 'settings') {
+    window.openAiSettings('databases');
+  } else {
+    renderMissingApiKeyPrompt(kind);
+  }
+};
+
+function renderMissingApiKeyPrompt(kind, customError = '') {
+  const label = kind === 'tmdb' ? 'TMDB' : 'OMDb';
+  const msg = customError || `Per accedere al database ${label} è necessario inserire la relativa chiave API.`;
+  resultsEl.innerHTML = `
+    <div class="error-msg" style="margin-bottom:14px;">${escHtml(msg)}</div>
+    ${renderApiKeyCardHtml(kind, 'home')}
+  `;
+}
+
 window.openAiSettings = function(tabName = activeSettingsTab || 'ai') {
   activeSettingsTab = tabName;
   const enginesHtml = (localEnginesStatus || []).map(e =>
@@ -1843,6 +1992,7 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'ai') {
     `;
   } else if (activeSettingsTab === 'databases') {
     const hasTmdb = Boolean((appSettings.tmdb_api_key || '').trim()) || searchSource === 'tmdb';
+    const hasOmdb = Boolean((appSettings.omdb_api_key || '').trim()) || searchSource === 'omdb';
     tabBody = `
       <div class="sub-panel">
         <h3>Elenco dei database in uso</h3>
@@ -1862,29 +2012,23 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'ai') {
           <span class="role-badge role-installed">Configurato</span>
         </div>
         ` : ''}
-      </div>
-      <div class="sub-panel">
-        <h3>Chiavi opzionali TMDB / OMDb</h3>
-        <div class="edit-grid">
-          <div class="edit-field"><label>TMDB API Key (ricerca live TMDB e metadati)</label><input id="setTmdb" type="password" value="${escHtml(appSettings.tmdb_api_key)}" placeholder="Inserisci API Key v3 TMDB" /></div>
-          <div class="edit-field"><label>OMDb API Key</label><input id="setOmdb" type="password" value="${escHtml(appSettings.omdb_api_key)}" /></div>
+        ${hasOmdb ? `
+        <div class="provider-row">
+          <div>
+            <strong>OMDb</strong>
+            <div style="font-size:0.8rem;color:#475569;">Sorgente live Open Movie Database</div>
+          </div>
+          <span class="role-badge role-installed">Configurato</span>
         </div>
-        <label style="display:flex;gap:8px;align-items:center;margin-top:12px;font-size:0.9rem;color:#1e293b;cursor:pointer;">
+        ` : ''}
+      </div>
+      ${renderApiKeyCardHtml('tmdb', 'settings')}
+      ${renderApiKeyCardHtml('omdb', 'settings')}
+      <div class="sub-panel">
+        <label style="display:flex;gap:8px;align-items:center;font-size:0.9rem;color:#1e293b;cursor:pointer;">
           <input type="checkbox" id="setAllowWebSearch" ${appSettings.allow_ai_web_search ? 'checked' : ''} />
           Consenti all'AI di cercare su internet (Google Search / Web Search nativo)
         </label>
-        <button type="button" class="guide-toggle-btn" onclick="toggleTmdbGuide()">&#9432; Come ottenere la API Key gratuita?</button>
-        <div id="tmdbGuideBox" class="tmdb-guide-box" style="display:none;">
-          <div class="tmdb-guide-title">Come ottenere la API Key gratuita di TMDB</div>
-          <ol class="tmdb-guide-list">
-            <li><strong>Crea un account:</strong> vai su <a href="https://www.themoviedb.org/" target="_blank" rel="noopener">https://www.themoviedb.org/</a>, clicca su <em>Registrati</em> e conferma la tua email.</li>
-            <li><strong>Apri le impostazioni:</strong> clicca sul tuo avatar in alto a destra e seleziona <em>Impostazioni</em>.</li>
-            <li><strong>Vai alla sezione API:</strong> nel menu a sinistra clicca su <em>API</em>.</li>
-            <li><strong>Richiedi la chiave:</strong> clicca su <em>Crea</em> (o <em>Richiedi una chiave</em>) e scegli l'opzione <em>Developer</em> (uso personale/non commerciale).</li>
-            <li><strong>Compila il modulo:</strong> accetta i termini, indica <em>Desktop Application</em> / <em>Personal Project</em>, inserisci <code>Il mestolo 2011</code> come nome app, <code>http://localhost</code> come URL e una breve descrizione (es. &ldquo;App personale per consultazione film&rdquo;).</li>
-            <li><strong>Copia la chiave:</strong> nella pagina API copia la <strong>API Key</strong> (stringa di 32 caratteri, non il Read Access Token più lungo) e incollala nel campo qui sopra.</li>
-          </ol>
-        </div>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn-save" onclick="saveSettingsModal()">Salva impostazioni</button>

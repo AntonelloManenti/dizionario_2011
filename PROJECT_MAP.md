@@ -7,6 +7,7 @@
 - `app/db.py` — protezione copy-once del DB, ricerca FTS5/LIKE, `editato`/`verificato`.
 - `app/wiki.py` — verifica diretta Wikipedia IT / Wikidata e fonti opzionali OMDb/TMDB.
 - `app/tmdb.py` — ricerca live e dettagli film/persone tramite API TMDB v3.
+- `app/omdb.py` — ricerca live e dettagli film tramite API OMDb.
 - `app/updater.py` — auto-update da GitHub Releases (`latest.json`, SHA-256, preserva DB).
 - `app/ai/discovery.py` — discovery modelli locali (Ollama/LM Studio/Colibri) senza avvio in RAM.
 - `app/ai/hardware.py` — analisi hardware OS/RAM/CPU, gate di sistema e profili consigliati.
@@ -15,7 +16,7 @@
 - `app/ai/prompts.py` — prompt riformulazione, DBA Text-to-SQL, analisi testo e diff Edit.
 - `app/ui/index.html`, `app/ui/styles.css`, `app/ui/app.js` — UI unificata (ricerca, scheda, Edit, Wizard, Impostazioni, Chat, Diff).
 - `assets/icon.png`, `assets/icon.ico`, `assets/icon.icns` — icona dell'app (`Mereghetti 2011`).
-- `tests/test_db.py`, `tests/test_wiki.py`, `tests/test_ai.py`, `tests/test_updater.py`, `tests/test_tmdb.py` — test unitari leggeri.
+- `tests/test_db.py`, `tests/test_wiki.py`, `tests/test_ai.py`, `tests/test_updater.py`, `tests/test_tmdb.py`, `tests/test_omdb.py` — test unitari leggeri.
 - `.github/workflows/build.yml` — build parallele Windows x64 (`.exe`) e macOS arm64 (`.dmg`).
 - `requirements.txt` — dipendenze runtime (`pywebview`).
 - `data/db/mereghetti_full.db` — DB SQLite finale (`films` + `films_fts`), committato **solo al primo push**, mai sovrascritto lato utente.
