@@ -287,16 +287,16 @@ async function runSearch(keepScroll = false) {
         const key = 'item_' + (idxCounter++);
         currentItemsMap[key] = f;
         const metaParts = [];
-        if (f.titolo_orig) metaParts.push(highlight(f.titolo_orig, q));
-        if (f.paese) metaParts.push(highlight(f.paese, q));
-        if (f.anno) metaParts.push(highlight(String(f.anno), q));
+        if (f.titolo_orig) metaParts.push(escHtml(f.titolo_orig));
+        if (f.paese) metaParts.push(escHtml(f.paese));
+        if (f.anno) metaParts.push(escHtml(String(f.anno)));
         if (f.colore) metaParts.push(escHtml(f.colore));
         if (f.durata_min) metaParts.push(escHtml(f.durata_min + "'"));
 
         html += `<article class="card" style="border-left-color:${g.color}" onclick="openModal('${key}')">`;
-        html += `<div class="card-top"><h2 class="film-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2><div class="stars">${formatStars(f.stelle)}</div></div>`;
+        html += `<div class="card-top"><h2 class="film-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2><div class="stars">${formatStars(f.stelle)}</div></div>`;
         if (metaParts.length) html += `<div class="meta">${metaParts.join(' &middot; ')}</div>`;
-        if (f.regista) html += `<div class="meta"><strong>Regia:</strong> ${highlight(f.regista, q)}</div>`;
+        if (f.regista) html += `<div class="meta"><strong>Regia:</strong> ${escHtml(f.regista)}</div>`;
         html += `</article>`;
       }
       html += `</div>`;
