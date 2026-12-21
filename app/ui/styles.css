@@ -991,10 +991,70 @@ mark.search-highlight {
   border-color: #93c5fd;
   color: #1e40af;
 }
+.role-badge.role-installed-gray {
+  background: #e2e8f0;
+  border-color: #cbd5e1;
+  color: #334155;
+}
 .role-badge.role-fallback {
   background: #f1f5f9;
   border-color: #cbd5e1;
   color: #475569;
+}
+
+.download-status-banner {
+  max-width: 960px;
+  margin: 10px auto 0;
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border-mid);
+  color: var(--text);
+  font-size: 0.84rem;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.download-status-track {
+  width: 140px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--border-light);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.download-status-fill {
+  height: 100%;
+  background: var(--accent-primary);
+  transition: width 0.2s ease;
+}
+
+.custom-setup-select {
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-mid);
+  background: var(--surface-soft);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  max-width: 210px;
+}
+.custom-setup-section-title {
+  margin: 12px 0 6px;
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.chat-selected-tag {
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-top: 2px;
 }
 
 .chat-confirm-card {

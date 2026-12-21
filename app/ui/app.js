@@ -46,6 +46,9 @@ let isLoadingModelsInRam = false;
 let loadingRamModelNames = [];
 let setupCustomMode = false;
 let customSetupSelection = {};
+let customSetupActive = false;
+let customSetupModelState = {};
+let activeInstallJobs = {};
 let pendingChatConfirm = null;
 let chatHistory = [];
 let chatRenderedHtml = '';
@@ -361,6 +364,7 @@ function startRamMonitor() {
 function closeModal() {
   stopRamMonitor();
   isAiChatOpen = false;
+  customSetupActive = false;
   modal.classList.remove('open');
 }
 
@@ -1616,9 +1620,178 @@ window.toggleChatWebSearchSetting = async function(forceState = null) {
   await persistAppSettings();
 };
 
+function isPrimaryForRole(p, roleKey) {
+  if (!p) return false;
+  const activeIdKey = roleKey === 'sql' ? 'sql_provider_id' : 'text_provider_id';
+  return Boolean(appSettings[activeIdKey] && appSettings[activeIdKey] === p.id);
+}
+
+function getKindShortLabel(p) {
+  return (p && p.kind === 'cloud') ? 'cloud' : 'locale';
+}
+
+function formatChatDropdownLabel(p, roleKey) {
+  const base = formatProviderLabel(p.name, p.model);
+  const kindLabel = getKindShortLabel(p);
+  if (isPrimaryForRole(p, roleKey)) {
+    return `${base} — Principale (${kindLabel})`;
+  }
+  return `${base} (${kindLabel})`;
+}
+
+function renderChatSelectedTagHtml(providerId, roleKey) {
+  const p = (appSettings.providers || []).find(x => x.id === providerId);
+  if (!p) return '';
+  const kindLabel = getKindShortLabel(p);
+  if (isPrimaryForRole(p, roleKey)) {
+    return `<strong>Principale</strong> (${kindLabel})`;
+  }
+  return `(${kindLabel})`;
+}
+
+function normModelKey(val) {
+  return String(val || '').trim().toLowerCase();
+}
+
+function getActiveDownloadForModel(modelIdOrTag, ggufFile = '') {
+  const keys = [normModelKey(modelIdOrTag), normModelKey(ggufFile)].filter(Boolean);
+  for (const job of Object.values(activeInstallJobs || {})) {
+    if (!job || job.done) continue;
+    const jk = normModelKey(job.modelTag);
+    const jf = normModelKey(job.filename);
+    if (keys.some(k => k && (k === jk || k === jf || (jk && k.startsWith(jk)) || (k && jk && jk.startsWith(k))))) {
+      return job;
+    }
+  }
+  return null;
+}
+
+function getDownloadingAssignedModels() {
+  const list = [];
+  const seen = new Set();
+  const addEntry = (label, percent, finishedNeedsRestart = false) => {
+    const key = normModelKey(label);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    list.push({ label, percent, finishedNeedsRestart });
+  };
+
+  // Check active downloads matching assigned SQL / Text / pending custom models
+  const sqlSel = document.getElementById('chatSqlProviderSel');
+  const textSel = document.getElementById('chatTextProviderSel');
+  const selectedIds = [
+    sqlSel ? sqlSel.value : appSettings.sql_provider_id,
+    textSel ? textSel.value : appSettings.text_provider_id,
+  ].filter(Boolean);
+
+  for (const job of Object.values(activeInstallJobs || {})) {
+    if (!job || job.done) continue;
+    const jobTag = normModelKey(job.modelTag || job.filename);
+    const isPendingAssigned = Boolean(
+      appSettings.pending_custom_models &&
+      Object.keys(appSettings.pending_custom_models).some(k => {
+        const nk = normModelKey(k);
+        return nk && jobTag && (nk === jobTag || nk.includes(jobTag) || jobTag.includes(nk));
+      })
+    );
+    const isSelectedProv = selectedIds.some(id => {
+      const p = (appSettings.providers || []).find(x => x.id === id);
+      if (!p || p.kind !== 'local') return false;
+      const pm = normModelKey(p.model);
+      return pm && jobTag && (pm === jobTag || pm.includes(jobTag) || jobTag.includes(pm));
+    });
+    if (isPendingAssigned || isSelectedProv || job.assigned) {
+      addEntry(job.modelLabel || job.modelTag || job.filename || 'modello locale', job.percent, false);
+    }
+  }
+
+  // Also check pending_custom_models not yet installed/detected
+  const pendingMap = appSettings.pending_custom_models || {};
+  Object.entries(pendingMap).forEach(([modelKey, info]) => {
+    if (!info || !info.assignment || info.assignment === 'none') return;
+    const isDetected = (discoveredLocalModels || []).some(d => {
+      const dm = normModelKey(d.model);
+      const nk = normModelKey(modelKey);
+      return dm && nk && (dm === nk || dm.startsWith(nk + '-') || (info.ollama_tag && dm === normModelKey(info.ollama_tag)));
+    });
+    if (isDetected) return;
+    const dl = getActiveDownloadForModel(info.ollama_tag || modelKey, info.gguf_file || '');
+    if (dl) {
+      addEntry(info.label || modelKey, dl.percent, false);
+    } else {
+      addEntry(info.label || modelKey, null, true);
+    }
+  });
+  return list;
+}
+
+function updateHomeDownloadBanner() {
+  const banner = document.getElementById('downloadStatusBanner');
+  if (!banner) return;
+  const active = Object.values(activeInstallJobs || {}).filter(j => j && !j.done);
+  if (!active.length) {
+    banner.style.display = 'none';
+    banner.innerHTML = '';
+    return;
+  }
+  const latest = active[active.length - 1];
+  const pct = (latest.percent !== null && latest.percent !== undefined) ? Math.max(0, Math.min(100, Number(latest.percent))) : null;
+  const pctText = pct !== null ? `${pct}%` : 'in corso...';
+  const countNote = active.length > 1 ? ` (${active.length} download attivi)` : '';
+  const trackHtml = pct !== null
+    ? `<div class="download-status-track"><div class="download-status-fill" style="width:${pct}%"></div></div>`
+    : '';
+  banner.style.display = 'flex';
+  banner.innerHTML = `
+    <span>Download modello locale: <strong>${escHtml(latest.modelLabel || latest.modelTag || latest.filename || 'modello')}</strong> — ${escHtml(pctText)}${countNote}</span>
+    <div style="display:flex;align-items:center;gap:8px;">
+      ${trackHtml}
+      <button type="button" class="btn-danger" style="padding:2px 8px;font-size:0.74rem;" onclick="cancelLocalModelInstall('${escHtml(latest.jobId || '')}')">Ferma</button>
+    </div>
+  `;
+}
+
 window.updateChatActivationPrompt = function() {
   const promptEl = document.getElementById('chatActivationPrompt');
+  const sendBtn = document.getElementById('chatSendBtn');
+  const sqlSel = document.getElementById('chatSqlProviderSel');
+  const textSel = document.getElementById('chatTextProviderSel');
+  const sqlTagEl = document.getElementById('chatSqlSelectedTag');
+  const textTagEl = document.getElementById('chatTextSelectedTag');
+  if (sqlTagEl && sqlSel) sqlTagEl.innerHTML = renderChatSelectedTagHtml(sqlSel.value, 'sql');
+  if (textTagEl && textSel) textTagEl.innerHTML = renderChatSelectedTagHtml(textSel.value, 'text');
   if (!promptEl) return;
+
+  const downloadingAssigned = getDownloadingAssignedModels();
+  if (downloadingAssigned.length > 0) {
+    if (sendBtn) sendBtn.disabled = true;
+    const stillDownloading = downloadingAssigned.filter(x => !x.finishedNeedsRestart);
+    const needsRestart = downloadingAssigned.filter(x => x.finishedNeedsRestart);
+    const parts = [];
+    if (stillDownloading.length > 0) {
+      const names = stillDownloading.map(x => `${escHtml(x.label)}${x.percent !== null && x.percent !== undefined ? ` (${x.percent}%)` : ''}`).join(', ');
+      parts.push(`<strong>Download in corso per modelli assegnati:</strong> ${names}. Attendi il completamento prima di inviare richieste.`);
+    }
+    if (needsRestart.length > 0) {
+      const names = needsRestart.map(x => escHtml(x.label)).join(', ');
+      parts.push(`<strong>Modelli assegnati non ancora rilevati dal motore locale:</strong> ${names}. Se il download è terminato e il motore locale (Ollama / LM Studio) richiede un riavvio del PC per rilevarli, riavvia il PC o rilancia il motore.`);
+    }
+    promptEl.style.display = 'block';
+    promptEl.style.background = '#fffbeb';
+    promptEl.style.borderColor = '#fcd34d';
+    promptEl.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span style="font-size:0.84rem;color:#92400e;">${parts.join('<br/>')}</span>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button type="button" class="btn-std" onclick="openAiSettings('ai')">Impostazioni AI &amp; Provider</button>
+          ${renderChatWebStatusBtnHtml()}
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (sendBtn) sendBtn.disabled = false;
   const selectedTags = getSelectedChatLocalOllamaModels();
   const missingInRam = selectedTags.filter(t => !isOllamaModelInRam(t));
   promptEl.style.display = 'block';
@@ -1651,35 +1824,6 @@ window.updateChatActivationPrompt = function() {
     </div>
   `;
 };
-
-function formatChatDropdownLabel(p, roleKey) {
-  const base = formatProviderLabel(p.name, p.model);
-  const activeIdKey = roleKey === 'sql' ? 'sql_provider_id' : 'text_provider_id';
-  const isPrimary = Boolean(appSettings[activeIdKey] && appSettings[activeIdKey] === p.id);
-  if (p.kind === 'cloud') {
-    return isPrimary ? `${base} [Cloud · Principale]` : `${base} [Cloud]`;
-  }
-  const rec = (hardwareInfo && hardwareInfo.recommendation) || {};
-  const recPrim = roleKey === 'sql' ? rec.sql_primary : rec.text_primary;
-  const recAlt = roleKey === 'sql' ? rec.sql_alternative : rec.text_alternative;
-  const allAlts = Array.isArray(rec.alternatives) ? rec.alternatives : [];
-  const matchesModel = (m) => {
-    if (!m) return false;
-    const pm = String(p.model || '').toLowerCase();
-    const cid = String(m.id || '').toLowerCase();
-    const ctag = String(m.ollama_tag || '').toLowerCase();
-    const cgguf = String(m.gguf_file || '').toLowerCase();
-    return Boolean((cid && (pm === cid || pm.startsWith(cid + '-'))) || (ctag && pm === ctag) || (cgguf && pm.includes(cgguf)));
-  };
-  const isRecommended = (matchesModel(recPrim) && recPrim.fits_hardware) || (matchesModel(recAlt) && recAlt.fits_hardware);
-  const altEntry = allAlts.find(matchesModel);
-  const isNotRecommended = Boolean(altEntry && !altEntry.fits_hardware);
-  const tags = [];
-  if (isPrimary) tags.push('Principale');
-  if (isRecommended) tags.push('Consigliato');
-  else if (isNotRecommended) tags.push('Non consigliato');
-  return tags.length ? `${base} [${tags.join(' · ')}]` : base;
-}
 
 window.onChatProviderChanged = async function() {
   const newTags = getSelectedChatLocalOllamaModels();
@@ -1773,17 +1917,25 @@ window.openAiChat = function(itemKey = null) {
   } else {
     const activeSqlId = appSettings.sql_provider_id || (sqlProviders[0] && sqlProviders[0].id) || '';
     const activeTextId = appSettings.text_provider_id || (textProviders[0] && textProviders[0].id) || '';
-    const sqlOpts = sqlProviders.map(p => `<option value="${escHtml(p.id)}" ${p.id === activeSqlId ? 'selected' : ''}>${escHtml(formatChatDropdownLabel(p, 'sql'))}</option>`).join('');
-    const textOpts = textProviders.map(p => `<option value="${escHtml(p.id)}" ${p.id === activeTextId ? 'selected' : ''}>${escHtml(formatChatDropdownLabel(p, 'text'))}</option>`).join('');
+    const sqlOpts = sqlProviders.map(p => {
+      const isPrim = isPrimaryForRole(p, 'sql');
+      return `<option value="${escHtml(p.id)}" ${p.id === activeSqlId ? 'selected' : ''} ${isPrim ? 'style="font-weight:700;"' : ''}>${escHtml(formatChatDropdownLabel(p, 'sql'))}</option>`;
+    }).join('');
+    const textOpts = textProviders.map(p => {
+      const isPrim = isPrimaryForRole(p, 'text');
+      return `<option value="${escHtml(p.id)}" ${p.id === activeTextId ? 'selected' : ''} ${isPrim ? 'style="font-weight:700;"' : ''}>${escHtml(formatChatDropdownLabel(p, 'text'))}</option>`;
+    }).join('');
     selectorHtml = `
       <div class="edit-grid" style="margin-bottom:10px;">
         <div class="edit-field">
           <label for="chatSqlProviderSel">Modello SQL (ricerca)</label>
           <select id="chatSqlProviderSel" onchange="onChatProviderChanged()">${sqlOpts}</select>
+          <div id="chatSqlSelectedTag" class="chat-selected-tag">${renderChatSelectedTagHtml(activeSqlId, 'sql')}</div>
         </div>
         <div class="edit-field">
           <label for="chatTextProviderSel">Modello Analisi del testo (risposta)</label>
           <select id="chatTextProviderSel" onchange="onChatProviderChanged()">${textOpts}</select>
+          <div id="chatTextSelectedTag" class="chat-selected-tag">${renderChatSelectedTagHtml(activeTextId, 'text')}</div>
         </div>
       </div>
     `;
@@ -1809,7 +1961,7 @@ window.openAiChat = function(itemKey = null) {
     ${chatSourcesHtml}
     <div class="edit-field" style="display:flex;flex-direction:row;gap:8px;">
       <input id="chatInput" type="text" placeholder="Fai una domanda sui film o chiedi un confronto..." onkeydown="if(event.key==='Enter')sendAiChat()" />
-      <button type="button" class="btn-ai" onclick="sendAiChat()">Invia</button>
+      <button type="button" id="chatSendBtn" class="btn-ai" onclick="sendAiChat()">Invia</button>
     </div>
   ` : '';
 
@@ -1845,6 +1997,14 @@ window.sendAiChat = async function() {
   const textSel = document.getElementById('chatTextProviderSel');
   const text = inp ? inp.value.trim() : '';
   if (!text || !sqlSel || !textSel) return;
+
+  const downloadingAssigned = getDownloadingAssignedModels();
+  if (downloadingAssigned.length > 0) {
+    window.updateChatActivationPrompt();
+    const names = downloadingAssigned.map(x => `${x.label}${x.percent !== null && x.percent !== undefined ? ` (${x.percent}%)` : ''}`).join(', ');
+    appendChatHtml(`<div class="chat-msg ai"><em>Impossibile eseguire la richiesta: i seguenti modelli assegnati sono ancora in scaricamento o non ancora rilevati dal motore locale: <strong>${escHtml(names)}</strong>.</em></div>`);
+    return;
+  }
 
   const chatSources = [];
   if (document.getElementById('chatSrcMereghetti')?.checked) chatSources.push('mereghetti');
@@ -2378,56 +2538,105 @@ function renderDetectedModelsHtml(enginesHtml, colibriUrl) {
   `;
 }
 
+function getProviderAssignedRoleLabel(p) {
+  const enSql = isProviderEnabledForRole(p, 'sql');
+  const enText = isProviderEnabledForRole(p, 'text');
+  const rawRole = (p.role || 'both').toLowerCase();
+  const hasSql = enSql && (rawRole === 'sql' || rawRole === 'both');
+  const hasText = enText && (rawRole === 'text' || rawRole === 'both');
+  if (hasSql && hasText) return 'Entrambi';
+  if (hasSql) return 'SQL';
+  if (hasText) return 'Analisi del testo';
+  if (rawRole === 'sql') return 'SQL';
+  if (rawRole === 'text') return 'Analisi del testo';
+  return 'Entrambi';
+}
+
 function renderCurrentSetupSummaryHtml() {
   const allProviders = appSettings.providers || [];
-  const buildRoleSummary = (roleKey, label, activeIdKey) => {
-    const enabled = allProviders.filter(p => {
-      if (!isProviderEnabledForRole(p, roleKey)) return false;
-      const r = (p.role || 'both').toLowerCase();
-      return r === roleKey || r === 'both';
-    });
-    const configuredId = String(appSettings[activeIdKey] || '').trim();
-    const primary = (configuredId && enabled.find(p => p.id === configuredId)) || enabled[0] || null;
-    const fallbacks = primary ? enabled.filter(p => p.id !== primary.id) : [];
+  const setupModeLabel = appSettings.setup_mode === 'custom' ? 'Personalizzato' : 'Consigliato';
+  const configured = allProviders.filter(p => {
+    const enSql = isProviderEnabledForRole(p, 'sql');
+    const enText = isProviderEnabledForRole(p, 'text');
+    return enSql || enText || p.id === appSettings.sql_provider_id || p.id === appSettings.text_provider_id;
+  });
 
-    let primaryRamBadge = '';
-    if (primary && primary.kind === 'local' && primary.engine === 'ollama') {
-      const pInRam = isOllamaModelInRam(primary.model);
-      primaryRamBadge = pInRam
-        ? ` <span class="role-badge role-warn">⚡ IN RAM</span> <button type="button" class="btn-danger" style="padding:1px 7px;font-size:0.74rem;" onclick="unloadRunningOllamaModels('${escHtml(primary.model)}')">Sgancia</button>`
-        : ' <span class="role-badge">💤 Spento (0 GB RAM)</span>';
+  const rows = [];
+  configured.forEach(p => {
+    const roleLabel = getProviderAssignedRoleLabel(p);
+    const primSql = appSettings.sql_provider_id === p.id;
+    const primText = appSettings.text_provider_id === p.id;
+    const isPrim = primSql || primText;
+    let primBadge = '';
+    if (primSql && primText) {
+      primBadge = '<span class="role-badge role-best"><strong>Principale</strong></span>';
+    } else if (primSql) {
+      primBadge = '<span class="role-badge role-best"><strong>Principale</strong> (SQL)</span>';
+    } else if (primText) {
+      primBadge = '<span class="role-badge role-best"><strong>Principale</strong> (Analisi)</span>';
     }
-    const primaryText = primary
-      ? `<strong>${escHtml(formatProviderLabel(primary.name, primary.model))}</strong> <small>(${primary.kind === 'local' ? 'Locale' : 'Cloud'})</small>${!configuredId ? ' <small style="color:#64748b;">(auto)</small>' : ''}${primaryRamBadge}`
-      : '<span style="color:#b91c1c;">Nessuno configurato</span>';
-    const fbHtml = fallbacks.length
-      ? fallbacks.map((p, i) => `<span class="role-badge role-fallback">Fallback #${i + 1}: ${escHtml(formatProviderLabel(p.name, p.model))}</span>`).join(' ')
-      : '<span style="font-size:0.82rem;color:#64748b;">Nessuno (opzionale)</span>';
-
-    return `
-      <div class="provider-row" style="flex-direction:column;align-items:flex-start;gap:4px;">
-        <div style="font-size:0.9rem;"><strong>${escHtml(label)}</strong></div>
-        <div style="font-size:0.84rem;color:#1e293b;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">Modello principale: ${primaryText}</div>
-        <div style="font-size:0.84rem;color:#334155;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-          <span>Fallback configurati:</span> ${fbHtml}
+    const kindTag = p.kind === 'cloud' ? 'cloud' : 'locale';
+    const dlJob = p.kind === 'local' ? getActiveDownloadForModel(p.model) : null;
+    const dlBadge = dlJob
+      ? `<span class="role-badge role-warn">Download ${dlJob.percent !== null && dlJob.percent !== undefined ? `${dlJob.percent}%` : 'in corso...'}</span>`
+      : '';
+    rows.push(`
+      <div class="provider-row">
+        <div>
+          <strong>${escHtml(formatProviderLabel(p.name, p.model))}</strong>
+          <small>(${kindTag})</small>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <span class="role-badge ${isPrim ? 'role-ok' : ''}">${escHtml(roleLabel)}</span>
+          ${primBadge}
+          ${dlBadge}
         </div>
       </div>
-    `;
-  };
+    `);
+  });
 
-  const setupModeLabel = appSettings.setup_mode === 'custom' ? 'Setup personalizzato' : 'Setup consigliato';
+  // Also show any pending custom models assigned while downloading and not yet in providers
+  const pendingMap = appSettings.pending_custom_models || {};
+  Object.entries(pendingMap).forEach(([modelKey, info]) => {
+    if (!info || !info.assignment || info.assignment === 'none') return;
+    const alreadyShown = configured.some(p => {
+      if (p.kind !== 'local') return false;
+      const pm = normModelKey(p.model);
+      return pm && (pm === normModelKey(modelKey) || (info.ollama_tag && pm === normModelKey(info.ollama_tag)));
+    });
+    if (alreadyShown) return;
+    const roleLabel = info.role === 'sql' ? 'SQL' : (info.role === 'text' ? 'Analisi del testo' : 'Entrambi');
+    const isPrim = info.assignment === 'primary';
+    const dlJob = getActiveDownloadForModel(info.ollama_tag || modelKey, info.gguf_file || '');
+    const dlBadge = dlJob
+      ? `<span class="role-badge role-warn">Download ${dlJob.percent !== null && dlJob.percent !== undefined ? `${dlJob.percent}%` : 'in corso...'}</span>`
+      : '<span class="role-badge role-warn">In attesa di rilevamento</span>';
+    rows.push(`
+      <div class="provider-row">
+        <div>
+          <strong>${escHtml(info.label || modelKey)}</strong>
+          <small>(locale)</small>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <span class="role-badge ${isPrim ? 'role-ok' : ''}">${escHtml(roleLabel)}</span>
+          ${isPrim ? '<span class="role-badge role-best"><strong>Principale</strong></span>' : ''}
+          ${dlBadge}
+        </div>
+      </div>
+    `);
+  });
+
+  const bodyHtml = rows.length
+    ? rows.join('')
+    : '<p style="font-size:0.84rem;color:#64748b;margin:0;">Nessun modello configurato. Usa <strong>Applica setup consigliato</strong> o <strong>Setup personalizzato</strong>.</p>';
 
   return `
-    <div class="sub-panel">
-      <h3>Configurazione chat AI (modelli scelti): ${setupModeLabel}</h3>
-      <p style="font-size:0.8rem;color:#475569;margin:0 0 8px;">
-        Indica quali modelli userà la chat AI. I modelli locali restano <strong>spenti (0 GB RAM)</strong> finché non li carichi in RAM o avvii la chat.
-      </p>
-      ${buildRoleSummary('sql', 'SQL (riformulazione + generazione query)', 'sql_provider_id')}
-      ${buildRoleSummary('text', 'Analisi del testo (riassunto e risposta)', 'text_provider_id')}
-      <p style="font-size:0.8rem;color:#475569;margin:8px 0 0;">
-        Nota: i modelli di fallback <strong>non sono obbligatori</strong> — entrano in funzione automaticamente <strong>solo</strong> se il modello principale non risponde o va in errore.
-      </p>
+    <div id="currentSetupPanel" class="sub-panel">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+        <h3 style="margin:0;">Setup corrente</h3>
+        <span class="role-badge ${appSettings.setup_mode === 'custom' ? 'role-installed' : 'role-ok'}">${setupModeLabel}</span>
+      </div>
+      ${bodyHtml}
     </div>
   `;
 }
@@ -2470,114 +2679,463 @@ function initCustomSetupSelection(hwData) {
   customSetupSelection = { ...next, ...customSetupSelection };
 }
 
+function getCustomSetupAllEntries() {
+  const rec = (hardwareInfo && hardwareInfo.recommendation) || {};
+  const allAlts = Array.isArray(rec.alternatives) ? rec.alternatives : [];
+  const locals = [];
+  const seenKeys = new Set();
+
+  // 1. Catalog models
+  [rec.sql_primary, rec.sql_alternative, rec.text_primary, rec.text_alternative, ...allAlts].forEach(m => {
+    if (!m || !m.id || seenKeys.has(m.id)) return;
+    seenKeys.add(m.id);
+    const prov = findProviderForCatalogModel(m);
+    const installed = isCatalogModelInstalled(m);
+    locals.push({
+      key: `cat:${m.id}`,
+      modelId: m.id,
+      label: m.label,
+      subtitle: `${m.quant || ''}, ~${m.size_gb} GB`,
+      ollama_tag: m.ollama_tag || m.id,
+      gguf_repo: m.gguf_repo || '',
+      gguf_file: m.gguf_file || '',
+      defaultRole: m.role === 'text' ? 'text' : (m.role === 'sql' ? 'sql' : 'both'),
+      installed,
+      provider: prov,
+      kind: 'local',
+    });
+  });
+
+  // 2. Extra installed/configured local providers not in catalog
+  (appSettings.providers || []).forEach(p => {
+    if (p.kind !== 'local') return;
+    const alreadyInCatalog = locals.some(e => e.provider && e.provider.id === p.id);
+    if (alreadyInCatalog) return;
+    const hasScan = Array.isArray(discoveredLocalModels) && discoveredLocalModels.length > 0;
+    const installed = !hasScan || discoveredLocalModels.some(d => d.id === p.id || normModelKey(d.model) === normModelKey(p.model));
+    locals.push({
+      key: `prov:${p.id}`,
+      modelId: p.model || p.id,
+      label: formatProviderLabel(p.name, p.model),
+      subtitle: p.engine || 'locale',
+      ollama_tag: p.engine === 'ollama' ? p.model : '',
+      gguf_repo: '',
+      gguf_file: '',
+      defaultRole: (p.role || 'both').toLowerCase(),
+      installed,
+      provider: p,
+      kind: 'local',
+    });
+  });
+
+  // 3. Cloud providers (always at bottom)
+  const clouds = (appSettings.providers || []).filter(p => p.kind !== 'local').map(p => ({
+    key: `cloud:${p.id}`,
+    modelId: p.model || p.id,
+    label: formatProviderLabel(p.name, p.model),
+    subtitle: 'cloud',
+    defaultRole: (p.role || 'both').toLowerCase(),
+    installed: true,
+    provider: p,
+    kind: 'cloud',
+  }));
+
+  return { locals, clouds };
+}
+
+function getAssignmentValueForEntry(entry) {
+  if (customSetupModelState[entry.key]) return customSetupModelState[entry.key];
+  const p = entry.provider;
+  if (p) {
+    const enSql = isProviderEnabledForRole(p, 'sql');
+    const enText = isProviderEnabledForRole(p, 'text');
+    const primSql = appSettings.sql_provider_id === p.id;
+    const primText = appSettings.text_provider_id === p.id;
+    if (primSql && primText) return 'primary:both';
+    if (primSql) return 'primary:sql';
+    if (primText) return 'primary:text';
+    if (enSql && enText) {
+      const r = (p.role || 'both').toLowerCase();
+      return r === 'sql' ? 'use:sql' : (r === 'text' ? 'use:text' : 'use:both');
+    }
+    if (enSql) return 'use:sql';
+    if (enText) return 'use:text';
+    return 'none';
+  }
+  const pend = (appSettings.pending_custom_models || {})[entry.modelId];
+  if (pend && pend.assignment && pend.assignment !== 'none') {
+    return `${pend.assignment}:${pend.role || entry.defaultRole || 'both'}`;
+  }
+  return 'none';
+}
+
+function initCustomSetupModelState() {
+  const { locals, clouds } = getCustomSetupAllEntries();
+  const next = {};
+  [...locals, ...clouds].forEach(entry => {
+    if (customSetupModelState[entry.key]) {
+      next[entry.key] = customSetupModelState[entry.key];
+    } else {
+      next[entry.key] = getAssignmentValueForEntry(entry);
+    }
+  });
+  customSetupModelState = next;
+}
+
 window.enterCustomSetupMode = function() {
-  setupCustomMode = true;
-  initCustomSetupSelection(hardwareInfo);
-  window.openAiSettings('ai');
+  customSetupActive = true;
+  customSetupModelState = {};
+  initCustomSetupModelState();
+  window.openCustomSetupModal();
 };
 
 window.exitCustomSetupMode = function() {
+  customSetupActive = false;
   setupCustomMode = false;
   window.openAiSettings('ai');
 };
 
-window.cycleCustomModelState = function(modelId, roleKey) {
-  const rec = (hardwareInfo && hardwareInfo.recommendation) || {};
-  const allAlts = Array.isArray(rec.alternatives) ? rec.alternatives : [];
-  const allModels = [rec.sql_primary, rec.sql_alternative, rec.text_primary, rec.text_alternative, ...allAlts].filter(Boolean);
-  const m = allModels.find(x => x.id === modelId);
-  if (!m) return;
-  const installed = isCatalogModelInstalled(m);
-  const cur = customSetupSelection[modelId] || 'none';
-  const nextState = cur === 'none' ? 'recommended' : (cur === 'recommended' ? 'primary' : 'none');
+window.setCustomSetupAssignment = function(entryKey, value) {
+  initCustomSetupModelState();
+  const [mode, role] = String(value || 'none').split(':');
+  if (mode === 'primary') {
+    // Demote any other primary competing for the same role(s)
+    Object.keys(customSetupModelState).forEach(k => {
+      if (k === entryKey) return;
+      const [om, orole] = String(customSetupModelState[k] || 'none').split(':');
+      if (om !== 'primary') return;
+      const conflicts =
+        role === 'both' ||
+        orole === 'both' ||
+        role === orole;
+      if (conflicts) {
+        customSetupModelState[k] = `use:${orole || 'both'}`;
+      }
+    });
+  }
+  customSetupModelState[entryKey] = value || 'none';
+  window.openCustomSetupModal();
+};
 
-  const applyChoice = (state) => {
-    if (state === 'primary') {
-      allModels.filter(x => (x.role === roleKey)).forEach(x => {
-        if (x.id !== modelId && customSetupSelection[x.id] === 'primary') {
-          customSetupSelection[x.id] = 'recommended';
-        }
-      });
+window.promptUninstallInCustomSetup = function(entryKey) {
+  const safeId = entryKey.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const box = document.getElementById(`csConfirmUninstall_${safeId}`);
+  if (!box) return;
+  const { locals } = getCustomSetupAllEntries();
+  const entry = locals.find(e => e.key === entryKey);
+  if (!entry) return;
+  box.style.display = 'block';
+  box.innerHTML = `
+    <div style="font-size:0.82rem;color:#991b1b;margin-bottom:6px;">
+      Attenzione: questa operazione rimuoverà <strong>${escHtml(entry.label)}</strong> <strong>dal PC intero (anche da Ollama / LM Studio)</strong>, non solo da questa app.
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+      <button type="button" class="btn-cancel" onclick="document.getElementById('csConfirmUninstall_${safeId}').style.display='none'">Annulla</button>
+      <button type="button" class="btn-danger" onclick="uninstallInCustomSetup('${escHtml(entryKey)}')">Conferma rimozione dal PC</button>
+    </div>
+  `;
+};
+
+window.uninstallInCustomSetup = async function(entryKey) {
+  const { locals } = getCustomSetupAllEntries();
+  const entry = locals.find(e => e.key === entryKey);
+  if (!entry) return;
+  const prov = entry.provider;
+  if (prov && (prov.engine === 'ollama' || prov.engine === 'llama_cpp')) {
+    await fetch('/api/ai/local-model/remove', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ engine: prov.engine, model: prov.model, endpoint: prov.endpoint }),
+    }).catch(() => {});
+  }
+  if (prov) {
+    const idx = (appSettings.providers || []).findIndex(p => p.id === prov.id);
+    if (idx >= 0) {
+      const removed = appSettings.providers.splice(idx, 1)[0];
+      appSettings.fallback_order = (appSettings.fallback_order || []).filter(id => id !== removed.id);
+      if (appSettings.sql_provider_id === removed.id) appSettings.sql_provider_id = '';
+      if (appSettings.text_provider_id === removed.id) appSettings.text_provider_id = '';
     }
-    customSetupSelection[modelId] = state;
-    window.openAiSettings('ai');
-  };
+  }
+  discoveredLocalModels = (discoveredLocalModels || []).filter(d => normModelKey(d.model) !== normModelKey(entry.ollama_tag || entry.modelId));
+  customSetupModelState[entryKey] = 'none';
+  await persistAppSettings();
+  window.openCustomSetupModal();
+};
 
-  if (nextState !== 'none' && !installed) {
-    const st = document.getElementById('localInstallStatus');
-    if (!st) return;
-    const ollamaReachable = (localEnginesStatus || []).some(e => e.id === 'ollama' && e.reachable);
-    const canDownload = ollamaReachable || (m.gguf_repo && m.gguf_file);
-    if (!canDownload) {
-      st.innerHTML = `<div style="padding:8px 12px;border-radius:8px;background:#fee2e2;border:1px solid #fca5a5;color:#b91c1c;">Per usare <strong>${escHtml(m.label)}</strong> devi prima installarlo con Ollama o LM Studio.</div>`;
+window.removeCloudFromCustomSetup = async function(providerId) {
+  const idx = (appSettings.providers || []).findIndex(p => p.id === providerId);
+  if (idx >= 0) {
+    const removed = appSettings.providers.splice(idx, 1)[0];
+    appSettings.fallback_order = (appSettings.fallback_order || []).filter(id => id !== removed.id);
+    if (appSettings.sql_provider_id === removed.id) appSettings.sql_provider_id = '';
+    if (appSettings.text_provider_id === removed.id) appSettings.text_provider_id = '';
+    delete customSetupModelState[`cloud:${providerId}`];
+    await persistAppSettings();
+  }
+  window.openCustomSetupModal();
+};
+
+window.installFromCustomSetup = async function(entryKey) {
+  const { locals } = getCustomSetupAllEntries();
+  const entry = locals.find(e => e.key === entryKey);
+  if (!entry) return;
+  const ollamaReachable = (localEnginesStatus || []).some(e => e.id === 'ollama' && e.reachable);
+  if (ollamaReachable && entry.ollama_tag) {
+    await window.installLocalModel('ollama', entry.ollama_tag, entry.defaultRole || 'both', '', '', entry.label);
+  } else if (entry.gguf_repo && entry.gguf_file) {
+    const url = `https://huggingface.co/${entry.gguf_repo}/resolve/main/${entry.gguf_file}`;
+    await window.installLocalModel('llama_cpp', entry.ollama_tag || entry.modelId, entry.defaultRole || 'both', url, entry.gguf_file, entry.label);
+  }
+};
+
+window.addCloudProviderFromCustomSetup = async function() {
+  const presetKey = document.getElementById('csAddCloudPreset')?.value || 'gemini';
+  const apiKey = document.getElementById('csAddCloudKey')?.value.trim() || '';
+  const statusEl = document.getElementById('csCloudAddStatus');
+  const btn = document.getElementById('csAddCloudBtn');
+  if (!apiKey) {
+    if (statusEl) statusEl.innerHTML = '<span style="color:#b91c1c;">Incolla prima la tua API Key.</span>';
+    return;
+  }
+  if (btn) btn.disabled = true;
+  if (statusEl) statusEl.textContent = 'Verifica API Key e rilevamento automatico modelli in corso...';
+
+  const fallbackPreset = CLOUD_PROVIDER_PRESETS[presetKey] || CLOUD_PROVIDER_PRESETS.gemini;
+  let modelsToAdd = [fallbackPreset.model];
+  let meta = fallbackPreset;
+  try {
+    const resp = await fetch('/api/ai/discover-cloud', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ preset: presetKey, api_key: apiKey }),
+    });
+    const res = await resp.json();
+    if (!resp.ok || !res.ok) {
+      if (btn) btn.disabled = false;
+      if (statusEl) statusEl.innerHTML = `<span style="color:#b91c1c;">${escHtml(res.error || 'API Key non valida.')}</span>`;
       return;
     }
-    st.innerHTML = `
-      <div style="padding:10px 12px;border-radius:8px;background:#fffbeb;border:1px solid #fcd34d;color:#78350f;">
-        <div style="font-weight:700;margin-bottom:4px;">Modello non installato</div>
-        <div style="font-size:0.84rem;margin-bottom:8px;">
-          Per usare <strong>${escHtml(m.label)}</strong> (~${escHtml(m.size_gb)} GB) devi prima installarlo. Vuoi scaricarlo e installarlo ora?
+    meta = {
+      name: res.name || fallbackPreset.name,
+      engine: res.engine || fallbackPreset.engine,
+      endpoint: res.endpoint || fallbackPreset.endpoint,
+    };
+    const detected = Array.isArray(res.models) ? res.models : [];
+    if (detected.length > 0) {
+      const primary = detected[0];
+      const secondary = detected.find(m => m !== primary && /flash|mini|haiku/i.test(m));
+      modelsToAdd = secondary ? [primary, secondary] : [primary];
+    }
+  } catch {
+    // Offline fallback: use preset default
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+
+  const ts = Date.now();
+  modelsToAdd.forEach((modelName, idx) => {
+    const id = `cloud:${meta.engine}:${modelName}:${ts + idx}`;
+    appSettings.providers.push({
+      id,
+      name: `${meta.name}`,
+      kind: 'cloud',
+      engine: meta.engine,
+      endpoint: meta.endpoint,
+      api_key: apiKey,
+      model: modelName,
+      role: 'both',
+      enabled: true,
+      enabled_sql: true,
+      enabled_text: true,
+    });
+    appSettings.fallback_order.push(id);
+    customSetupModelState[`cloud:${id}`] = 'use:both';
+  });
+  await persistAppSettings();
+  window.openCustomSetupModal();
+  const stAfter = document.getElementById('csCloudAddStatus');
+  if (stAfter) stAfter.innerHTML = `<span style="color:#15803d;font-weight:600;">Chiave API validata: ${modelsToAdd.length} modell${modelsToAdd.length === 1 ? 'o aggiunto' : 'i aggiunti'} all'elenco sopra.</span>`;
+};
+
+function renderCustomSetupSelectHtml(entryKey, currentVal) {
+  const opts = [
+    ['none', 'Non usare'],
+    ['use:sql', 'Usare — SQL'],
+    ['use:text', 'Usare — Analisi del testo'],
+    ['use:both', 'Usare — Entrambi'],
+    ['primary:sql', 'Principale — SQL'],
+    ['primary:text', 'Principale — Analisi del testo'],
+    ['primary:both', 'Principale — Entrambi'],
+  ];
+  return `<select class="custom-setup-select" onchange="setCustomSetupAssignment('${escHtml(entryKey)}', this.value)">${opts.map(([v, label]) => `<option value="${v}" ${currentVal === v ? 'selected' : ''}>${label}</option>`).join('')}</select>`;
+}
+
+function updateCustomSetupDownloadBadges() {
+  if (!customSetupActive) return;
+  const { locals } = getCustomSetupAllEntries();
+  locals.forEach(entry => {
+    const safeId = entry.key.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const badge = document.getElementById(`csDlBadge_${safeId}`);
+    const fill = document.getElementById(`csDlFill_${safeId}`);
+    if (!badge && !fill) return;
+    const dlJob = getActiveDownloadForModel(entry.ollama_tag || entry.modelId, entry.gguf_file);
+    if (!dlJob) return;
+    const pct = (dlJob.percent !== null && dlJob.percent !== undefined) ? `${dlJob.percent}%` : 'in corso...';
+    if (badge) badge.textContent = `Download ${pct}`;
+    if (fill && dlJob.percent !== null && dlJob.percent !== undefined) {
+      fill.style.width = `${Math.max(0, Math.min(100, Number(dlJob.percent)))}%`;
+    }
+  });
+}
+
+window.openCustomSetupModal = function() {
+  customSetupActive = true;
+  isAiChatOpen = false;
+  initCustomSetupModelState();
+  const { locals, clouds } = getCustomSetupAllEntries();
+  const ollamaReachable = (localEnginesStatus || []).some(e => e.id === 'ollama' && e.reachable);
+
+  const localRowsHtml = locals.length ? locals.map(entry => {
+    const safeId = entry.key.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const dlJob = getActiveDownloadForModel(entry.ollama_tag || entry.modelId, entry.gguf_file);
+    let statusCtrlHtml = '';
+    if (entry.installed) {
+      statusCtrlHtml = `
+        <span class="role-badge role-installed-gray">Installato</span>
+        <button type="button" class="btn-danger" onclick="promptUninstallInCustomSetup('${escHtml(entry.key)}')">Disinstalla</button>
+      `;
+    } else if (dlJob) {
+      const pct = (dlJob.percent !== null && dlJob.percent !== undefined) ? `${dlJob.percent}%` : 'in corso...';
+      statusCtrlHtml = `<span id="csDlBadge_${safeId}" class="role-badge role-warn cs-dl-badge" data-dl-key="${escHtml(entry.key)}">Download ${escHtml(pct)}</span>`;
+    } else if (ollamaReachable || (entry.gguf_repo && entry.gguf_file)) {
+      statusCtrlHtml = `<button type="button" class="btn-ai" onclick="installFromCustomSetup('${escHtml(entry.key)}')">Installa</button>`;
+    } else {
+      statusCtrlHtml = `<span class="role-badge">Non installato</span>`;
+    }
+    const val = customSetupModelState[entry.key] || 'none';
+    const dlBarHtml = dlJob && dlJob.percent !== null && dlJob.percent !== undefined
+      ? `<div class="download-status-track" style="width:100%;margin-top:4px;"><div id="csDlFill_${safeId}" class="download-status-fill" style="width:${Math.max(0, Math.min(100, Number(dlJob.percent)))}%"></div></div>`
+      : '';
+    return `
+      <div class="provider-row" style="flex-wrap:wrap;">
+        <div style="min-width:180px;flex:1;">
+          <strong>${escHtml(entry.label)}</strong>
+          <small style="margin-left:4px;">(${escHtml(entry.subtitle)})</small>
         </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <button type="button" class="btn-ai" data-keep-enabled="1" id="customConfirmInstallBtn">Installa e usa</button>
-          <button type="button" class="btn-cancel" data-keep-enabled="1" id="customCancelInstallBtn">Annulla</button>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          ${statusCtrlHtml}
+          ${renderCustomSetupSelectHtml(entry.key, val)}
+        </div>
+        ${dlBarHtml}
+        <div id="csConfirmUninstall_${safeId}" style="display:none;width:100%;margin-top:6px;padding:8px 10px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;"></div>
+      </div>
+    `;
+  }).join('') : '<p style="font-size:0.84rem;color:#64748b;margin:4px 0;">Nessun modello locale disponibile.</p>';
+
+  const cloudRowsHtml = clouds.length ? clouds.map(entry => {
+    const val = customSetupModelState[entry.key] || 'none';
+    return `
+      <div class="provider-row" style="flex-wrap:wrap;">
+        <div style="min-width:180px;flex:1;">
+          <strong>${escHtml(entry.label)}</strong>
+          <small style="margin-left:4px;">(cloud)</small>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <span class="role-badge role-ok">Chiave API attiva</span>
+          <button type="button" class="btn-danger" onclick="removeCloudFromCustomSetup('${escHtml(entry.provider.id)}')">Rimuovi chiave</button>
+          ${renderCustomSetupSelectHtml(entry.key, val)}
         </div>
       </div>
     `;
-    const bOk = document.getElementById('customConfirmInstallBtn');
-    const bNo = document.getElementById('customCancelInstallBtn');
-    if (bNo) bNo.onclick = () => { st.innerHTML = ''; };
-    if (bOk) {
-      bOk.onclick = async () => {
-        applyChoice(nextState);
-        if (ollamaReachable) {
-          await window.installLocalModel('ollama', m.ollama_tag, m.role);
-        } else if (m.gguf_repo && m.gguf_file) {
-          const url = `https://huggingface.co/${m.gguf_repo}/resolve/main/${m.gguf_file}`;
-          await window.installLocalModel('llama_cpp', m.ollama_tag, m.role, url, m.gguf_file);
-        }
-      };
-    }
-    return;
-  }
+  }).join('') : '<p style="font-size:0.84rem;color:#64748b;margin:4px 0;">Nessun modello cloud configurato. Aggiungi una chiave API qui sotto.</p>';
 
-  applyChoice(nextState);
+  modalBody.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding-right:38px;">
+      <h2 class="modal-title" style="margin:0 0 4px;">Setup personalizzato</h2>
+      <button type="button" class="btn-std" onclick="exitCustomSetupMode()">← Torna a Impostazioni AI</button>
+    </div>
+    <p style="font-size:0.84rem;color:#475569;margin:0 0 10px;">
+      Scegli quali modelli usare (anche mentre un modello locale è in download) e assegna <strong>Usare</strong>, <strong>Non usare</strong> o <strong>Principale</strong> per SQL, Analisi del testo o entrambi.
+    </p>
+    <div id="localInstallStatus" style="margin:0 0 10px;font-size:0.84rem;color:#334155;">${renderInstallStatusBoxHtml()}</div>
+    <div class="sub-panel">
+      <div class="custom-setup-section-title" style="margin-top:0;">Modelli locali</div>
+      ${localRowsHtml}
+      <div class="custom-setup-section-title">Modelli cloud</div>
+      ${cloudRowsHtml}
+    </div>
+    <div class="sub-panel">
+      <h3>Aggiungi provider</h3>
+      <div class="edit-grid">
+        <div class="edit-field">
+          <label for="csAddCloudPreset">Provider</label>
+          <select id="csAddCloudPreset">
+            <option value="gemini">Gemini (Google)</option>
+            <option value="openai">ChatGPT (OpenAI)</option>
+            <option value="anthropic">Claude (Anthropic)</option>
+          </select>
+        </div>
+        <div class="edit-field">
+          <label for="csAddCloudKey">API Key</label>
+          <input id="csAddCloudKey" type="password" placeholder="Incolla qui la tua API Key..." />
+        </div>
+      </div>
+      <button type="button" id="csAddCloudBtn" class="btn-ai" style="margin-top:10px;" onclick="addCloudProviderFromCustomSetup()">Rileva modelli e aggiungi</button>
+      <div id="csCloudAddStatus" style="margin-top:8px;font-size:0.84rem;color:#475569;"></div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn-cancel" onclick="exitCustomSetupMode()">Annulla</button>
+      <button type="button" class="btn-save" onclick="saveCustomSetup()">Salva impostazioni e applica setup personalizzato</button>
+    </div>
+  `;
+  modal.classList.add('open');
 };
 
 window.saveCustomSetup = async function() {
-  const rec = (hardwareInfo && hardwareInfo.recommendation) || {};
-  const allAlts = Array.isArray(rec.alternatives) ? rec.alternatives : [];
-  const allModels = [rec.sql_primary, rec.sql_alternative, rec.text_primary, rec.text_alternative, ...allAlts].filter(Boolean);
-
-  (appSettings.providers || []).forEach(p => {
-    if (p.kind === 'local') {
-      p.enabled = false;
-      p.enabled_sql = false;
-      p.enabled_text = false;
-    }
-  });
+  initCustomSetupModelState();
+  const { locals, clouds } = getCustomSetupAllEntries();
 
   let newSqlPrimId = '';
   let newTextPrimId = '';
-  const seenIds = new Set();
-  allModels.forEach(m => {
-    if (!m || !m.id || seenIds.has(m.id)) return;
-    seenIds.add(m.id);
-    const state = customSetupSelection[m.id] || 'none';
-    if (state === 'none') return;
-    const prov = findProviderForCatalogModel(m);
-    if (!prov) return;
-    prov.enabled = true;
-    if (m.role === 'sql') {
-      prov.enabled_sql = true;
-      if (state === 'primary') newSqlPrimId = prov.id;
-    } else if (m.role === 'text') {
-      prov.enabled_text = true;
-      if (state === 'primary') newTextPrimId = prov.id;
+  const pendingCustom = {};
+
+  // Reset all existing providers before applying explicit selections
+  (appSettings.providers || []).forEach(p => {
+    p.enabled = false;
+    p.enabled_sql = false;
+    p.enabled_text = false;
+  });
+
+  [...locals, ...clouds].forEach(entry => {
+    const raw = customSetupModelState[entry.key] || 'none';
+    if (raw === 'none') return;
+    const [mode, role] = raw.split(':');
+    const effRole = role || entry.defaultRole || 'both';
+    const prov = entry.provider;
+    if (prov) {
+      prov.enabled = true;
+      prov.role = effRole;
+      prov.enabled_sql = (effRole === 'sql' || effRole === 'both');
+      prov.enabled_text = (effRole === 'text' || effRole === 'both');
+      if (mode === 'primary') {
+        if (effRole === 'sql' || effRole === 'both') newSqlPrimId = prov.id;
+        if (effRole === 'text' || effRole === 'both') newTextPrimId = prov.id;
+      }
+    } else if (entry.kind === 'local') {
+      // Model assigned while not yet installed / still downloading
+      pendingCustom[entry.modelId] = {
+        assignment: mode,
+        role: effRole,
+        label: entry.label,
+        ollama_tag: entry.ollama_tag || entry.modelId,
+        gguf_file: entry.gguf_file || '',
+      };
     }
   });
 
   appSettings.setup_mode = 'custom';
+  appSettings.pending_custom_models = pendingCustom;
   if (newSqlPrimId) appSettings.sql_provider_id = newSqlPrimId;
   else {
     const firstSql = (appSettings.providers || []).find(p => isProviderEnabledForRole(p, 'sql'));
@@ -2589,6 +3147,8 @@ window.saveCustomSetup = async function() {
     appSettings.text_provider_id = firstText ? firstText.id : '';
   }
   appSettings.fallback_order = (appSettings.providers || []).map(p => p.id);
+  customSetupActive = false;
+  setupCustomMode = false;
   await persistAppSettings();
   window.openAiSettings('ai');
 };
@@ -2903,13 +3463,20 @@ window.activateRoleProvider = (activeIdKey, providerId) => {
 
 let installCancelRequested = false;
 
-window.cancelLocalModelInstall = async () => {
+window.cancelLocalModelInstall = async (specificJobId = '') => {
   installCancelRequested = true;
-  if (!activeInstallJob || activeInstallJob.done || !activeInstallJob.jobId) return;
-  const jobId = activeInstallJob.jobId;
-  activeInstallJob = { ...activeInstallJob, message: 'Interruzione download in corso...' };
+  const targetJob = specificJobId
+    ? Object.values(activeInstallJobs || {}).find(j => j && j.jobId === specificJobId)
+    : activeInstallJob;
+  if (!targetJob || targetJob.done || !targetJob.jobId) return;
+  const jobId = targetJob.jobId;
+  targetJob.message = 'Interruzione download in corso...';
+  if (activeInstallJob && activeInstallJob.jobId === jobId) {
+    activeInstallJob = { ...activeInstallJob, message: 'Interruzione download in corso...' };
+  }
   const st = document.getElementById('localInstallStatus');
   if (st) st.innerHTML = renderInstallStatusBoxHtml();
+  updateHomeDownloadBanner();
   try {
     await fetch('/api/ai/local-model/install/cancel', {
       method: 'POST',
@@ -2919,9 +3486,8 @@ window.cancelLocalModelInstall = async () => {
   } catch { /* ignore */ }
 };
 
-window.installLocalModel = async (mode, modelTag, role = 'both', ggufUrl = '', filename = '') => {
+window.installLocalModel = async (mode, modelTag, role = 'both', ggufUrl = '', filename = '', modelLabel = '') => {
   installCancelRequested = false;
-  const st = document.getElementById('localInstallStatus');
   const panel = document.getElementById('setupAssistantPanel');
   const setBtnsDisabled = (disabled) => {
     if (!panel) return;
@@ -2930,15 +3496,36 @@ window.installLocalModel = async (mode, modelTag, role = 'both', ggufUrl = '', f
       b.disabled = disabled;
     });
   };
-  const renderProgress = () => {
+  const renderProgress = (fullRefresh = false) => {
     const curSt = document.getElementById('localInstallStatus');
     if (curSt) curSt.innerHTML = renderInstallStatusBoxHtml();
+    updateHomeDownloadBanner();
+    if (isAiChatOpen) window.updateChatActivationPrompt();
+    if (customSetupActive) {
+      if (fullRefresh) window.openCustomSetupModal();
+      else updateCustomSetupDownloadBadges();
+    }
   };
 
   const jobId = 'inst-' + Date.now();
-  activeInstallJob = { jobId, message: `Avvio download di ${modelTag || filename}...`, percent: 0, done: false, ok: true, cancelled: false, error: '' };
+  const displayLabel = modelLabel || modelTag || filename;
+  const jobKey = normModelKey(modelTag || filename || jobId);
+  const jobObj = {
+    jobId,
+    modelTag: modelTag || '',
+    filename: filename || '',
+    modelLabel: displayLabel,
+    message: `Avvio download di ${displayLabel}...`,
+    percent: 0,
+    done: false,
+    ok: true,
+    cancelled: false,
+    error: '',
+  };
+  activeInstallJob = jobObj;
+  activeInstallJobs[jobKey] = jobObj;
   setBtnsDisabled(true);
-  renderProgress();
+  renderProgress(true);
   try {
     const resp = await fetch('/api/ai/local-model/install', {
       method: 'POST',
@@ -2947,7 +3534,9 @@ window.installLocalModel = async (mode, modelTag, role = 'both', ggufUrl = '', f
     });
     const res = await resp.json();
     if (!resp.ok || !res.ok) {
-      activeInstallJob = { jobId, message: res.error || 'Errore installazione', percent: null, done: true, ok: false, cancelled: false, error: res.error || 'Errore installazione' };
+      const errObj = { ...jobObj, message: res.error || 'Errore installazione', percent: null, done: true, ok: false, cancelled: false, error: res.error || 'Errore installazione' };
+      activeInstallJob = errObj;
+      activeInstallJobs[jobKey] = errObj;
       setBtnsDisabled(false);
       renderProgress();
       return { ok: false, cancelled: false };
@@ -2959,8 +3548,8 @@ window.installLocalModel = async (mode, modelTag, role = 'both', ggufUrl = '', f
           try {
             const pr = await fetch('/api/ai/local-model/progress?job_id=' + encodeURIComponent(jobId));
             const pd = await pr.json();
-            activeInstallJob = {
-              jobId,
+            const updated = {
+              ...jobObj,
               message: pd.message || '',
               percent: pd.percent,
               done: Boolean(pd.done),
@@ -2968,16 +3557,44 @@ window.installLocalModel = async (mode, modelTag, role = 'both', ggufUrl = '', f
               cancelled: Boolean(pd.cancelled),
               error: pd.error || '',
             };
+            activeInstallJob = updated;
+            activeInstallJobs[jobKey] = updated;
             if (pd.done) {
               clearInterval(timer);
               if (pd.ok) {
-                activeInstallJob.message = pd.message || 'Installazione completata! Aggiornamento modelli locali...';
-                activeInstallJob.percent = 100;
-                renderProgress();
+                updated.message = pd.message || 'Installazione completata! Aggiornamento modelli locali...';
+                updated.percent = 100;
+                updateHomeDownloadBanner();
                 await window.rescanLocalModels();
-                if (appSettings.setup_mode === 'custom' && Object.keys(customSetupSelection).length > 0) {
-                  await window.saveCustomSetup();
+                // Apply any pending assignment stored while downloading
+                const pendingMap = appSettings.pending_custom_models || {};
+                let changedPending = false;
+                Object.entries(pendingMap).forEach(([pk, info]) => {
+                  if (!info) return;
+                  const prov = (appSettings.providers || []).find(p => {
+                    if (p.kind !== 'local') return false;
+                    const pm = normModelKey(p.model);
+                    return pm && (pm === normModelKey(pk) || (info.ollama_tag && pm === normModelKey(info.ollama_tag)));
+                  });
+                  if (prov) {
+                    prov.enabled = true;
+                    prov.role = info.role || 'both';
+                    prov.enabled_sql = (prov.role === 'sql' || prov.role === 'both');
+                    prov.enabled_text = (prov.role === 'text' || prov.role === 'both');
+                    if (info.assignment === 'primary') {
+                      if (prov.enabled_sql) appSettings.sql_provider_id = prov.id;
+                      if (prov.enabled_text) appSettings.text_provider_id = prov.id;
+                    }
+                    delete pendingMap[pk];
+                    changedPending = true;
+                  }
+                });
+                if (changedPending) {
+                  appSettings.pending_custom_models = pendingMap;
+                  await persistAppSettings();
                 }
+                if (isAiChatOpen) window.updateChatActivationPrompt();
+                if (customSetupActive) window.openCustomSetupModal();
                 resolve({ ok: true, cancelled: false });
               } else {
                 setBtnsDisabled(false);
@@ -2994,12 +3611,16 @@ window.installLocalModel = async (mode, modelTag, role = 'both', ggufUrl = '', f
       });
     }
 
-    activeInstallJob = { jobId, message: 'Installazione completata!', percent: 100, done: true, ok: true, cancelled: false, error: '' };
+    const doneObj = { ...jobObj, message: 'Installazione completata!', percent: 100, done: true, ok: true, cancelled: false, error: '' };
+    activeInstallJob = doneObj;
+    activeInstallJobs[jobKey] = doneObj;
     renderProgress();
     await window.rescanLocalModels();
     return { ok: true, cancelled: false };
   } catch (err) {
-    activeInstallJob = { jobId, message: err.message, percent: null, done: true, ok: false, cancelled: false, error: err.message };
+    const errObj = { ...jobObj, message: err.message, percent: null, done: true, ok: false, cancelled: false, error: err.message };
+    activeInstallJob = errObj;
+    activeInstallJobs[jobKey] = errObj;
     setBtnsDisabled(false);
     renderProgress();
     return { ok: false, cancelled: false };
@@ -3379,8 +4000,8 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
     tabBody = `
       ${renderHardwareSummaryHtml(hardwareInfo)}
       ${renderDetectedModelsHtml(enginesHtml, colibriUrl)}
-      ${renderRecommendedSetupHtml(hardwareInfo, localEnginesStatus)}
       ${renderCurrentSetupSummaryHtml()}
+      ${renderRecommendedSetupHtml(hardwareInfo, localEnginesStatus)}
       ${renderModelManagementHtml()}
       <div class="sub-panel">
         <h3>Aggiungi provider (Cloud o Locale)</h3>
@@ -3721,7 +4342,11 @@ window.rescanLocalModels = async () => {
         addedCount++;
       }
     }
-    window.openAiSettings('ai');
+    if (customSetupActive) {
+      window.openCustomSetupModal();
+    } else {
+      window.openAiSettings('ai');
+    }
     const stAfter = document.getElementById('rescanStatus');
     if (stAfter) {
       const nowStr = new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
