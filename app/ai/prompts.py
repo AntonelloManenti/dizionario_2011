@@ -9,23 +9,53 @@ from typing import Any
 VERIFY_ALLOWED_FIELDS = ("titolo_it", "titolo_orig", "anno", "durata_min", "colore", "paese", "regista", "cast")
 
 
+def _format_tmdb_context_block(tmdb_context: dict[str, Any] | None) -> list[str]:
+    if not tmdb_context:
+        return []
+    out: list[str] = []
+    items = tmdb_context.get("items") or []
+    note = (tmdb_context.get("note") or "").strip()
+    if items:
+        out.append(f"\n[DATI LIVE DA TMDB ({len(items)} risultati)]")
+        out.append(json.dumps(items, ensure_ascii=False))
+    elif note:
+        out.append(f"\n[STATO TMDB]: {note}")
+    return out
+
+
+def _source_hierarchy_rules(web_search_enabled: bool) -> list[str]:
+    web_rule = (
+        "- Fonte 3 [Web]: la ricerca web nativa è ABILITATA per integrare informazioni recenti, mancanti o esterne ai due database, citando le fonti."
+        if web_search_enabled
+        else "- Fonte 3 [Web]: la ricerca web è DISABILITATA nelle Impostazioni; NON usare conoscenze web non fornite nel contesto e segnalalo se servono dati recenti non presenti in Mereghetti/TMDB."
+    )
+    return [
+        "GERARCHIA DELLE FONTI E TRASPARENZA:",
+        "1. [Mereghetti] — Dati del database locale (priorità massima; cita sempre titolo, anno, regista e numero di stelle esattamente come riportati nel DB).",
+        "2. [TMDB] — Dati in tempo reale da The Movie Database (seconda priorità; includi voto medio /10, generi, cast, regista, paese e sinossi se presenti).",
+        web_rule,
+        "- DISTINGUI CHIARAMENTE nella risposta la provenienza di ogni informazione usando i tag `[Mereghetti]`, `[TMDB]`, `[Web]`.",
+        "- Se una fonte (es. TMDB per API Key mancante o rete assente) non è disponibile, rispondi con le fonti disponibili e segnala chiaramente cosa non è stato possibile consultare (rimandando alle Impostazioni).",
+    ]
+
+
 def build_chat_system_prompt(
     db_matches: list[dict[str, Any]],
     current_film: dict[str, Any] | None = None,
     rag_context: dict[str, Any] | None = None,
+    *,
+    tmdb_context: dict[str, Any] | None = None,
+    web_search_enabled: bool = False,
 ) -> str:
-    """Build strict grounding system prompt with aggregate stats, compact lists, and DB cards."""
+    """Build multi-source grounding system prompt (Mereghetti + TMDB + optional Web)."""
     entities = (rag_context or {}).get("entities") or []
     compact_list = (rag_context or {}).get("compact_list") or []
     parts = [
-        "Sei l'assistente del dizionario cinematografico Mereghetti 2011.",
-        "REGOLA TASSATIVA DI GROUNDING:",
-        "- Rispondi in italiano SOLO in base ai dati estratti dal database locale mereghetti_full.db forniti qui sotto.",
-        "- Cita sempre titolo, anno, regista e numero di stelle esattamente come riportati nel database.",
-        "- Se sono presenti statistiche aggregate per un soggetto (es. totale film, media stelle, voto min/max), usa quei numeri per l'analisi complessiva e NON affermare che un regista ha solo il numero di film del campione di esempio.",
-        "- Quando ricevi un ELENCO COMPLETO compatto, DEVI riportare TUTTI i titoli forniti nell'ordine richiesto, senza fermarti ai primi 3 e senza omettere film.",
-        "- NON inventare mai voti, film, registi o recensioni non presenti nel contesto fornito.",
-        "- Se i dati forniti non contengono informazioni pertinenti alla domanda, dichiaralo chiaramente senza inventare nulla.",
+        "Sei l'assistente del dizionario cinematografico Il mestolo 2011 (Mereghetti 2011).",
+        *_source_hierarchy_rules(web_search_enabled),
+        "- Se sono presenti statistiche aggregate per un soggetto (es. totale film, media stelle, voto min/max), usa quei numeri per l'analisi complessiva.",
+        "- Quando ricevi un ELENCO COMPLETO compatto, riporta TUTTI i titoli forniti nell'ordine richiesto, senza fermarti ai primi 3.",
+        "- NON inventare mai voti, film, registi o recensioni assenti dalle fonti fornite.",
         "- Puoi organizzare la risposta con elenchi o tabelle Markdown chiare.",
     ]
     if current_film:
@@ -50,6 +80,7 @@ def build_chat_system_prompt(
         parts.append(json.dumps(db_matches, ensure_ascii=False))
     elif not current_film and not compact_list:
         parts.append("\n[ESTRATTI DAL DATABASE LOCALE: 0 schede trovate]")
+    parts.extend(_format_tmdb_context_block(tmdb_context))
     return "\n".join(parts)
 
 
@@ -96,16 +127,17 @@ def build_sql_answer_prompts(
     sql_result: dict[str, Any],
     *,
     current_film: dict[str, Any] | None = None,
+    tmdb_context: dict[str, Any] | None = None,
+    web_search_enabled: bool = False,
 ) -> tuple[str, str]:
-    """Build Step 2 grounded answer prompt using the real SQLite result."""
-    system_prompt = (
-        "Sei l'assistente del dizionario cinematografico Mereghetti 2011.\n"
-        "REGOLA TASSATIVA DI GROUNDING:\n"
-        "- Rispondi in italiano SOLO in base ai dati estratti da SQLite forniti qui sotto.\n"
-        "- Cita sempre titolo, anno, regista e numero di stelle presenti nei risultati.\n"
-        "- Se la query ha restituito un elenco o una tabella, riporta TUTTI i titoli trovati nell'ordine dei risultati senza fermarti ai primi 3.\n"
-        "- NON inventare mai voti, film o informazioni assenti dai risultati.\n"
-        "- Se i risultati sono vuoti (0 righe), dichiaralo chiaramente."
+    """Build Step 2 grounded answer prompt using SQLite result + optional TMDB + optional Web."""
+    system_prompt = "\n".join(
+        [
+            "Sei l'assistente del dizionario cinematografico Il mestolo 2011 (Mereghetti 2011).",
+            *_source_hierarchy_rules(web_search_enabled),
+            "- Se la query SQL ha restituito un elenco o una tabella, riporta TUTTI i titoli trovati nell'ordine dei risultati senza fermarti ai primi 3.",
+            "- NON inventare mai voti, film o informazioni assenti dalle fonti fornite.",
+        ]
     )
     parts = [f"Domanda utente: {question}", f"Query SQL eseguita:\n{executed_sql}"]
     if current_film:
@@ -114,6 +146,7 @@ def build_sql_answer_prompts(
         f"Risultati estratti ({sql_result.get('row_count', 0)} righe):\n"
         + json.dumps(sql_result.get("rows", []), ensure_ascii=False)
     )
+    parts.extend(_format_tmdb_context_block(tmdb_context))
     return system_prompt, "\n\n".join(parts)
 
 

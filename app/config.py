@@ -62,6 +62,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "fallback_order": [],  # ordered list of provider ids
     "tmdb_api_key": "",
     "omdb_api_key": "",
+    "allow_ai_web_search": False,
 }
 
 

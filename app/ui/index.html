@@ -19,14 +19,18 @@
     </form>
 
     <div class="adv-toggle-row">
+      <div class="source-toggle" role="group" aria-label="Fonte di ricerca">
+        <button type="button" id="sourceLocalBtn" class="source-btn active" onclick="setSearchSource('local')">Mereghetti 2011 (fatto male)</button>
+        <button type="button" id="sourceTmdbBtn" class="source-btn" onclick="setSearchSource('tmdb')">TMDB</button>
+      </div>
       <button type="button" id="advToggle" class="btn-link">Ricerca avanzata ▾</button>
-      <button type="button" id="resetBtn" class="btn-link">Azzera filtri</button>
       <button type="button" id="mainAskAiBtn" class="btn-link ai-pill">Chiedi a AI</button>
       <button type="button" id="aiSettingsBtn" class="btn-link">Impostazioni</button>
     </div>
 
     <div id="advPanel" class="adv-panel">
-      <div class="adv-grid">
+      <div id="advLocalFilters">
+        <div class="adv-grid">
         <div class="adv-field">
           <label for="starsMin">Stelle minime</label>
           <select id="starsMin">
@@ -94,6 +98,89 @@
         <label><input type="checkbox" name="fields" value="recensione" checked /> Recensione</label>
         <label><input type="checkbox" name="fields" value="paese" checked /> Paese</label>
         <label><input type="checkbox" name="fields" value="anno" checked /> Anno</label>
+        </div>
+      </div>
+
+      <div id="advTmdbFilters" style="display:none;">
+        <div class="adv-grid">
+          <div class="adv-field">
+            <label for="tmdbYearMin">Anno da</label>
+            <input id="tmdbYearMin" type="number" placeholder="es. 1980" min="1895" max="2027" />
+          </div>
+          <div class="adv-field">
+            <label for="tmdbYearMax">Anno a</label>
+            <input id="tmdbYearMax" type="number" placeholder="es. 2025" min="1895" max="2027" />
+          </div>
+          <div class="adv-field">
+            <label for="tmdbGenre">Genere</label>
+            <select id="tmdbGenre">
+              <option value="">Tutti i generi</option>
+              <option value="28">Azione</option>
+              <option value="12">Avventura</option>
+              <option value="16">Animazione</option>
+              <option value="35">Commedia</option>
+              <option value="80">Crime</option>
+              <option value="99">Documentario</option>
+              <option value="18">Dramma</option>
+              <option value="10751">Famiglia</option>
+              <option value="14">Fantasy</option>
+              <option value="36">Storia</option>
+              <option value="27">Horror</option>
+              <option value="10402">Musica</option>
+              <option value="9648">Mistero</option>
+              <option value="10749">Romance</option>
+              <option value="878">Fantascienza</option>
+              <option value="53">Thriller</option>
+              <option value="10752">Guerra</option>
+              <option value="37">Western</option>
+            </select>
+          </div>
+          <div class="adv-field">
+            <label for="tmdbCountry">Paese di produzione</label>
+            <input id="tmdbCountry" type="text" list="tmdbCountryList" placeholder="es. IT, US, FR..." />
+            <datalist id="tmdbCountryList">
+              <option value="IT">Italia</option>
+              <option value="US">Stati Uniti</option>
+              <option value="FR">Francia</option>
+              <option value="GB">Regno Unito</option>
+              <option value="DE">Germania</option>
+              <option value="ES">Spagna</option>
+              <option value="JP">Giappone</option>
+              <option value="KR">Corea del Sud</option>
+              <option value="CA">Canada</option>
+              <option value="BR">Brasile</option>
+            </datalist>
+          </div>
+          <div class="adv-field">
+            <label for="tmdbVoteMin">Voto minimo (TMDB)</label>
+            <select id="tmdbVoteMin">
+              <option value="">Qualsiasi</option>
+              <option value="5">5.0+</option>
+              <option value="6">6.0+</option>
+              <option value="6.5">6.5+</option>
+              <option value="7">7.0+</option>
+              <option value="7.5">7.5+</option>
+              <option value="8">8.0+</option>
+              <option value="8.5">8.5+</option>
+            </select>
+          </div>
+          <div class="adv-field">
+            <label for="tmdbPerson">Regista / Attore</label>
+            <input id="tmdbPerson" type="text" placeholder="es. Scorsese, De Niro..." />
+          </div>
+          <div class="adv-field">
+            <label for="tmdbDurMin">Durata min (minuti)</label>
+            <input id="tmdbDurMin" type="number" placeholder="es. 60" min="1" max="999" />
+          </div>
+          <div class="adv-field">
+            <label for="tmdbDurMax">Durata max (minuti)</label>
+            <input id="tmdbDurMax" type="number" placeholder="es. 150" min="1" max="999" />
+          </div>
+        </div>
+      </div>
+
+      <div class="adv-actions">
+        <button type="button" id="resetBtn" class="btn-link">Azzera filtri</button>
       </div>
     </div>
   </div>

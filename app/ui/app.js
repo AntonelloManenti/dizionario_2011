@@ -26,6 +26,7 @@ let appSettings = {
   fallback_order: [],
   tmdb_api_key: '',
   omdb_api_key: '',
+  allow_ai_web_search: false,
 };
 let chatHistory = [];
 let chatFilmContext = null;
@@ -168,6 +169,61 @@ function formatStars(val) {
   return '★'.repeat(full) + half + ` (${num.toFixed(1)})`;
 }
 
+function formatFilmRating(f, detailed = false) {
+  if (f && f.source === 'tmdb') {
+    if (f.tmdb_vote === null || f.tmdb_vote === undefined) return '';
+    const base = `★ ${Number(f.tmdb_vote).toFixed(1)}/10`;
+    if (detailed && f.tmdb_vote_count) {
+      return `${base} (${Number(f.tmdb_vote_count).toLocaleString('it-IT')} voti TMDB)`;
+    }
+    return base;
+  }
+  return formatStars(f ? f.stelle : null);
+}
+
+let searchSource = 'local';
+let tmdbGenresLoaded = false;
+
+async function ensureTmdbGenresLoaded() {
+  if (tmdbGenresLoaded) return;
+  const sel = document.getElementById('tmdbGenre');
+  if (!sel) return;
+  try {
+    const resp = await fetch('/api/tmdb/genres');
+    const data = await resp.json();
+    if (data.ok && Array.isArray(data.genres) && data.genres.length > 0) {
+      const prev = sel.value;
+      sel.innerHTML = '<option value="">Tutti i generi</option>' +
+        data.genres.map(g => `<option value="${escHtml(g.id)}">${escHtml(g.name)}</option>`).join('');
+      sel.value = prev;
+      tmdbGenresLoaded = true;
+    }
+  } catch { /* fallback static genres already present */ }
+}
+
+window.setSearchSource = function(src) {
+  searchSource = (src === 'tmdb') ? 'tmdb' : 'local';
+  const localBtn = document.getElementById('sourceLocalBtn');
+  const tmdbBtn = document.getElementById('sourceTmdbBtn');
+  if (localBtn) localBtn.classList.toggle('active', searchSource === 'local');
+  if (tmdbBtn) tmdbBtn.classList.toggle('active', searchSource === 'tmdb');
+
+  const localFilters = document.getElementById('advLocalFilters');
+  const tmdbFilters = document.getElementById('advTmdbFilters');
+  if (localFilters) localFilters.style.display = (searchSource === 'local') ? '' : 'none';
+  if (tmdbFilters) tmdbFilters.style.display = (searchSource === 'tmdb') ? '' : 'none';
+
+  if (searchSource === 'tmdb') {
+    ensureTmdbGenresLoaded();
+  }
+
+  if (input.value.trim() || (searchSource === 'tmdb' && hasActiveTmdbFilters())) {
+    runSearch(false);
+  } else {
+    resultsEl.innerHTML = '';
+  }
+};
+
 function cleanPersonQuery(rawName) {
   return String(rawName || '').replace(/\[[^\]]*\]/g, '').trim();
 }
@@ -190,15 +246,21 @@ modalClose.addEventListener('click', closeModal);
 modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
 
+function hasActiveTmdbFilters() {
+  const tmdbIds = ['tmdbYearMin', 'tmdbYearMax', 'tmdbGenre', 'tmdbCountry', 'tmdbVoteMin', 'tmdbPerson', 'tmdbDurMin', 'tmdbDurMax'];
+  return tmdbIds.some(id => {
+    const el = document.getElementById(id);
+    return el && String(el.value || '').trim() !== '';
+  });
+}
+
 function resetFiltersOnly() {
-  document.getElementById('starsMin').value = '';
-  document.getElementById('starsMax').value = '';
-  document.getElementById('yearMin').value = '';
-  document.getElementById('yearMax').value = '';
-  document.getElementById('durMin').value = '';
-  document.getElementById('durMax').value = '';
-  document.getElementById('colore').value = '';
-  document.getElementById('paese').value = '';
+  ['starsMin', 'starsMax', 'yearMin', 'yearMax', 'durMin', 'durMax', 'colore', 'paese',
+   'tmdbYearMin', 'tmdbYearMax', 'tmdbGenre', 'tmdbCountry', 'tmdbVoteMin', 'tmdbPerson', 'tmdbDurMin', 'tmdbDurMax']
+    .forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.value = '';
+    });
 }
 
 window.quickSearch = function(mode, value) {
@@ -246,31 +308,59 @@ resetBtn.addEventListener('click', () => {
 async function runSearch(keepScroll = false) {
   const q = input.value.trim();
   lastQuery = q;
+
+  if (searchSource === 'tmdb' && !q && !hasActiveTmdbFilters()) {
+    resultsEl.innerHTML = '<div class="empty-msg">Inserisci un titolo, un regista o un attore, oppure usa la Ricerca avanzata per cercare su TMDB.</div>';
+    return;
+  }
+
   const params = new URLSearchParams();
   if (q) params.set('q', q);
 
-  const ids = [
-    ['stars_min', 'starsMin'], ['stars_max', 'starsMax'],
-    ['year_min', 'yearMin'], ['year_max', 'yearMax'],
-    ['dur_min', 'durMin'], ['dur_max', 'durMax'],
-    ['colore', 'colore'], ['paese', 'paese'],
-  ];
-  for (const [paramName, elId] of ids) {
-    const v = document.getElementById(elId).value.trim();
-    if (v) params.set(paramName, v);
-  }
+  if (searchSource === 'local') {
+    const ids = [
+      ['stars_min', 'starsMin'], ['stars_max', 'starsMax'],
+      ['year_min', 'yearMin'], ['year_max', 'yearMax'],
+      ['dur_min', 'durMin'], ['dur_max', 'durMax'],
+      ['colore', 'colore'], ['paese', 'paese'],
+    ];
+    for (const [paramName, elId] of ids) {
+      const v = document.getElementById(elId).value.trim();
+      if (v) params.set(paramName, v);
+    }
 
-  const checkedFields = Array.from(document.querySelectorAll('input[name="fields"]:checked')).map(cb => cb.value);
-  if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
+    const checkedFields = Array.from(document.querySelectorAll('input[name="fields"]:checked')).map(cb => cb.value);
+    if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
+  } else {
+    const tmdbIds = [
+      ['year_min', 'tmdbYearMin'], ['year_max', 'tmdbYearMax'],
+      ['genre', 'tmdbGenre'], ['country', 'tmdbCountry'],
+      ['vote_min', 'tmdbVoteMin'], ['person', 'tmdbPerson'],
+      ['dur_min', 'tmdbDurMin'], ['dur_max', 'tmdbDurMax'],
+    ];
+    for (const [paramName, elId] of tmdbIds) {
+      const el = document.getElementById(elId);
+      const v = el ? el.value.trim() : '';
+      if (v) params.set(paramName, v);
+    }
+  }
 
   heroEl.classList.add('compact');
   currentItemsMap = {};
 
+  if (searchSource === 'tmdb') {
+    resultsEl.innerHTML = '<div class="empty-msg">Ricerca su TMDB in corso...</div>';
+  }
+
   try {
-    const resp = await fetch('/api/search?' + params.toString());
+    const endpoint = searchSource === 'tmdb' ? '/api/tmdb/search?' : '/api/search?';
+    const resp = await fetch(endpoint + params.toString());
     const data = await resp.json();
     if (!resp.ok || data.error) {
-      resultsEl.innerHTML = `<div class="error-msg">${escHtml(data.error || 'Errore ricerca')}</div>`;
+      const settingsHint = data.missing_key
+        ? ` <button type="button" class="btn-link" style="margin-left:10px;" onclick="openAiSettings('ai')">Apri Impostazioni</button>`
+        : '';
+      resultsEl.innerHTML = `<div class="error-msg">${escHtml(data.error || 'Errore ricerca')}${settingsHint}</div>`;
       return;
     }
     if (!data.groups || data.groups.length === 0) {
@@ -294,7 +384,7 @@ async function runSearch(keepScroll = false) {
         if (f.durata_min) metaParts.push(escHtml(f.durata_min + "'"));
 
         html += `<article class="card" style="border-left-color:${g.color}" onclick="openCardFromList('${key}')">`;
-        html += `<div class="card-top"><h2 class="film-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2><div class="stars">${formatStars(f.stelle)}</div></div>`;
+        html += `<div class="card-top"><h2 class="film-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2><div class="stars">${formatFilmRating(f)}</div></div>`;
         if (metaParts.length) html += `<div class="meta">${metaParts.join(' &middot; ')}</div>`;
         if (f.regista) html += `<div class="meta"><strong>Regia:</strong> ${escHtml(f.regista)}</div>`;
         html += `</article>`;
@@ -319,6 +409,39 @@ function renderModalView(itemKey) {
   if (!f) return;
   activeKey = itemKey;
   const q = input.value.trim() ? lastQuery : '';
+  const isTmdb = f.source === 'tmdb';
+
+  if (isTmdb) {
+    const metaChips = [];
+    if (f.titolo_orig) metaChips.push(`<span>${highlight(f.titolo_orig, q)}</span>`);
+    if (f.paese) metaChips.push(`<span>${highlight(f.paese, q)}</span>`);
+    if (f.anno) metaChips.push(`<span>${highlight(String(f.anno), q)}</span>`);
+    if (f.durata_min) metaChips.push(`<span>${escHtml(f.durata_min + "'")}</span>`);
+
+    const ratingText = formatFilmRating(f, true);
+    let html = `
+      <div class="modal-top-actions">
+        <button type="button" class="btn-ai" onclick="openAiChat('${itemKey}')">Chiedi a AI</button>
+      </div>
+      <div class="status-badges"><span class="status-pill">Fonte: TMDB (Live)</span></div>
+      <h2 class="modal-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
+    `;
+    if (ratingText) html += `<div class="modal-stars">${escHtml(ratingText)}</div>`;
+    if (metaChips.length) html += `<div class="modal-meta">${metaChips.join(' &middot; ')}</div>`;
+    if (f.regista) html += `<div class="modal-meta"><strong>Regia:</strong> ${highlight(f.regista, q)}</div>`;
+    if (f.cast) html += `<div class="modal-meta"><strong>Cast:</strong> ${highlight(f.cast, q)}</div>`;
+    if (f.recensione) html += `<div class="modal-review"><strong>Sinossi:</strong> ${highlight(f.recensione, q)}</div>`;
+
+    html += `
+      <div class="modal-footer">
+        <a class="btn-std" style="text-decoration:none;" href="${escHtml(f.tmdb_url || 'https://www.themoviedb.org/')}" target="_blank" rel="noopener">Apri su TMDB</a>
+      </div>
+    `;
+    modalBody.innerHTML = html;
+    modal.classList.add('open');
+    modal.scrollTop = 0;
+    return;
+  }
 
   const metaChips = [];
   if (f.titolo_orig) metaChips.push(`<span>${highlight(f.titolo_orig, q)}</span>`);
@@ -839,7 +962,9 @@ window.sendAiChat = async function() {
       body: JSON.stringify({
         provider_id: sel.value,
         messages: chatHistory,
-        film_id: chatFilmContext ? chatFilmContext.id : null,
+        film_id: (chatFilmContext && chatFilmContext.source !== 'tmdb') ? chatFilmContext.id : null,
+        search_source: searchSource,
+        tmdb_film: (chatFilmContext && chatFilmContext.source === 'tmdb') ? chatFilmContext : null,
         request_id: activeAiRequestId,
       }),
       signal,
@@ -862,13 +987,19 @@ window.sendAiChat = async function() {
       ? `Fallback da ${data.fallback_from} → ${usedLabel}`
       : usedLabel;
     const dbCount = Number(data.db_context_count ?? 0);
+    const tmdbCount = Number(data.tmdb_context_count ?? 0);
     const dbNote = data.db_context_summary
       ? `Contesto: ${data.db_context_summary}`
       : `Basato su ${dbCount} ${dbCount === 1 ? 'scheda' : 'schede'} di mereghetti_full.db`;
+    const tmdbNote = tmdbCount > 0 ? ` &middot; TMDB: ${tmdbCount} risultati` : '';
+    const webSources = Array.isArray(data.web_sources) ? data.web_sources : [];
+    const webHtml = webSources.length > 0
+      ? `<div class="chat-meta" style="margin-top:6px;"><strong>Fonti Web:</strong> ${webSources.map(s => `<a href="${escHtml(s.url)}" target="_blank" rel="noopener">${escHtml(s.title || s.url)}</a>`).join(' &middot; ')}</div>`
+      : '';
     const sqlHtml = data.executed_sql
       ? `<details class="sql-details"><summary>Query eseguita (${dbCount} righe)</summary><code class="sql-code">${escHtml(data.executed_sql)}</code></details>`
       : '';
-    waitEl.innerHTML = `<div class="md-body">${renderSafeMarkdown(data.text)}</div><div class="chat-meta">${escHtml(dbNote)} &middot; ${escHtml(fb)}</div>${sqlHtml}`;
+    waitEl.innerHTML = `<div class="md-body">${renderSafeMarkdown(data.text)}</div><div class="chat-meta">${escHtml(dbNote)}${tmdbNote} &middot; ${escHtml(fb)}</div>${webHtml}${sqlHtml}`;
     box.scrollTop = box.scrollHeight;
   } catch (err) {
     activeAiController = null;
@@ -1060,8 +1191,24 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'ai') {
       <div class="sub-panel">
         <h3>Chiavi opzionali TMDB / OMDb</h3>
         <div class="edit-grid">
-          <div class="edit-field"><label>TMDB API Key</label><input id="setTmdb" type="password" value="${escHtml(appSettings.tmdb_api_key)}" /></div>
+          <div class="edit-field"><label>TMDB API Key (ricerca live TMDB e metadati)</label><input id="setTmdb" type="password" value="${escHtml(appSettings.tmdb_api_key)}" placeholder="Inserisci API Key v3 TMDB" /></div>
           <div class="edit-field"><label>OMDb API Key</label><input id="setOmdb" type="password" value="${escHtml(appSettings.omdb_api_key)}" /></div>
+        </div>
+        <label style="display:flex;gap:8px;align-items:center;margin-top:12px;font-size:0.9rem;color:#1e293b;cursor:pointer;">
+          <input type="checkbox" id="setAllowWebSearch" ${appSettings.allow_ai_web_search ? 'checked' : ''} />
+          Consenti all'AI di cercare su internet (Google Search / Web Search nativo)
+        </label>
+        <button type="button" class="guide-toggle-btn" onclick="toggleTmdbGuide()">&#9432; Come ottenere la API Key gratuita?</button>
+        <div id="tmdbGuideBox" class="tmdb-guide-box" style="display:none;">
+          <div class="tmdb-guide-title">Come ottenere la API Key gratuita di TMDB</div>
+          <ol class="tmdb-guide-list">
+            <li><strong>Crea un account:</strong> vai su <a href="https://www.themoviedb.org/" target="_blank" rel="noopener">https://www.themoviedb.org/</a>, clicca su <em>Registrati</em> e conferma la tua email.</li>
+            <li><strong>Apri le impostazioni:</strong> clicca sul tuo avatar in alto a destra e seleziona <em>Impostazioni</em>.</li>
+            <li><strong>Vai alla sezione API:</strong> nel menu a sinistra clicca su <em>API</em>.</li>
+            <li><strong>Richiedi la chiave:</strong> clicca su <em>Crea</em> (o <em>Richiedi una chiave</em>) e scegli l'opzione <em>Developer</em> (uso personale/non commerciale).</li>
+            <li><strong>Compila il modulo:</strong> accetta i termini, indica <em>Desktop Application</em> / <em>Personal Project</em>, inserisci <code>Il mestolo 2011</code> come nome app, <code>http://localhost</code> come URL e una breve descrizione (es. &ldquo;App personale per consultazione film&rdquo;).</li>
+            <li><strong>Copia la chiave:</strong> nella pagina API copia la <strong>API Key</strong> (stringa di 32 caratteri, non il Read Access Token più lungo) e incollala nel campo qui sopra.</li>
+          </ol>
         </div>
       </div>
       <div class="modal-footer">
@@ -1110,6 +1257,12 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'ai') {
   `;
   modal.classList.add('open');
 };
+window.toggleTmdbGuide = function() {
+  const box = document.getElementById('tmdbGuideBox');
+  if (!box) return;
+  box.style.display = (box.style.display === 'none' || !box.style.display) ? 'block' : 'none';
+};
+
 aiSettingsBtn.addEventListener('click', () => window.openAiSettings('ai'));
 
 window.promptUninstallConfirm = function() {
@@ -1186,6 +1339,7 @@ window.rescanLocalModels = async () => {
 window.saveSettingsModal = async () => {
   appSettings.tmdb_api_key = document.getElementById('setTmdb').value.trim();
   appSettings.omdb_api_key = document.getElementById('setOmdb').value.trim();
+  appSettings.allow_ai_web_search = Boolean(document.getElementById('setAllowWebSearch')?.checked);
   appSettings.fallback_order = appSettings.providers.map(p => p.id);
   await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(appSettings) });
   closeModal();
