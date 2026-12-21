@@ -67,7 +67,7 @@ from app.updater import (
     launch_installer_and_exit,
     uninstall_app,
 )
-from app.wiki import gather_online_sources_for_ai, verify_film_wikipedia
+from app.wiki import gather_online_sources_for_ai, search_web_for_ai, verify_film_wikipedia
 
 UI_DIR = Path(__file__).resolve().parent / "ui"
 
@@ -200,6 +200,61 @@ def _compute_numeric_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
                 "media": round(sum(vals) / len(vals), 2),
             }
     return metrics
+
+
+def _try_deterministic_superlative_query(db_path: Path, question_text: str) -> dict[str, Any] | None:
+    """Handle word-length and title-length superlative queries deterministically without hallucination."""
+    q = str(question_text or "").strip()
+    if not q:
+        return None
+    if re.search(r"\bparol[ae]\s+pi[uù]\s+(lung|cort)", q, re.IGNORECASE):
+        longest = bool(re.search(r"lung", q, re.IGNORECASE))
+        import sqlite3
+
+        conn = sqlite3.connect(str(db_path))
+        conn.row_factory = sqlite3.Row
+        try:
+            cur = conn.execute(
+                "SELECT id, titolo_it, anno, regista, recensione FROM films WHERE recensione IS NOT NULL AND recensione != ''"
+            )
+            best: dict[str, Any] | None = None
+            best_len = -1 if longest else 10**9
+            for row in cur:
+                rev = str(row["recensione"] or "")
+                words = re.findall(r"[A-Za-zÀ-ÿ]+", rev)
+                for w in words:
+                    if not longest and len(w) < 2:
+                        continue
+                    if (longest and len(w) > best_len) or (not longest and len(w) < best_len):
+                        best_len = len(w)
+                        best = {
+                            "id": row["id"],
+                            "titolo_it": row["titolo_it"],
+                            "anno": row["anno"],
+                            "regista": row["regista"],
+                            "parola_trovata": w,
+                            "lunghezza_parola_caratteri": len(w),
+                            "estratto_recensione": rev[:300],
+                        }
+            if best:
+                return {
+                    "sql": "-- analisi lessicale deterministica su films.recensione",
+                    "rows": [best],
+                    "row_count": 1,
+                }
+        finally:
+            conn.close()
+
+    if re.search(r"\btitol[oi]\s+pi[uù]\s+(lung|cort)", q, re.IGNORECASE):
+        order = "DESC" if re.search(r"lung", q, re.IGNORECASE) else "ASC"
+        sql = (
+            "SELECT id, titolo_it, titolo_orig, anno, regista, "
+            "LENGTH(titolo_it) AS lunghezza_titolo_caratteri "
+            "FROM films WHERE titolo_it IS NOT NULL AND TRIM(titolo_it) != '' "
+            f"ORDER BY LENGTH(titolo_it) {order} LIMIT 5"
+        )
+        return execute_readonly_sql(db_path, sql, max_chars=6000, review_chars=300)
+    return None
 
 
 def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
@@ -1007,6 +1062,66 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         if sql_res is not None and rag_ctx["total_cards"] == 0:
                             use_fallback_rag = False
 
+                    if not use_mereghetti:
+                        if use_tmdb and settings.get("tmdb_api_key", "").strip():
+                            ctx.set_chat_progress(req_id, "Ricerca su TMDB...")
+                        tmdb_ctx = (
+                            gather_tmdb_context_for_ai(
+                                orig_q,
+                                settings.get("tmdb_api_key", ""),
+                                tmdb_film=tmdb_film,
+                                active_source="tmdb",
+                                local_found_count=0,
+                            )
+                            if use_tmdb
+                            else {"items": []}
+                        )
+                        if use_tmdb and not (tmdb_ctx.get("items") or []) and not tmdb_ctx.get("note"):
+                            tmdb_ctx["note"] = (
+                                "TMDB interrogato ma ha restituito 0 risultati (l'API TMDB cerca per titolo/persona/genere, non supporta statistiche globali su tutto il catalogo)."
+                            )
+                        cerca_web_se_manca = bool(data.get("cerca_web_se_manca", False))
+                        eff_web = allow_web_search
+                        web_results: list[dict[str, str]] = []
+                        prov_engine = (chosen_text_prov or {}).get("engine", "")
+                        prov_ep = (chosen_text_prov or {}).get("endpoint", "")
+                        has_native_web = prov_engine == "gemini" or (prov_engine == "openai_compat" and "api.openai.com" in prov_ep)
+                        if eff_web and not has_native_web:
+                            ctx.set_chat_progress(req_id, "Ricerca sul Web in corso...")
+                            web_results = search_web_for_ai(orig_q)
+                        ctx.set_chat_progress(req_id, f"Fase 3: Sintesi finale con {model_label}{web_note}...")
+                        sys_prompt = build_chat_system_prompt(
+                            [],
+                            current_film,
+                            rag_context=None,
+                            tmdb_context=tmdb_ctx,
+                            web_search_enabled=eff_web,
+                            web_results=web_results,
+                        )
+                        result = call_with_fallback(
+                            settings,
+                            text_provider_id,
+                            messages,
+                            system_prompt=sys_prompt,
+                            cancel_event=cancel_ev,
+                            enable_web_search=eff_web,
+                            role="text",
+                            context_length=ctx_len,
+                        )
+                        if result.get("text"):
+                            result["text"] = sanitize_ai_answer_text(result["text"])
+                        if web_results and not result.get("web_sources"):
+                            result["web_sources"] = [{"title": w["title"], "url": w["url"]} for w in web_results]
+                        result["sql_mode"] = "external_only"
+                        result["executed_sql"] = ""
+                        result["used_sql_model"] = ""
+                        result["db_context_count"] = 0
+                        active_ext = [s for s in (["TMDB"] if use_tmdb else []) + (["Web"] if eff_web else [])] or ["Nessuna sorgente esterna"]
+                        result["db_context_summary"] = "Sorgenti: " + ", ".join(active_ext)
+                        result["tmdb_context_count"] = len(tmdb_ctx.get("items") or [])
+                        self._send_json(result)
+                        return
+
                     if not use_fallback_rag and sql_res is not None:
                         extracted_rows = sql_res.get("rows", [])
                         extracted_count = int(sql_res.get("row_count", 0))
@@ -1210,7 +1325,17 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     used_sql_model = (chosen_sql_prov or {}).get("model", "")
                     used_sql_provider = (chosen_sql_prov or {}).get("name", "")
 
-                    for attempt_idx in range(2 if use_mereghetti else 0):
+                    orig_q = str(data.get("original_question") or "").strip() or last_user_msg
+                    det_res = (
+                        _try_deterministic_superlative_query(ctx.db_path, orig_q)
+                        or _try_deterministic_superlative_query(ctx.db_path, last_user_msg)
+                    ) if use_mereghetti else None
+                    if det_res is not None:
+                        sql_res = det_res
+                        executed_sql = det_res["sql"]
+                        used_sql_model = "python-deterministico"
+
+                    for attempt_idx in range(2 if (use_mereghetti and sql_res is None) else 0):
                         if cancel_ev.is_set():
                             self._send_json({"ok": False, "cancelled": True, "error": "Richiesta interrotta dall'utente."})
                             return
@@ -1276,6 +1401,66 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     model_label = (chosen_text_prov or {}).get("model") or (chosen_text_prov or {}).get("name") or "AI"
                     web_note = " + ricerca Web" if allow_web_search else ""
 
+                    if not use_mereghetti:
+                        if use_tmdb and settings.get("tmdb_api_key", "").strip():
+                            ctx.set_chat_progress(req_id, "Ricerca su TMDB...")
+                        tmdb_ctx = (
+                            gather_tmdb_context_for_ai(
+                                orig_q,
+                                settings.get("tmdb_api_key", ""),
+                                tmdb_film=tmdb_film,
+                                active_source="tmdb",
+                                local_found_count=0,
+                            )
+                            if use_tmdb
+                            else {"items": []}
+                        )
+                        if use_tmdb and not (tmdb_ctx.get("items") or []) and not tmdb_ctx.get("note"):
+                            tmdb_ctx["note"] = (
+                                "TMDB interrogato ma ha restituito 0 risultati (l'API TMDB cerca per titolo/persona/genere, non supporta statistiche globali su tutto il catalogo)."
+                            )
+                        cerca_web_se_manca = bool(data.get("cerca_web_se_manca", False))
+                        eff_web = allow_web_search
+                        web_results: list[dict[str, str]] = []
+                        prov_engine = (chosen_text_prov or {}).get("engine", "")
+                        prov_ep = (chosen_text_prov or {}).get("endpoint", "")
+                        has_native_web = prov_engine == "gemini" or (prov_engine == "openai_compat" and "api.openai.com" in prov_ep)
+                        if eff_web and not has_native_web:
+                            ctx.set_chat_progress(req_id, "Ricerca sul Web in corso...")
+                            web_results = search_web_for_ai(orig_q)
+                        ctx.set_chat_progress(req_id, f"Fase 3: Sintesi finale con {model_label}{web_note}...")
+                        sys_prompt = build_chat_system_prompt(
+                            [],
+                            current_film,
+                            rag_context=None,
+                            tmdb_context=tmdb_ctx,
+                            web_search_enabled=eff_web,
+                            web_results=web_results,
+                        )
+                        result = call_with_fallback(
+                            settings,
+                            text_provider_id,
+                            messages,
+                            system_prompt=sys_prompt,
+                            cancel_event=cancel_ev,
+                            enable_web_search=eff_web,
+                            role="text",
+                            context_length=ctx_len,
+                        )
+                        if result.get("text"):
+                            result["text"] = sanitize_ai_answer_text(result["text"])
+                        if web_results and not result.get("web_sources"):
+                            result["web_sources"] = [{"title": w["title"], "url": w["url"]} for w in web_results]
+                        result["sql_mode"] = "external_only"
+                        result["executed_sql"] = ""
+                        result["used_sql_model"] = ""
+                        result["db_context_count"] = 0
+                        active_ext = [s for s in (["TMDB"] if use_tmdb else []) + (["Web"] if eff_web else [])] or ["Nessuna sorgente esterna"]
+                        result["db_context_summary"] = "Sorgenti: " + ", ".join(active_ext)
+                        result["tmdb_context_count"] = len(tmdb_ctx.get("items") or [])
+                        self._send_json(result)
+                        return
+
                     if not use_fallback_rag and sql_res is not None:
                         if use_tmdb and settings.get("tmdb_api_key", "").strip():
                             ctx.set_chat_progress(req_id, "Controllo dati su TMDB...")
@@ -1294,7 +1479,14 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         richiede_calcolo = bool(data.get("richiede_calcolo", False))
                         cerca_web_se_manca = bool(data.get("cerca_web_se_manca", False))
                         computed_metrics = _compute_numeric_metrics(sql_res.get("rows", [])) if richiede_calcolo else {}
-                        eff_web = allow_web_search and (cerca_web_se_manca or allow_web_search)
+                        eff_web = allow_web_search
+                        web_results_sql: list[dict[str, str]] = []
+                        prov_engine = (chosen_text_prov or {}).get("engine", "")
+                        prov_ep = (chosen_text_prov or {}).get("endpoint", "")
+                        has_native_web = prov_engine == "gemini" or (prov_engine == "openai_compat" and "api.openai.com" in prov_ep)
+                        if eff_web and not has_native_web:
+                            ctx.set_chat_progress(req_id, "Ricerca sul Web in corso...")
+                            web_results_sql = search_web_for_ai(orig_q)
                         ctx.set_chat_progress(req_id, f"Fase 3: Sintesi finale con {model_label}{web_note}...")
                         ans_sys, ans_usr = build_sql_answer_prompts(
                             orig_q,
@@ -1305,6 +1497,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                             web_search_enabled=eff_web,
                             computed_metrics=computed_metrics,
                             cerca_web_se_manca=cerca_web_se_manca,
+                            web_results=web_results_sql,
                         )
                         ans_messages = list(messages[:-1]) + [{"role": "user", "content": ans_usr}]
                         result = call_with_fallback(
@@ -1319,6 +1512,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         )
                         if result.get("text"):
                             result["text"] = sanitize_ai_answer_text(result["text"])
+                        if web_results_sql and not result.get("web_sources"):
+                            result["web_sources"] = [{"title": w["title"], "url": w["url"]} for w in web_results_sql]
                         result["sql_mode"] = "text_to_sql"
                         result["executed_sql"] = executed_sql
                         result["used_sql_model"] = used_sql_model

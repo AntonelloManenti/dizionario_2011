@@ -48,6 +48,9 @@ let setupCustomMode = false;
 let customSetupSelection = {};
 let pendingChatConfirm = null;
 let chatHistory = [];
+let chatRenderedHtml = '';
+let chatIsThinking = false;
+let chatStatusText = '';
 let chatFilmContext = null;
 
 function escHtml(s) {
@@ -357,31 +360,8 @@ function startRamMonitor() {
 
 function closeModal() {
   stopRamMonitor();
-  const wasAiChat = isAiChatOpen;
   isAiChatOpen = false;
   modal.classList.remove('open');
-  if (wasAiChat && (runningOllamaModels.length > 0 || isLoadingModelsInRam)) {
-    const names = runningOllamaModels.map(m => m.name).join(', ');
-    showRamToast(
-      `Uscita dalla chat AI: spegnimento dei modelli locali in RAM${names ? ` (${names})` : ''} in corso...`,
-      'warn',
-      0,
-    );
-    fetch('/api/ai/local-model/unload', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: '' }),
-    })
-      .then(r => r.json())
-      .then(res => {
-        if (Array.isArray(res.running_ollama_models)) runningOllamaModels = res.running_ollama_models;
-        if (res.hardware) hardwareInfo = res.hardware;
-        showRamToast('Tutti i modelli AI locali sono stati spenti e rimossi dalla RAM.', 'ok', 4500);
-      })
-      .catch(() => {
-        showRamToast('Impossibile verificare lo spegnimento dei modelli locali in RAM.', 'warn', 4500);
-      });
-  }
 }
 
 window.addEventListener('blur', () => {
@@ -1405,6 +1385,25 @@ function renderLiveRamInnerHtml() {
   return `${modelsCtrl}${ramUsageBar}`;
 }
 
+function getChatContextStats() {
+  const totalChars = (chatHistory || []).reduce((acc, m) => acc + String(m.content || '').length, 0);
+  const overhead = (chatHistory && chatHistory.length > 0) ? 350 : 0;
+  const usedTokens = overhead + Math.round(totalChars / 3.8);
+  const textSel = document.getElementById('chatTextProviderSel');
+  const selId = textSel ? textSel.value : appSettings.text_provider_id;
+  const prov = (appSettings.providers || []).find(p => p.id === selId);
+  let maxTokens = Number(appSettings.context_length || 0);
+  if (!maxTokens) {
+    if (prov && prov.kind === 'cloud') {
+      maxTokens = 128000;
+    } else {
+      maxTokens = Number((hardwareInfo && hardwareInfo.recommendation && hardwareInfo.recommendation.constraints && hardwareInfo.recommendation.constraints.context_length) || 2048);
+    }
+  }
+  const pct = maxTokens > 0 ? Math.min(100, Number(((usedTokens / maxTokens) * 100).toFixed(1))) : 0;
+  return { usedTokens, maxTokens, pct };
+}
+
 function renderChatRamMonitorInnerHtml() {
   const ram = getEffectiveRamStats();
   const total = Number(ram.total_ram_gb || 0);
@@ -1416,9 +1415,12 @@ function renderChatRamMonitorInnerHtml() {
   const loadingNotice = isLoadingModelsInRam
     ? `<span style="color:#b45309;font-weight:700;margin-left:8px;">⏳ Caricamento in RAM: ${escHtml(loadingRamModelNames.join(', '))}...</span>`
     : '';
+  const ctx = getChatContextStats();
+  const ctxColor = ctx.pct >= 90 ? '#dc2626' : (ctx.pct >= 70 ? '#b45309' : 'var(--text)');
   return `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:0.8rem;color:#334155;">
       <span><strong>RAM PC:</strong> ${total > 0 ? `${used.toFixed(2)} / ${total.toFixed(2)} GB (${pct.toFixed(1)}%)` : 'n/d'}</span>
+      <span style="color:${ctxColor};"><strong>Contesto:</strong> ~${ctx.usedTokens} / ${ctx.maxTokens} token (${ctx.pct.toFixed(1)}%)</span>
       <span><strong>Modelli in RAM:</strong> ${runningText}${loadingNotice}</span>
     </div>
   `;
@@ -1712,10 +1714,49 @@ window.onChatProviderChanged = async function() {
   window.updateChatActivationPrompt();
 };
 
+function appendChatHtml(htmlChunk) {
+  chatRenderedHtml += htmlChunk;
+  const box = document.getElementById('chatMessages');
+  if (box) {
+    box.style.display = 'flex';
+    box.innerHTML = chatRenderedHtml;
+    box.scrollTop = box.scrollHeight;
+  }
+  const mon = document.getElementById('chatRamMonitor');
+  if (mon) mon.innerHTML = renderChatRamMonitorInnerHtml();
+}
+
+window.endAiChatConversation = function() {
+  if (activeAiController) {
+    window.stopActiveAiRequest('chat');
+  }
+  chatHistory = [];
+  chatRenderedHtml = '';
+  chatIsThinking = false;
+  chatStatusText = '';
+  pendingChatConfirm = null;
+  const box = document.getElementById('chatMessages');
+  if (box) {
+    box.innerHTML = '';
+    box.style.display = 'none';
+  }
+  const sb = document.getElementById('chatStatusBar');
+  if (sb) {
+    sb.style.display = 'none';
+    sb.innerHTML = '';
+  }
+  const mon = document.getElementById('chatRamMonitor');
+  if (mon) mon.innerHTML = renderChatRamMonitorInnerHtml();
+};
+
 window.openAiChat = function(itemKey = null) {
   isAiChatOpen = true;
-  chatFilmContext = itemKey ? currentItemsMap[itemKey] : null;
-  chatHistory = [];
+  if (itemKey) {
+    const newCtx = currentItemsMap[itemKey] || null;
+    if (!chatFilmContext || (newCtx && newCtx.id !== chatFilmContext.id)) {
+      chatFilmContext = newCtx;
+    }
+  }
   pendingChatConfirm = null;
   const sqlProviders = getProvidersForRole('sql');
   const textProviders = getProvidersForRole('text');
@@ -1761,8 +1802,10 @@ window.openAiChat = function(itemKey = null) {
   ` : '';
 
   const chatBoxInputHtml = hasProviders ? `
-    <div id="chatMessages" class="chat-box" style="display:none;"></div>
-    <div id="chatStatusBar" class="chat-status-bar" style="display:none;"></div>
+    <div id="chatMessages" class="chat-box" style="display:${chatRenderedHtml ? 'flex' : 'none'};">${chatRenderedHtml}</div>
+    <div id="chatStatusBar" class="chat-status-bar" style="display:${chatIsThinking ? 'flex' : 'none'};">
+      ${chatIsThinking ? `<span id="chatStatusText">${escHtml(chatStatusText || 'Elaborazione in corso...')}</span><button type="button" class="btn-stop" onclick="stopActiveAiRequest('chat')">Interrompi</button>` : ''}
+    </div>
     ${chatSourcesHtml}
     <div class="edit-field" style="display:flex;flex-direction:row;gap:8px;">
       <input id="chatInput" type="text" placeholder="Fai una domanda sui film o chiedi un confronto..." onkeydown="if(event.key==='Enter')sendAiChat()" />
@@ -1775,7 +1818,10 @@ window.openAiChat = function(itemKey = null) {
     : `<p style="font-size:0.88rem;color:#475569;margin:0 0 8px;">Accesso in sola lettura ai database selezionati.</p>`;
 
   modalBody.innerHTML = `
-    <h2 class="modal-title">Chiedi a AI</h2>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding-right:38px;">
+      <h2 class="modal-title" style="margin:0 0 4px;">Chiedi a AI</h2>
+      ${hasProviders ? `<button type="button" class="btn-danger" onclick="endAiChatConversation()">Termina conversazione</button>` : ''}
+    </div>
     ${ctxLabel}
     <div id="chatRamMonitor" style="margin-bottom:10px;padding:8px 10px;border-radius:8px;background:#f8fafc;border:1px solid var(--border-light);">${renderChatRamMonitorInnerHtml()}</div>
     ${selectorHtml}
@@ -1783,6 +1829,8 @@ window.openAiChat = function(itemKey = null) {
     ${chatBoxInputHtml}
   `;
   modal.classList.add('open');
+  const boxEl = document.getElementById('chatMessages');
+  if (boxEl && chatRenderedHtml) boxEl.scrollTop = boxEl.scrollHeight;
   window.updateChatActivationPrompt();
   startRamMonitor();
 };
@@ -1811,14 +1859,14 @@ window.sendAiChat = async function() {
   const signal = activeAiController.signal;
 
   inp.value = '';
-  box.style.display = 'flex';
   chatHistory.push({ role: 'user', content: text });
-  box.innerHTML += `<div class="chat-msg user">${escHtml(text)}</div>`;
-  box.scrollTop = box.scrollHeight;
+  appendChatHtml(`<div class="chat-msg user">${escHtml(text)}</div>`);
 
+  chatIsThinking = true;
+  chatStatusText = 'Fase 1: Analisi richiesta (Orchestratore)...';
   if (statusBar) {
     statusBar.style.display = 'flex';
-    statusBar.innerHTML = `<span id="chatStatusText">Fase 1: Analisi richiesta (Orchestratore)...</span><button type="button" class="btn-stop" onclick="stopActiveAiRequest('chat')">Interrompi</button>`;
+    statusBar.innerHTML = `<span id="chatStatusText">${escHtml(chatStatusText)}</span><button type="button" class="btn-stop" onclick="stopActiveAiRequest('chat')">Interrompi</button>`;
   }
 
   let polling = true;
@@ -1827,9 +1875,10 @@ window.sendAiChat = async function() {
     try {
       const pr = await fetch('/api/ai/chat-progress?request_id=' + encodeURIComponent(activeAiRequestId));
       const pd = await pr.json();
-      const stEl = document.getElementById('chatStatusText');
-      if (polling && stEl && pd && pd.step) {
-        stEl.textContent = pd.step;
+      if (polling && pd && pd.step) {
+        chatStatusText = pd.step;
+        const stEl = document.getElementById('chatStatusText');
+        if (stEl) stEl.textContent = pd.step;
       }
     } catch { /* ignore transient poll error */ }
   }, 300);
@@ -1837,9 +1886,12 @@ window.sendAiChat = async function() {
   const hideStatus = () => {
     polling = false;
     clearInterval(pollTimer);
-    if (statusBar) {
-      statusBar.style.display = 'none';
-      statusBar.innerHTML = '';
+    chatIsThinking = false;
+    chatStatusText = '';
+    const curSb = document.getElementById('chatStatusBar');
+    if (curSb) {
+      curSb.style.display = 'none';
+      curSb.innerHTML = '';
     }
   };
 
@@ -1865,8 +1917,7 @@ window.sendAiChat = async function() {
       activeAiController = null;
       activeAiRequestId = null;
       chatHistory.pop();
-      box.innerHTML += `<div class="chat-msg ai"><em>Richiesta interrotta dall'utente.</em></div>`;
-      box.scrollTop = box.scrollHeight;
+      appendChatHtml(`<div class="chat-msg ai"><em>Richiesta interrotta dall'utente.</em></div>`);
       return;
     }
 
@@ -1875,11 +1926,7 @@ window.sendAiChat = async function() {
       activeAiController = null;
       activeAiRequestId = null;
       chatHistory.push({ role: 'assistant', content: orch.domanda_utente });
-      const clarifyEl = document.createElement('div');
-      clarifyEl.className = 'chat-msg ai';
-      clarifyEl.innerHTML = `<div class="md-body">${renderSafeMarkdown(orch.domanda_utente)}</div>`;
-      box.appendChild(clarifyEl);
-      box.scrollTop = box.scrollHeight;
+      appendChatHtml(`<div class="chat-msg ai"><div class="md-body">${renderSafeMarkdown(orch.domanda_utente)}</div></div>`);
       return;
     }
 
@@ -1910,19 +1957,13 @@ window.sendAiChat = async function() {
     activeAiController = null;
     activeAiRequestId = null;
 
-    const replyEl = document.createElement('div');
-    replyEl.className = 'chat-msg ai';
     if (data.cancelled) {
       chatHistory.pop();
-      replyEl.innerHTML = `<em>Richiesta interrotta dall'utente.</em>`;
-      box.appendChild(replyEl);
-      box.scrollTop = box.scrollHeight;
+      appendChatHtml(`<div class="chat-msg ai"><em>Richiesta interrotta dall'utente.</em></div>`);
       return;
     }
     if (!data.ok) {
-      replyEl.textContent = 'Errore: ' + (data.error || 'Impossibile rispondere');
-      box.appendChild(replyEl);
-      box.scrollTop = box.scrollHeight;
+      appendChatHtml(`<div class="chat-msg ai">Errore: ${escHtml(data.error || 'Impossibile rispondere')}</div>`);
       return;
     }
     chatHistory.push({ role: 'assistant', content: data.text });
@@ -1944,23 +1985,17 @@ window.sendAiChat = async function() {
     const sqlHtml = data.executed_sql
       ? `<details class="sql-details"><summary>Query eseguita (${dbCount} righe)</summary><code class="sql-code">${escHtml(data.executed_sql)}</code></details>`
       : '';
-    replyEl.innerHTML = `<div class="md-body">${renderSafeMarkdown(data.text)}</div><div class="chat-meta">${escHtml(dbNote)}${tmdbNote} &middot; ${escHtml(fb)}</div>${webHtml}${sqlHtml}`;
-    box.appendChild(replyEl);
-    box.scrollTop = box.scrollHeight;
+    appendChatHtml(`<div class="chat-msg ai"><div class="md-body">${renderSafeMarkdown(data.text)}</div><div class="chat-meta">${escHtml(dbNote)}${tmdbNote} &middot; ${escHtml(fb)}</div>${webHtml}${sqlHtml}</div>`);
   } catch (err) {
     hideStatus();
     activeAiController = null;
     activeAiRequestId = null;
-    const replyEl = document.createElement('div');
-    replyEl.className = 'chat-msg ai';
     if (err && err.name === 'AbortError') {
       chatHistory.pop();
-      replyEl.innerHTML = `<em>Richiesta interrotta dall'utente.</em>`;
+      appendChatHtml(`<div class="chat-msg ai"><em>Richiesta interrotta dall'utente.</em></div>`);
     } else {
-      replyEl.textContent = 'Errore di rete: ' + err.message;
+      appendChatHtml(`<div class="chat-msg ai">Errore di rete: ${escHtml(err.message)}</div>`);
     }
-    box.appendChild(replyEl);
-    box.scrollTop = box.scrollHeight;
   }
 };
 
