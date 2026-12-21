@@ -1098,6 +1098,11 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                             web_search_enabled=eff_web,
                             web_results=web_results,
                         )
+                        sys_prompt += (
+                            "\n- NOTA: Questo dato non è presente o non è stato estratto da mereghetti_full.db. "
+                            "Se la relativa API esterna non è stata interrogata o non ha restituito il dato, "
+                            "dichiara chiaramente che non è presente in mereghetti_full.db (e se fornisci una stima, specifica 'Stima da conoscenza generale del modello')."
+                        )
                         result = call_with_fallback(
                             settings,
                             text_provider_id,
@@ -1116,8 +1121,13 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         result["executed_sql"] = ""
                         result["used_sql_model"] = ""
                         result["db_context_count"] = 0
-                        active_ext = [s for s in (["TMDB"] if use_tmdb else []) + (["Web"] if eff_web else [])] or ["Nessuna sorgente esterna"]
-                        result["db_context_summary"] = "Sorgenti: " + ", ".join(active_ext)
+                        has_ext_data = bool((tmdb_ctx.get("items") or []) or web_results)
+                        active_ext = [s for s in (["TMDB"] if (use_tmdb and (tmdb_ctx.get("items") or [])) else []) + (["Web"] if web_results else [])]
+                        result["db_context_summary"] = (
+                            ("Sorgenti: " + ", ".join(active_ext))
+                            if has_ext_data
+                            else "Risposta generale del modello (nessun dato estratto da mereghetti_full.db)"
+                        )
                         result["tmdb_context_count"] = len(tmdb_ctx.get("items") or [])
                         self._send_json(result)
                         return
@@ -1213,7 +1223,20 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 tmdb_film = data.get("tmdb_film") if isinstance(data.get("tmdb_film"), dict) else None
                 allow_web_search = bool(data.get("chat_web_search")) if "chat_web_search" in data else bool(settings.get("allow_ai_web_search", False))
                 req_sources = data.get("chat_sources")
+                orch_sources = data.get("sorgenti")
+                orig_q_raw = str(data.get("original_question") or "").strip()
+                asks_external_platform = bool(
+                    re.search(
+                        r"\b(quanti\s+film\s+ha\s+(?:tmdb|omdb|imdb)|cos[' ]?[eè]\s+(?:tmdb|omdb))\b",
+                        orig_q_raw,
+                        re.IGNORECASE,
+                    )
+                )
                 use_mereghetti = ("mereghetti" in req_sources) if isinstance(req_sources, list) else True
+                if isinstance(orch_sources, list) and orch_sources and "mereghetti" not in orch_sources:
+                    use_mereghetti = False
+                if asks_external_platform:
+                    use_mereghetti = False
                 use_tmdb = ("tmdb" in req_sources) if isinstance(req_sources, list) else (bool(settings.get("tmdb_api_key", "").strip()) or active_source == "tmdb")
                 req_id = str(data.get("request_id") or f"chat-{threading.get_ident()}")
                 cancel_ev = ctx.register_ai_request(req_id)
@@ -1437,6 +1460,11 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                             web_search_enabled=eff_web,
                             web_results=web_results,
                         )
+                        sys_prompt += (
+                            "\n- NOTA: Questo dato non è presente o non è stato estratto da mereghetti_full.db. "
+                            "Se la relativa API esterna non è stata interrogata o non ha restituito il dato, "
+                            "dichiara chiaramente che non è presente in mereghetti_full.db (e se fornisci una stima, specifica 'Stima da conoscenza generale del modello')."
+                        )
                         result = call_with_fallback(
                             settings,
                             text_provider_id,
@@ -1455,8 +1483,13 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         result["executed_sql"] = ""
                         result["used_sql_model"] = ""
                         result["db_context_count"] = 0
-                        active_ext = [s for s in (["TMDB"] if use_tmdb else []) + (["Web"] if eff_web else [])] or ["Nessuna sorgente esterna"]
-                        result["db_context_summary"] = "Sorgenti: " + ", ".join(active_ext)
+                        has_ext_data = bool((tmdb_ctx.get("items") or []) or web_results)
+                        active_ext = [s for s in (["TMDB"] if (use_tmdb and (tmdb_ctx.get("items") or [])) else []) + (["Web"] if web_results else [])]
+                        result["db_context_summary"] = (
+                            ("Sorgenti: " + ", ".join(active_ext))
+                            if has_ext_data
+                            else "Risposta generale del modello (nessun dato estratto da mereghetti_full.db)"
+                        )
                         result["tmdb_context_count"] = len(tmdb_ctx.get("items") or [])
                         self._send_json(result)
                         return
@@ -1519,7 +1552,11 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         result["used_sql_model"] = used_sql_model
                         result["used_sql_provider"] = used_sql_provider
                         result["db_context_count"] = sql_res["row_count"]
-                        result["db_context_summary"] = f"Text-to-SQL: {sql_res['row_count']} righe estratte"
+                        result["db_context_summary"] = (
+                            f"Text-to-SQL: {sql_res['row_count']} righe estratte"
+                            if sql_res["row_count"] > 0
+                            else "Risposta generale del modello (nessun dato estratto da mereghetti_full.db)"
+                        )
                         result["tmdb_context_count"] = len(tmdb_ctx.get("items") or [])
                         self._send_json(result)
                         return
@@ -1561,7 +1598,11 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     result["sql_mode"] = "fallback_rag"
                     result["executed_sql"] = ""
                     result["db_context_count"] = total_cards
-                    result["db_context_summary"] = rag_ctx.get("summary", "")
+                    result["db_context_summary"] = (
+                        rag_ctx.get("summary", "")
+                        if total_cards > 0
+                        else "Risposta generale del modello (nessun dato estratto da mereghetti_full.db)"
+                    )
                     result["tmdb_context_count"] = len(tmdb_ctx.get("items") or [])
                     self._send_json(result)
                 finally:

@@ -309,6 +309,12 @@ class TestAI(unittest.TestCase):
         self.assertEqual(clarify["stato"], "chiarimento")
         self.assertEqual(clarify["domanda_utente"], "Quale regista?")
 
+        placeholder_res = parse_orchestrator_response(
+            '{"stato": "chiarimento", "domanda_utente": "domanda sintetica e chiara per chiedere conferma"}', "ciao"
+        )
+        self.assertEqual(placeholder_res["stato"], "chiarimento")
+        self.assertEqual(placeholder_res["domanda_utente"], "Ciao! Cosa vorresti cercare o chiedere sui film?")
+
         ok_res = parse_orchestrator_response(
             '```json\n{"stato": "ok", "sorgenti": ["mereghetti"], "istruzioni_sql": "estrai titolo e durata", "richiede_calcolo": true, "cerca_web_se_manca": false}\n```',
             "x",
