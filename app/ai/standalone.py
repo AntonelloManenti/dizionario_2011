@@ -6,6 +6,7 @@ import json
 import shutil
 import subprocess
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -16,6 +17,15 @@ from app.config import get_ssl_context, get_user_data_dir
 
 class DownloadCancelledError(Exception):
     """Raised when a model download is cancelled by the user."""
+
+
+def check_free_disk_space(required_gb: float = 1.0, target_dir: Path | None = None) -> tuple[bool, float]:
+    """Return (has_enough_space, free_gb) for the target directory."""
+    check_path = target_dir or get_models_dir()
+    check_path.mkdir(parents=True, exist_ok=True)
+    usage = shutil.disk_usage(str(check_path))
+    free_gb = round(usage.free / (1024 ** 3), 2)
+    return (free_gb >= max(0.1, float(required_gb)), free_gb)
 
 
 def get_models_dir() -> Path:
@@ -100,7 +110,7 @@ def download_gguf_model(
         tmp_target.replace(target)
         return target
     except Exception:
-        if cancelled and tmp_target.exists():
+        if tmp_target.exists():
             try:
                 tmp_target.unlink()
             except OSError:
@@ -125,6 +135,7 @@ def call_llama_cpp(
     *,
     context_length: int = 2048,
     timeout: float = 120.0,
+    cancel_event: threading.Event | None = None,
 ) -> str:
     """Invoke standalone llama-cli on demand (lazy-start subprocess, exits after reply)."""
     binary = find_llama_cpp_binary()
@@ -161,11 +172,34 @@ def call_llama_cpp(
         full_prompt,
         "--no-display-prompt",
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    deadline = time.monotonic() + float(timeout)
+    while proc.poll() is None:
+        if cancel_event is not None and cancel_event.is_set():
+            proc.terminate()
+            try:
+                proc.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            raise DownloadCancelledError("Elaborazione llama.cpp interrotta dall'utente.")
+        if time.monotonic() > deadline:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            raise TimeoutError(f"Timeout llama.cpp dopo {timeout}s.")
+        time.sleep(0.2)
+    stdout_txt, stderr_txt = proc.communicate()
     if proc.returncode != 0:
-        err = (proc.stderr or proc.stdout or "").strip()[:300]
+        err = (stderr_txt or stdout_txt or "").strip()[:300]
         raise RuntimeError(f"Errore llama.cpp ({proc.returncode}): {err}")
-    reply = (proc.stdout or "").strip()
+    reply = (stdout_txt or "").strip()
     if not reply:
         raise RuntimeError("Risposta vuota da llama.cpp.")
     return reply
@@ -191,10 +225,14 @@ def pull_ollama_model(
     )
     try:
         last_status = "success"
-        with urllib.request.urlopen(req, timeout=600.0, context=get_ssl_context()) as resp:
+        with urllib.request.urlopen(req, timeout=30.0, context=get_ssl_context()) as resp:
             for raw_line in resp:
                 if cancel_event is not None and cancel_event.is_set():
                     resp.close()
+                    try:
+                        remove_ollama_model(model_tag, base_url=base_url)
+                    except Exception:
+                        pass
                     return {"ok": False, "cancelled": True, "error": "Download interrotto dall'utente."}
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line:

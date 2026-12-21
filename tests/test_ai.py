@@ -281,6 +281,55 @@ class TestAI(unittest.TestCase):
         self.assertEqual(captured["url"], "http://127.0.0.1:11434/api/generate")
         self.assertIn('"keep_alive": "10m"', captured["body"])
 
+    def test_two_step_plain_italian_prompts(self) -> None:
+        from app.ai.prompts import build_text_operation_plan_prompts
+
+        ref_sys, _ = build_query_reformulation_prompts("durata minima e massima", "CREATE TABLE films (durata_min INT);")
+        self.assertIn("NON usare MAI sintassi o parole SQL", ref_sys)
+
+        plan_sys, plan_usr = build_text_operation_plan_prompts("confronta i film", 5, [{"titolo_it": "Gozu", "anno": 2003}])
+        self.assertIn("1-2 frasi semplici e naturali", plan_sys)
+        self.assertIn("5 elementi", plan_usr)
+        self.assertIn("Gozu", plan_usr)
+
+    def test_orchestrator_prompts_parser_and_answer_sanitizer(self) -> None:
+        from app.ai.prompts import (
+            build_orchestrator_prompts,
+            parse_orchestrator_response,
+            sanitize_ai_answer_text,
+        )
+        from app.main import _compute_numeric_metrics
+
+        sys_p, usr_p = build_orchestrator_prompts("differenza durata?", ["Mereghetti 2011", "TMDB"])
+        self.assertIn("Mereghetti 2011, TMDB", sys_p)
+        self.assertNotIn("OMDb", sys_p)
+        self.assertIn("differenza durata?", usr_p)
+
+        clarify = parse_orchestrator_response('{"stato": "chiarimento", "domanda_utente": "Quale regista?"}', "x")
+        self.assertEqual(clarify["stato"], "chiarimento")
+        self.assertEqual(clarify["domanda_utente"], "Quale regista?")
+
+        ok_res = parse_orchestrator_response(
+            '```json\n{"stato": "ok", "sorgenti": ["mereghetti"], "istruzioni_sql": "estrai titolo e durata", "richiede_calcolo": true, "cerca_web_se_manca": false}\n```',
+            "x",
+        )
+        self.assertEqual(ok_res["stato"], "ok")
+        self.assertTrue(ok_res["richiede_calcolo"])
+
+        self.assertEqual(sanitize_ai_answer_text("Risposta utente: Il film più lungo è Gozu."), "Il film più lungo è Gozu.")
+        self.assertEqual(sanitize_ai_answer_text("**Ecco la risposta:** Testo"), "Testo")
+
+        metrics = _compute_numeric_metrics([{"durata_min": 60}, {"durata_min": 180}])
+        self.assertEqual(metrics["durata_min"]["differenza"], 120)
+
+    def test_check_free_disk_space(self) -> None:
+        from pathlib import Path
+        from app.ai.standalone import check_free_disk_space
+
+        ok, free_gb = check_free_disk_space(0.01, target_dir=Path("."))
+        self.assertTrue(ok)
+        self.assertGreater(free_gb, 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

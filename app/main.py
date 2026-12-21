@@ -23,15 +23,20 @@ from app.ai.discovery import (
 from app.ai.hardware import analyze_hardware, detect_hardware
 from app.ai.prompts import (
     build_chat_system_prompt,
+    build_orchestrator_prompts,
     build_query_reformulation_prompts,
     build_sql_answer_prompts,
+    build_text_operation_plan_prompts,
     build_text_to_sql_prompts,
     build_verify_prompt,
     parse_and_sanitize_ai_proposals,
+    parse_orchestrator_response,
+    sanitize_ai_answer_text,
 )
 from app.ai.providers import call_with_fallback, resolve_role_provider_id
 from app.ai.standalone import (
     DownloadCancelledError,
+    check_free_disk_space,
     download_gguf_model,
     list_running_ollama_models,
     load_ollama_model,
@@ -90,6 +95,7 @@ class AppContext:
         self.ai_progress: dict[str, str] = {}
         self.install_jobs: dict[str, dict[str, Any]] = {}
         self.install_cancel_events: dict[str, threading.Event] = {}
+        self.pending_chat_extractions: dict[str, dict[str, Any]] = {}
         self.pending_exit_installer: Path | None = None
         self.ai_lock = threading.Lock()
 
@@ -144,6 +150,10 @@ class AppContext:
         with self.ai_lock:
             self.install_cancel_events.pop(job_id, None)
 
+    def has_active_install_jobs(self) -> bool:
+        with self.ai_lock:
+            return len(self.install_cancel_events) > 0
+
     def set_chat_progress(self, request_id: str, step: str) -> None:
         with self.ai_lock:
             self.ai_progress[request_id] = step
@@ -171,6 +181,25 @@ class AppContext:
         with self.ai_lock:
             self.active_ai_requests.pop(request_id, None)
             self.ai_progress.pop(request_id, None)
+
+
+def _compute_numeric_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compute exact min/max/diff/sum/avg in Python for numeric columns when requested."""
+    if not rows or len(rows) < 2:
+        return {}
+    metrics: dict[str, Any] = {}
+    for col in ("durata_min", "stelle", "anno"):
+        vals = [float(r[col]) for r in rows if isinstance(r.get(col), (int, float))]
+        if len(vals) >= 2:
+            mn, mx = min(vals), max(vals)
+            metrics[col] = {
+                "min": int(mn) if mn.is_integer() else round(mn, 2),
+                "max": int(mx) if mx.is_integer() else round(mx, 2),
+                "differenza": int(mx - mn) if (mx - mn).is_integer() else round(mx - mn, 2),
+                "somma": int(sum(vals)) if sum(vals).is_integer() else round(sum(vals), 2),
+                "media": round(sum(vals) / len(vals), 2),
+            }
+    return metrics
 
 
 def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
@@ -702,6 +731,14 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 model_tag = str(data.get("model") or "").strip()
                 endpoint = str(data.get("endpoint") or "http://127.0.0.1:11434").strip()
                 job_id = str(data.get("job_id") or "").strip()
+                min_gb = float(data.get("min_size_gb") or 1.0)
+                has_space, free_gb = check_free_disk_space(min_gb)
+                if not has_space:
+                    self._send_json(
+                        {"ok": False, "error": f"Spazio su disco insufficiente: disponibili {free_gb} GB (richiesti almeno {min_gb:.1f} GB)."},
+                        400,
+                    )
+                    return
                 if mode == "ollama":
                     if not model_tag:
                         self._send_json({"ok": False, "error": "Tag modello Ollama mancante."}, 400)
@@ -792,8 +829,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 settings = load_settings(ctx.settings_path)
                 question = str(data.get("question") or "").strip()
                 film_id = data.get("film_id")
-                sql_provider_id = resolve_role_provider_id(
-                    settings, "sql", data.get("sql_provider_id") or data.get("provider_id")
+                text_provider_id = resolve_role_provider_id(
+                    settings, "text", data.get("text_provider_id") or data.get("provider_id")
                 )
                 req_id = str(data.get("request_id") or f"ref-{threading.get_ident()}")
                 cancel_ev = ctx.register_ai_request(req_id)
@@ -803,26 +840,245 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         return
                     hw_info = analyze_hardware()
                     constraints = hw_info["recommendation"]["constraints"]
-                    compact_schema = bool(constraints.get("compact_schema", False))
                     ctx_len = int(settings.get("context_length") or constraints.get("context_length") or 0)
                     current_film = get_film_by_id(ctx.db_path, int(film_id)) if film_id else None
-                    schema_text = get_schema_for_text_to_sql(ctx.db_path, compact=compact_schema)
-                    ref_sys, ref_usr = build_query_reformulation_prompts(
-                        question, schema_text, current_film=current_film
+                    allow_web_search = bool(data.get("chat_web_search")) if "chat_web_search" in data else bool(settings.get("allow_ai_web_search", False))
+                    req_sources = data.get("chat_sources")
+                    if isinstance(req_sources, list):
+                        active_sources = []
+                        if "mereghetti" in req_sources:
+                            active_sources.append("Mereghetti 2011")
+                        if "tmdb" in req_sources and str(settings.get("tmdb_api_key") or "").strip():
+                            active_sources.append("TMDB")
+                        if "omdb" in req_sources and str(settings.get("omdb_api_key") or "").strip():
+                            active_sources.append("OMDb")
+                        if not active_sources:
+                            active_sources = ["Mereghetti 2011"]
+                    else:
+                        active_sources = ["Mereghetti 2011"]
+                        if str(settings.get("tmdb_api_key") or "").strip():
+                            active_sources.append("TMDB")
+                        if str(settings.get("omdb_api_key") or "").strip():
+                            active_sources.append("OMDb")
+                    orch_sys, orch_usr = build_orchestrator_prompts(
+                        question,
+                        active_sources,
+                        current_film=current_film,
+                        web_search_enabled=allow_web_search,
                     )
-                    ctx.set_chat_progress(req_id, "Riformulazione richiesta con Modello SQL...")
+                    ctx.set_chat_progress(req_id, "Fase 1: Analisi richiesta (Orchestratore)...")
                     res = call_with_fallback(
                         settings,
-                        sql_provider_id,
-                        [{"role": "user", "content": ref_usr}],
-                        system_prompt=ref_sys,
+                        text_provider_id,
+                        [{"role": "user", "content": orch_usr}],
+                        system_prompt=orch_sys,
                         cancel_event=cancel_ev,
-                        role="sql",
+                        role="text",
                         context_length=ctx_len,
                     )
-                    if res.get("ok"):
-                        res["reformulation"] = res.get("text", "").strip()
-                    self._send_json(res)
+                    if res.get("cancelled"):
+                        self._send_json(res)
+                        return
+                    parsed = (
+                        parse_orchestrator_response(
+                            res.get("text", ""), question, web_search_enabled=allow_web_search
+                        )
+                        if res.get("ok")
+                        else {
+                            "stato": "ok",
+                            "sorgenti": ["mereghetti"],
+                            "istruzioni_sql": question,
+                            "richiede_calcolo": False,
+                            "cerca_web_se_manca": allow_web_search,
+                        }
+                    )
+                    self._send_json({"ok": True, **parsed})
+                finally:
+                    ctx.finish_ai_request(req_id)
+                return
+
+            if path == "/api/ai/chat-extract":
+                settings = load_settings(ctx.settings_path)
+                explicit_pid = data.get("provider_id")
+                sql_provider_id = resolve_role_provider_id(
+                    settings, "sql", data.get("sql_provider_id") or explicit_pid
+                )
+                text_provider_id = resolve_role_provider_id(
+                    settings, "text", data.get("text_provider_id") or explicit_pid
+                )
+                messages = data.get("messages") or []
+                film_id = data.get("film_id")
+                active_source = str(data.get("search_source") or "local")
+                tmdb_film = data.get("tmdb_film") if isinstance(data.get("tmdb_film"), dict) else None
+                req_id = str(data.get("request_id") or f"ext-{threading.get_ident()}")
+                cancel_ev = ctx.register_ai_request(req_id)
+                try:
+                    chosen_sql_prov = next(
+                        (p for p in settings.get("providers", []) if p.get("id") == sql_provider_id),
+                        None,
+                    )
+                    chosen_text_prov = next(
+                        (p for p in settings.get("providers", []) if p.get("id") == text_provider_id),
+                        None,
+                    )
+                    is_local = (chosen_text_prov or chosen_sql_prov or {}).get("kind") == "local"
+                    hw_info = analyze_hardware()
+                    constraints = hw_info["recommendation"]["constraints"]
+                    compact_schema = bool(constraints.get("compact_schema", False))
+                    ctx_len = int(settings.get("context_length") or constraints.get("context_length") or 0)
+                    ctx_limit = 10 if is_local else 20
+                    rev_chars = 400 if is_local else 650
+                    max_sql_chars = 6000 if is_local else 16000
+
+                    current_film = get_film_by_id(ctx.db_path, int(film_id)) if film_id else None
+                    last_user_msg = str(data.get("confirmed_question") or "").strip()
+                    if not last_user_msg:
+                        for m in reversed(messages):
+                            if m.get("role") == "user":
+                                last_user_msg = str(m.get("content") or "")
+                                break
+
+                    schema_text = get_schema_for_text_to_sql(ctx.db_path, compact=compact_schema)
+                    sql_res: dict[str, Any] | None = None
+                    executed_sql = ""
+                    failed_sql = ""
+                    sql_err = ""
+                    used_sql_model = (chosen_sql_prov or {}).get("model", "")
+                    used_sql_provider = (chosen_sql_prov or {}).get("name", "")
+
+                    for _attempt_idx in range(2):
+                        if cancel_ev.is_set():
+                            self._send_json({"ok": False, "cancelled": True, "error": "Richiesta interrotta dall'utente."})
+                            return
+                        ctx.set_chat_progress(req_id, "Ricerca dei dati nel catalogo con Modello SQL...")
+                        sql_sys, sql_usr = build_text_to_sql_prompts(
+                            last_user_msg,
+                            schema_text,
+                            current_film=current_film,
+                            failed_sql=failed_sql,
+                            error_feedback=sql_err,
+                        )
+                        gen_res = call_with_fallback(
+                            settings,
+                            sql_provider_id,
+                            [{"role": "user", "content": sql_usr}],
+                            system_prompt=sql_sys,
+                            cancel_event=cancel_ev,
+                            role="sql",
+                            context_length=ctx_len,
+                        )
+                        if gen_res.get("cancelled"):
+                            self._send_json(gen_res)
+                            return
+                        if not gen_res.get("ok"):
+                            break
+                        used_sql_model = gen_res.get("used_model") or used_sql_model
+                        used_sql_provider = gen_res.get("used_provider_name") or used_sql_provider
+                        candidate_sql = gen_res.get("text", "")
+                        try:
+                            ctx.set_chat_progress(req_id, "Estrazione dati da mereghetti_full.db...")
+                            sql_res = execute_readonly_sql(
+                                ctx.db_path, candidate_sql, max_chars=max_sql_chars, review_chars=rev_chars
+                            )
+                            executed_sql = sql_res["sql"]
+                            break
+                        except Exception as exc:
+                            failed_sql = candidate_sql
+                            sql_err = str(exc)
+                            sql_res = None
+
+                    if cancel_ev.is_set():
+                        self._send_json({"ok": False, "cancelled": True, "error": "Richiesta interrotta dall'utente."})
+                        return
+
+                    asks_rev_len = bool(
+                        re.search(r"\brecension[ei]\s+pi[uù]\s+(?:lung|cort)", last_user_msg, re.IGNORECASE)
+                    )
+                    bad_len_sql = asks_rev_len and ("length(recensione)" not in executed_sql.lower())
+                    use_fallback_rag = use_mereghetti and (sql_res is None or sql_res.get("row_count", 0) == 0 or bad_len_sql)
+                    if not use_mereghetti and sql_res is None:
+                        sql_res = {"sql": "", "rows": [], "row_count": 0}
+                    rag_ctx: dict[str, Any] | None = None
+                    if use_fallback_rag:
+                        ctx.set_chat_progress(req_id, "Ricerca schede pertinenti nel catalogo...")
+                        rag_ctx = retrieve_ai_rag_context(
+                            ctx.db_path, last_user_msg, limit=ctx_limit, review_chars=rev_chars
+                        )
+                        if sql_res is not None and rag_ctx["total_cards"] == 0:
+                            use_fallback_rag = False
+
+                    if not use_fallback_rag and sql_res is not None:
+                        extracted_rows = sql_res.get("rows", [])
+                        extracted_count = int(sql_res.get("row_count", 0))
+                        total_cards = extracted_count + (1 if current_film else 0)
+                        sql_mode = "text_to_sql"
+                    else:
+                        rag_ctx = rag_ctx or {"cards": [], "compact_list": [], "total_cards": 0, "summary": ""}
+                        extracted_rows = rag_ctx["cards"]
+                        matched_ids = {m.get("id") for m in extracted_rows} | {c.get("id") for c in rag_ctx.get("compact_list", [])}
+                        base_count = rag_ctx.get("total_cards", len(extracted_rows))
+                        total_cards = base_count + (1 if current_film and current_film.get("id") not in matched_ids else 0)
+                        extracted_count = total_cards
+                        sql_mode = "fallback_rag"
+
+                    if settings.get("tmdb_api_key", "").strip() or active_source == "tmdb":
+                        ctx.set_chat_progress(req_id, "Controllo dati su TMDB...")
+                    tmdb_ctx = gather_tmdb_context_for_ai(
+                        last_user_msg,
+                        settings.get("tmdb_api_key", ""),
+                        tmdb_film=tmdb_film,
+                        active_source=active_source,
+                        local_found_count=total_cards,
+                    )
+
+                    ctx.set_chat_progress(req_id, "Preparazione piano di analisi sui risultati estratti...")
+                    plan_sys, plan_usr = build_text_operation_plan_prompts(
+                        last_user_msg, extracted_count, extracted_rows
+                    )
+                    plan_res = call_with_fallback(
+                        settings,
+                        text_provider_id,
+                        [{"role": "user", "content": plan_usr}],
+                        system_prompt=plan_sys,
+                        cancel_event=cancel_ev,
+                        role="text",
+                        context_length=ctx_len,
+                    )
+                    if plan_res.get("cancelled"):
+                        self._send_json(plan_res)
+                        return
+
+                    text_plan = (
+                        plan_res.get("text", "").strip()
+                        if plan_res.get("ok") and plan_res.get("text")
+                        else f"Elaboro e presento i {extracted_count} risultati estratti dal catalogo in base alla tua richiesta."
+                    )
+                    extract_id = f"ext-{int(time.time() * 1000)}-{threading.get_ident()}"
+                    with ctx.ai_lock:
+                        ctx.pending_chat_extractions[extract_id] = {
+                            "sql_mode": sql_mode,
+                            "executed_sql": executed_sql,
+                            "sql_res": sql_res,
+                            "rag_ctx": rag_ctx,
+                            "tmdb_ctx": tmdb_ctx,
+                            "used_sql_model": used_sql_model,
+                            "used_sql_provider": used_sql_provider,
+                            "last_user_msg": last_user_msg,
+                            "total_cards": total_cards,
+                            "use_fallback_rag": use_fallback_rag,
+                            "current_film": current_film,
+                        }
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "extract_id": extract_id,
+                            "row_count": extracted_count,
+                            "sql_mode": sql_mode,
+                            "executed_sql": executed_sql,
+                            "used_sql_model": used_sql_model,
+                            "text_plan": text_plan,
+                        }
+                    )
                 finally:
                     ctx.finish_ai_request(req_id)
                 return
@@ -840,7 +1096,10 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 film_id = data.get("film_id")
                 active_source = str(data.get("search_source") or "local")
                 tmdb_film = data.get("tmdb_film") if isinstance(data.get("tmdb_film"), dict) else None
-                allow_web_search = bool(settings.get("allow_ai_web_search", False))
+                allow_web_search = bool(data.get("chat_web_search")) if "chat_web_search" in data else bool(settings.get("allow_ai_web_search", False))
+                req_sources = data.get("chat_sources")
+                use_mereghetti = ("mereghetti" in req_sources) if isinstance(req_sources, list) else True
+                use_tmdb = ("tmdb" in req_sources) if isinstance(req_sources, list) else (bool(settings.get("tmdb_api_key", "").strip()) or active_source == "tmdb")
                 req_id = str(data.get("request_id") or f"chat-{threading.get_ident()}")
                 cancel_ev = ctx.register_ai_request(req_id)
                 try:
@@ -869,6 +1128,79 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                                 last_user_msg = str(m.get("content") or "")
                                 break
 
+                    confirmed_text_op = str(data.get("confirmed_text_operation") or "").strip()
+                    extract_id = str(data.get("extract_id") or "").strip()
+                    cached_ext = None
+                    if extract_id:
+                        with ctx.ai_lock:
+                            cached_ext = ctx.pending_chat_extractions.pop(extract_id, None)
+
+                    if cached_ext is not None:
+                        model_label = (chosen_text_prov or {}).get("model") or (chosen_text_prov or {}).get("name") or "AI"
+                        web_note = " + ricerca Web" if allow_web_search else ""
+                        ctx.set_chat_progress(req_id, f"Analisi del testo con {model_label}{web_note}...")
+                        eff_question = (
+                            f"{cached_ext['last_user_msg']}\n\nOperazione confermata sui risultati: {confirmed_text_op}"
+                            if confirmed_text_op
+                            else cached_ext["last_user_msg"]
+                        )
+                        if not cached_ext["use_fallback_rag"] and cached_ext["sql_res"] is not None:
+                            ans_sys, ans_usr = build_sql_answer_prompts(
+                                eff_question,
+                                cached_ext["executed_sql"],
+                                cached_ext["sql_res"],
+                                current_film=cached_ext["current_film"],
+                                tmdb_context=cached_ext["tmdb_ctx"],
+                                web_search_enabled=allow_web_search,
+                            )
+                            ans_messages = list(messages[:-1]) + [{"role": "user", "content": ans_usr}]
+                            result = call_with_fallback(
+                                settings,
+                                text_provider_id,
+                                ans_messages,
+                                system_prompt=ans_sys,
+                                cancel_event=cancel_ev,
+                                enable_web_search=allow_web_search,
+                                role="text",
+                                context_length=ctx_len,
+                            )
+                            result["sql_mode"] = "text_to_sql"
+                            result["executed_sql"] = cached_ext["executed_sql"]
+                            result["used_sql_model"] = cached_ext["used_sql_model"]
+                            result["used_sql_provider"] = cached_ext["used_sql_provider"]
+                            result["db_context_count"] = cached_ext["sql_res"]["row_count"]
+                            result["db_context_summary"] = f"Text-to-SQL: {cached_ext['sql_res']['row_count']} righe estratte"
+                            result["tmdb_context_count"] = len((cached_ext["tmdb_ctx"] or {}).get("items") or [])
+                            self._send_json(result)
+                            return
+
+                        rag_ctx = cached_ext["rag_ctx"] or {"cards": [], "summary": ""}
+                        sys_prompt = build_chat_system_prompt(
+                            rag_ctx["cards"],
+                            cached_ext["current_film"],
+                            rag_context=rag_ctx,
+                            tmdb_context=cached_ext["tmdb_ctx"],
+                            web_search_enabled=allow_web_search,
+                        )
+                        ans_messages = list(messages[:-1]) + [{"role": "user", "content": eff_question}]
+                        result = call_with_fallback(
+                            settings,
+                            text_provider_id,
+                            ans_messages,
+                            system_prompt=sys_prompt,
+                            cancel_event=cancel_ev,
+                            enable_web_search=allow_web_search,
+                            role="text",
+                            context_length=ctx_len,
+                        )
+                        result["sql_mode"] = "fallback_rag"
+                        result["executed_sql"] = ""
+                        result["db_context_count"] = cached_ext["total_cards"]
+                        result["db_context_summary"] = rag_ctx.get("summary", "")
+                        result["tmdb_context_count"] = len((cached_ext["tmdb_ctx"] or {}).get("items") or [])
+                        self._send_json(result)
+                        return
+
                     # Step 1: Text-to-SQL (read-only) with max 1 retry, then deterministic fallback
                     schema_text = get_schema_for_text_to_sql(ctx.db_path, compact=compact_schema)
                     sql_res: dict[str, Any] | None = None
@@ -878,7 +1210,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     used_sql_model = (chosen_sql_prov or {}).get("model", "")
                     used_sql_provider = (chosen_sql_prov or {}).get("name", "")
 
-                    for attempt_idx in range(2):
+                    for attempt_idx in range(2 if use_mereghetti else 0):
                         if cancel_ev.is_set():
                             self._send_json({"ok": False, "cancelled": True, "error": "Richiesta interrotta dall'utente."})
                             return
@@ -929,7 +1261,9 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         re.search(r"\brecension[ei]\s+pi[uù]\s+(?:lung|cort)", last_user_msg, re.IGNORECASE)
                     )
                     bad_len_sql = asks_rev_len and ("length(recensione)" not in executed_sql.lower())
-                    use_fallback_rag = sql_res is None or sql_res.get("row_count", 0) == 0 or bad_len_sql
+                    use_fallback_rag = use_mereghetti and (sql_res is None or sql_res.get("row_count", 0) == 0 or bad_len_sql)
+                    if not use_mereghetti and sql_res is None:
+                        sql_res = {"sql": "", "rows": [], "row_count": 0}
                     if use_fallback_rag:
                         ctx.set_chat_progress(req_id, "Ricerca schede pertinenti nel database locale...")
                         rag_ctx = retrieve_ai_rag_context(
@@ -943,23 +1277,34 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     web_note = " + ricerca Web" if allow_web_search else ""
 
                     if not use_fallback_rag and sql_res is not None:
-                        if settings.get("tmdb_api_key", "").strip() or active_source == "tmdb":
+                        if use_tmdb and settings.get("tmdb_api_key", "").strip():
                             ctx.set_chat_progress(req_id, "Controllo dati su TMDB...")
-                        tmdb_ctx = gather_tmdb_context_for_ai(
-                            last_user_msg,
-                            settings.get("tmdb_api_key", ""),
-                            tmdb_film=tmdb_film,
-                            active_source=active_source,
-                            local_found_count=sql_res.get("row_count", 0) + (1 if current_film else 0),
+                        tmdb_ctx = (
+                            gather_tmdb_context_for_ai(
+                                last_user_msg,
+                                settings.get("tmdb_api_key", ""),
+                                tmdb_film=tmdb_film,
+                                active_source="tmdb" if use_tmdb else active_source,
+                                local_found_count=sql_res.get("row_count", 0) + (1 if current_film else 0),
+                            )
+                            if use_tmdb
+                            else {"items": []}
                         )
-                        ctx.set_chat_progress(req_id, f"Analisi del testo con {model_label}{web_note}...")
+                        orig_q = str(data.get("original_question") or "").strip() or last_user_msg
+                        richiede_calcolo = bool(data.get("richiede_calcolo", False))
+                        cerca_web_se_manca = bool(data.get("cerca_web_se_manca", False))
+                        computed_metrics = _compute_numeric_metrics(sql_res.get("rows", [])) if richiede_calcolo else {}
+                        eff_web = allow_web_search and (cerca_web_se_manca or allow_web_search)
+                        ctx.set_chat_progress(req_id, f"Fase 3: Sintesi finale con {model_label}{web_note}...")
                         ans_sys, ans_usr = build_sql_answer_prompts(
-                            last_user_msg,
+                            orig_q,
                             executed_sql,
                             sql_res,
                             current_film=current_film,
                             tmdb_context=tmdb_ctx,
-                            web_search_enabled=allow_web_search,
+                            web_search_enabled=eff_web,
+                            computed_metrics=computed_metrics,
+                            cerca_web_se_manca=cerca_web_se_manca,
                         )
                         ans_messages = list(messages[:-1]) + [{"role": "user", "content": ans_usr}]
                         result = call_with_fallback(
@@ -968,10 +1313,12 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                             ans_messages,
                             system_prompt=ans_sys,
                             cancel_event=cancel_ev,
-                            enable_web_search=allow_web_search,
+                            enable_web_search=eff_web,
                             role="text",
                             context_length=ctx_len,
                         )
+                        if result.get("text"):
+                            result["text"] = sanitize_ai_answer_text(result["text"])
                         result["sql_mode"] = "text_to_sql"
                         result["executed_sql"] = executed_sql
                         result["used_sql_model"] = used_sql_model
@@ -996,7 +1343,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         active_source=active_source,
                         local_found_count=total_cards,
                     )
-                    ctx.set_chat_progress(req_id, f"Analisi del testo con {model_label}{web_note}...")
+                    ctx.set_chat_progress(req_id, f"Fase 3: Sintesi finale con {model_label}{web_note}...")
                     sys_prompt = build_chat_system_prompt(
                         db_matches,
                         current_film,
@@ -1014,6 +1361,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         role="text",
                         context_length=ctx_len,
                     )
+                    if result.get("text"):
+                        result["text"] = sanitize_ai_answer_text(result["text"])
                     result["sql_mode"] = "fallback_rag"
                     result["executed_sql"] = ""
                     result["db_context_count"] = total_cards
@@ -1098,7 +1447,7 @@ def main() -> None:
 
     import webview
 
-    webview.create_window(
+    win = webview.create_window(
         "Il mestolo 2011",
         url,
         width=1160,
@@ -1107,9 +1456,34 @@ def main() -> None:
         maximized=True,
         text_select=True,
     )
+    ctx_ref = getattr(server, "app_ctx", None)
+    watch_started = False
+
+    def _on_closing() -> bool:
+        nonlocal watch_started
+        if ctx_ref and ctx_ref.has_active_install_jobs():
+            try:
+                win.evaluate_js("window.showDownloadCloseWarning && window.showDownloadCloseWarning()")
+            except Exception:
+                pass
+            if not watch_started:
+                watch_started = True
+
+                def _watch_done() -> None:
+                    while ctx_ref.has_active_install_jobs():
+                        time.sleep(1.0)
+                    try:
+                        win.evaluate_js("window.showDownloadFinishedNotice && window.showDownloadFinishedNotice()")
+                    except Exception:
+                        pass
+
+                threading.Thread(target=_watch_done, daemon=True).start()
+            return False
+        return True
+
+    win.events.closing += _on_closing
     webview.start()
     server.shutdown()
-    ctx_ref = getattr(server, "app_ctx", None)
     pending_installer = getattr(ctx_ref, "pending_exit_installer", None) if ctx_ref else None
     if pending_installer is not None:
         launch_installer_and_exit(pending_installer, relaunch=False)

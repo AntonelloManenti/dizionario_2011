@@ -84,25 +84,110 @@ def build_chat_system_prompt(
     return "\n".join(parts)
 
 
+def build_orchestrator_prompts(
+    question: str,
+    active_sources: list[str],
+    *,
+    current_film: dict[str, Any] | None = None,
+    web_search_enabled: bool = False,
+) -> tuple[str, str]:
+    """Build Phase 1 prompt for the Analysis Model (Orchestrator) returning strict JSON."""
+    sources_str = ", ".join(active_sources) if active_sources else "Mereghetti 2011"
+    system_prompt = (
+        "Sei l'orchestratore del dizionario cinematografico Il mestolo 2011.\n"
+        f"Sorgenti attive disponibili in questo momento: {sources_str}.\n"
+        f"Ricerca Web nativa abilitata: {'SI' if web_search_enabled else 'NO'}.\n"
+        "Analizza la domanda dell'utente e rispondi ESCLUSIVAMENTE con un oggetto JSON valido (nessun testo prima o dopo).\n"
+        "Usa esattamente uno di questi due schemi:\n"
+        "1) Se la richiesta è ambigua, vaga o incompleta:\n"
+        '{ "stato": "chiarimento", "domanda_utente": "domanda sintetica e chiara per chiedere conferma" }\n'
+        "2) Se la richiesta è chiara:\n"
+        '{ "stato": "ok", "sorgenti": ["mereghetti"], "istruzioni_sql": "descrizione precisa dei dati da estrarre includendo sempre titolo, anno e valori richiesti", "richiede_calcolo": true/false, "cerca_web_se_manca": true/false }\n'
+        "Regole: in 'sorgenti' usa solo nomi tra quelli attivi (es. 'mereghetti', 'tmdb', 'omdb'). "
+        "In 'istruzioni_sql' specifica sempre di estrarre titolo, anno e i campi necessari (mai solo un numero isolato)."
+    )
+    user_parts = []
+    if current_film:
+        user_parts.append(
+            f"Film attualmente aperto nella scheda: {current_film.get('titolo_it')} ({current_film.get('anno')}, regia di {current_film.get('regista')})."
+        )
+    user_parts.append(f"Domanda utente: {question}")
+    return system_prompt, "\n\n".join(user_parts)
+
+
+def parse_orchestrator_response(
+    raw_text: str,
+    fallback_question: str,
+    *,
+    web_search_enabled: bool = False,
+) -> dict[str, Any]:
+    """Parse Phase 1 Orchestrator JSON safely with fallback to 'ok'."""
+    cleaned = str(raw_text or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    m = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+    candidate = m.group(0) if m else cleaned
+    try:
+        parsed = json.loads(candidate)
+        if isinstance(parsed, dict):
+            stato = str(parsed.get("stato") or "").strip().lower()
+            if stato == "chiarimento" and str(parsed.get("domanda_utente") or "").strip():
+                return {
+                    "stato": "chiarimento",
+                    "domanda_utente": str(parsed["domanda_utente"]).strip(),
+                }
+            if stato == "ok":
+                sorgenti = parsed.get("sorgenti")
+                if not isinstance(sorgenti, list) or not sorgenti:
+                    sorgenti = ["mereghetti"]
+                return {
+                    "stato": "ok",
+                    "sorgenti": [str(s).strip().lower() for s in sorgenti if str(s).strip()],
+                    "istruzioni_sql": str(parsed.get("istruzioni_sql") or fallback_question).strip(),
+                    "richiede_calcolo": bool(parsed.get("richiede_calcolo", False)),
+                    "cerca_web_se_manca": bool(parsed.get("cerca_web_se_manca", web_search_enabled)),
+                }
+    except (json.JSONDecodeError, TypeError, ValueError):
+        pass
+    return {
+        "stato": "ok",
+        "sorgenti": ["mereghetti"],
+        "istruzioni_sql": fallback_question,
+        "richiede_calcolo": False,
+        "cerca_web_se_manca": web_search_enabled,
+    }
+
+
+def sanitize_ai_answer_text(text: str) -> str:
+    """Strip unwanted leading labels like 'Risposta utente:' or 'Risposta:' from AI answers."""
+    cleaned = str(text or "").strip()
+    pattern = r"^(?:\*{0,2}\s*(?:risposta\s+utente|ecco\s+la\s+risposta|risposta\s+finale|risposta)\s*:\s*\*{0,2}\s*)+"
+    return re.sub(pattern, "", cleaned, flags=re.IGNORECASE).strip()
+
+
 def build_query_reformulation_prompts(
     question: str,
     schema_text: str,
     *,
     current_film: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
-    """Build prompt for Step 1a: SQL model reformulates informal Italian into a clear structured query intent."""
+    """Build prompt for Step 1a: SQL model reformulates informal Italian into clear, non-technical Italian."""
     system_prompt = (
-        "Sei un esperto DBA. Riceverai lo schema SQLite del database e una domanda in italiano informale o ambigua.\n"
-        "Riformula la richiesta in italiano chiaro, preciso e strutturato, vicino alla logica di una query SQL "
-        "(specificando entità, colonne/filtri, eventuali ordinamenti o aggregazioni), in massimo 2-3 righe.\n"
-        "Rispondi SOLO con la riformulazione testuale (non scrivere SQL, non aggiungere saluti o premesse)."
+        "Sei l'assistente di ricerca del dizionario cinematografico Il mestolo 2011.\n"
+        "Riceverai una domanda dell'utente e le informazioni disponibili nel catalogo.\n"
+        "Riformula la richiesta in italiano semplice, naturale e comprensibile a chiunque per chiarire cosa verrà cercato nel catalogo ed evitare ambiguità (massimo 2-3 righe).\n"
+        "REGOLE RIGIDE:\n"
+        "- NON usare MAI sintassi o parole SQL (niente SELECT, FROM, WHERE, MIN, MAX, COUNT, AVG, AS, JOIN, ORDER BY, LIMIT).\n"
+        "- NON usare MAI nomi tecnici di tabelle o colonne (niente `films`, `durata_min`, `titolo_it`, `regista`, ecc.; scrivi ad esempio 'durata in minuti', 'titolo italiano', 'voto in stelle').\n"
+        "- Rispondi SOLO con la riformulazione in italiano chiaro, senza saluti o premesse."
     )
-    user_parts = [f"Schema SQL:\n{schema_text}"]
+    user_parts = [f"Campi disponibili nel catalogo (solo per tuo riferimento, non citarli con nomi tecnici):\n{schema_text}"]
     if current_film:
         user_parts.append(
-            f"Film attualmente aperto nella scheda: id={current_film.get('id')}, titolo_it={current_film.get('titolo_it')}, regista={current_film.get('regista')}."
+            f"Film attualmente aperto nella scheda: {current_film.get('titolo_it')} (regia di {current_film.get('regista')})."
         )
-    user_parts.append(f"Domanda informale utente: {question}")
+    user_parts.append(f"Domanda utente: {question}")
     return system_prompt, "\n\n".join(user_parts)
 
 
@@ -122,6 +207,8 @@ def build_text_to_sql_prompts(
         "REGOLE SQLITE:\n"
         "- Genera una singola query in sola lettura (SELECT o WITH), con LIMIT <= 100.\n"
         "- Quota sempre \"cast\" con i doppi apici.\n"
+        "- OBBLIGO DI INCLUDERE I TITOLI: ogni volta che la richiesta riguarda un film (es. il più lungo, il più corto, primo, ultimo, confronto), NON restituire mai solo valori aggregati isolati (es. solo MIN(durata_min) o MAX(durata_min)), ma usa subquery o ORDER BY ... LIMIT 1 / UNION ALL per estrarre sempre titolo_it, anno, regista (se utile) e il valore numerico richiesto.\n"
+        "- CALCOLI IN SQL: quando l'utente chiede differenze, somme, medie o conteggi, falli calcolare direttamente alla query SQLite (es. max_durata - min_durata AS differenza_minuti) mantenendo comunque i titoli e i singoli valori quando riguarda film.\n"
         "- Se è citato un ID numerico (es. id 8905, #8905), usa WHERE id = 8905 includendo recensione.\n"
         "- Per ricerche su regista/attore/titolo usa LIKE '%nome%'.\n"
         "- Per elenchi cronologici seleziona colonne compatte (anno, titolo_it, titolo_orig, stelle, durata_min, paese) senza recensione.\n"
@@ -142,6 +229,28 @@ def build_text_to_sql_prompts(
     return system_prompt, "\n\n".join(user_parts)
 
 
+def build_text_operation_plan_prompts(
+    question: str,
+    row_count: int,
+    sample_rows: list[dict[str, Any]],
+) -> tuple[str, str]:
+    """Build prompt for Step 2a: Text model explains in plain Italian what operation it will perform on extracted rows."""
+    system_prompt = (
+        "Sei l'assistente editoriale del dizionario cinematografico Il mestolo 2011.\n"
+        "Sono appena stati estratti dei risultati dal catalogo. Prima di scrivere la risposta finale, "
+        "spiega all'utente in 1-2 frasi semplici e naturali (zero gergo tecnico o SQL) quale operazione farai "
+        "sui risultati estratti (es. elencarli tutti, confrontarli, riassumere le recensioni, calcolare la media, evidenziare differenze).\n"
+        "Rispondi SOLO con la breve descrizione dell'operazione da confermare."
+    )
+    preview = json.dumps(sample_rows[:5], ensure_ascii=False)
+    user_prompt = (
+        f"Richiesta dell'utente: {question}\n"
+        f"Risultati estratti dal catalogo: {row_count} elementi.\n"
+        f"Anteprima (prime righe): {preview}"
+    )
+    return system_prompt, user_prompt
+
+
 def build_sql_answer_prompts(
     question: str,
     executed_sql: str,
@@ -150,23 +259,36 @@ def build_sql_answer_prompts(
     current_film: dict[str, Any] | None = None,
     tmdb_context: dict[str, Any] | None = None,
     web_search_enabled: bool = False,
+    computed_metrics: dict[str, Any] | None = None,
+    cerca_web_se_manca: bool = False,
 ) -> tuple[str, str]:
-    """Build Step 2 grounded answer prompt using SQLite result + optional TMDB + optional Web."""
+    """Build Phase 3 Synthesizer prompt using SQLite result + optional Python calculations + TMDB + Web."""
     system_prompt = "\n".join(
         [
-            "Sei l'assistente del dizionario cinematografico Il mestolo 2011 (Mereghetti 2011).",
+            "Sei il sintetizzatore finale del dizionario cinematografico Il mestolo 2011 (Mereghetti 2011).",
             *_source_hierarchy_rules(web_search_enabled),
+            "- Rispondi in italiano naturale, diretto e completo, citando esplicitamente i titoli dei film, gli anni, i valori estratti e i calcoli richiesti.",
+            "- VIETATO iniziare la risposta con etichette come 'Risposta utente:', 'Risposta:', 'Ecco la risposta:' o simili.",
+            "- Indica sinteticamente la fonte dei dati (Mereghetti 2011, TMDB, OMDb, Web).",
+            "- Se mancano informazioni richieste dall'utente"
+            + (
+                " e la ricerca web è abilitata, usa il Web e segnalalo; altrimenti dichiara esplicitamente che il dato non è presente nei DB attivi."
+                if cerca_web_se_manca
+                else ", dichiara esplicitamente cosa non è presente nei DB attivi senza inventare nulla."
+            ),
             "- Se la query SQL ha restituito un elenco o una tabella, riporta TUTTI i titoli trovati nell'ordine dei risultati senza fermarti ai primi 3.",
             "- NON inventare mai voti, film o informazioni assenti dalle fonti fornite.",
         ]
     )
-    parts = [f"Domanda utente: {question}", f"Query SQL eseguita:\n{executed_sql}"]
+    parts = [f"Domanda originale utente: {question}", f"Query SQL eseguita:\n{executed_sql}"]
     if current_film:
         parts.append("Film attualmente aperto:\n" + json.dumps(current_film, ensure_ascii=False))
     parts.append(
         f"Risultati estratti ({sql_result.get('row_count', 0)} righe):\n"
         + json.dumps(sql_result.get("rows", []), ensure_ascii=False)
     )
+    if computed_metrics:
+        parts.append("Calcoli verificati:\n" + json.dumps(computed_metrics, ensure_ascii=False))
     parts.extend(_format_tmdb_context_block(tmdb_context))
     return system_prompt, "\n\n".join(parts)
 
