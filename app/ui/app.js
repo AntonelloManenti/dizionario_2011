@@ -284,8 +284,18 @@ window.quickSearch = function(mode, value) {
     document.getElementById('colore').value = String(value).toLowerCase().startsWith('b') ? 'b/n' : 'col';
     cbs.forEach(cb => cb.checked = true);
   }
+  updateAdvToggleVisibility();
   runSearch(false);
 };
+
+function updateAdvToggleVisibility() {
+  const hasText = input.value.trim().length > 0;
+  advToggle.style.display = hasText ? '' : 'none';
+  if (!hasText && advPanel.classList.contains('open')) {
+    advPanel.classList.remove('open');
+    advToggle.textContent = 'Filtri avanzati ▾';
+  }
+}
 
 advToggle.addEventListener('click', () => {
   const open = advPanel.classList.toggle('open');
@@ -294,7 +304,13 @@ advToggle.addEventListener('click', () => {
 
 input.addEventListener('input', () => {
   if (!input.value.trim()) lastQuery = '';
+  updateAdvToggleVisibility();
 });
+
+const applyFiltersBtn = document.getElementById('applyFiltersBtn');
+if (applyFiltersBtn) {
+  applyFiltersBtn.addEventListener('click', () => runSearch(false));
+}
 
 resetBtn.addEventListener('click', () => {
   input.value = '';
@@ -303,7 +319,10 @@ resetBtn.addEventListener('click', () => {
   document.querySelectorAll('input[name="fields"]').forEach(cb => cb.checked = true);
   resultsEl.innerHTML = '';
   heroEl.classList.remove('compact');
+  updateAdvToggleVisibility();
 });
+
+updateAdvToggleVisibility();
 
 async function runSearch(keepScroll = false) {
   const q = input.value.trim();
