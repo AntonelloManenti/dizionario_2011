@@ -61,7 +61,7 @@ def build_chat_system_prompt(
     entities = (rag_context or {}).get("entities") or []
     compact_list = (rag_context or {}).get("compact_list") or []
     parts = [
-        "Sei l'assistente del dizionario cinematografico Il mestolo 2011 (Mereghetti 2011).",
+        "Sei l'assistente del dizionario cinematografico Il Mestolo 2011 (Mereghetti 2011).",
         *_source_hierarchy_rules(web_search_enabled),
         "- Se sono presenti statistiche aggregate per un soggetto (es. totale film, media stelle, voto min/max), usa quei numeri per l'analisi complessiva.",
         "- Quando ricevi un ELENCO COMPLETO compatto, riporta TUTTI i titoli forniti nell'ordine richiesto, senza fermarti ai primi 3.",
@@ -105,7 +105,7 @@ def build_orchestrator_prompts(
     """Build Phase 1 prompt for the Analysis Model (Orchestrator) returning strict JSON."""
     sources_str = ", ".join(active_sources) if active_sources else "Mereghetti 2011"
     system_prompt = (
-        "Sei l'orchestratore del dizionario cinematografico Il mestolo 2011.\n"
+        "Sei l'orchestratore del dizionario cinematografico Il Mestolo 2011.\n"
         f"Sorgenti attive disponibili in questo momento: {sources_str}.\n"
         f"Ricerca Web nativa abilitata: {'SI' if web_search_enabled else 'NO'}.\n"
         "Analizza la domanda dell'utente e rispondi ESCLUSIVAMENTE con un oggetto JSON valido (nessun testo prima o dopo).\n"
@@ -194,7 +194,7 @@ def build_query_reformulation_prompts(
 ) -> tuple[str, str]:
     """Build prompt for Step 1a: SQL model reformulates informal Italian into clear, non-technical Italian."""
     system_prompt = (
-        "Sei l'assistente di ricerca del dizionario cinematografico Il mestolo 2011.\n"
+        "Sei l'assistente di ricerca del dizionario cinematografico Il Mestolo 2011.\n"
         "Riceverai una domanda dell'utente e le informazioni disponibili nel catalogo.\n"
         "Riformula la richiesta in italiano semplice, naturale e comprensibile a chiunque per chiarire cosa verrà cercato nel catalogo ed evitare ambiguità (massimo 2-3 righe).\n"
         "REGOLE RIGIDE:\n"
@@ -256,7 +256,7 @@ def build_text_operation_plan_prompts(
 ) -> tuple[str, str]:
     """Build prompt for Step 2a: Text model explains in plain Italian what operation it will perform on extracted rows."""
     system_prompt = (
-        "Sei l'assistente editoriale del dizionario cinematografico Il mestolo 2011.\n"
+        "Sei l'assistente editoriale del dizionario cinematografico Il Mestolo 2011.\n"
         "Sono appena stati estratti dei risultati dal catalogo. Prima di scrivere la risposta finale, "
         "spiega all'utente in 1-2 frasi semplici e naturali (zero gergo tecnico o SQL) quale operazione farai "
         "sui risultati estratti (es. elencarli tutti, confrontarli, riassumere le recensioni, calcolare la media, evidenziare differenze).\n"
@@ -286,7 +286,7 @@ def build_sql_answer_prompts(
     """Build Phase 3 Synthesizer prompt using SQLite result + optional Python calculations + TMDB + Web."""
     system_prompt = "\n".join(
         [
-            "Sei il sintetizzatore finale del dizionario cinematografico Il mestolo 2011 (Mereghetti 2011).",
+            "Sei il sintetizzatore finale del dizionario cinematografico Il Mestolo 2011 (Mereghetti 2011).",
             *_source_hierarchy_rules(web_search_enabled),
             "- Rispondi in italiano naturale, diretto e completo, citando esplicitamente i titoli dei film, gli anni, i valori estratti e i calcoli richiesti.",
             "- VIETATO iniziare la risposta con etichette come 'Risposta utente:', 'Risposta:', 'Ecco la risposta:' o simili.",

@@ -1764,7 +1764,7 @@ def main() -> None:
     import webview
 
     win = webview.create_window(
-        "Il mestolo 2011",
+        "Il Mestolo 2011",
         url,
         width=1160,
         height=820,
