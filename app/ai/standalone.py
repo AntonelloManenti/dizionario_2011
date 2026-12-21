@@ -5,12 +5,17 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
 
 from app.config import get_ssl_context, get_user_data_dir
+
+
+class DownloadCancelledError(Exception):
+    """Raised when a model download is cancelled by the user."""
 
 
 def get_models_dir() -> Path:
@@ -57,35 +62,50 @@ def download_gguf_model(
     *,
     timeout: float = 300.0,
     progress_cb: Any = None,
+    cancel_event: threading.Event | None = None,
 ) -> Path:
     """Download a GGUF model file into the local standalone models directory."""
     safe_name = Path(filename).name
     if not safe_name.endswith(".gguf"):
         raise ValueError("Il file deve avere estensione .gguf")
+    if cancel_event is not None and cancel_event.is_set():
+        raise DownloadCancelledError("Download interrotto dall'utente.")
     target = get_models_dir() / safe_name
     tmp_target = target.with_suffix(".gguf.part")
     req = urllib.request.Request(url, headers={"User-Agent": "dizionario_2011/1.0"})
-    with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp, open(tmp_target, "wb") as out:
-        total = int(resp.headers.get("Content-Length") or 0)
-        downloaded = 0
-        while True:
-            chunk = resp.read(1024 * 1024)
-            if not chunk:
-                break
-            out.write(chunk)
-            downloaded += len(chunk)
-            if progress_cb is not None:
-                pct = int((downloaded / total) * 100) if total > 0 else None
-                mb_done = downloaded / (1024 * 1024)
-                mb_tot = total / (1024 * 1024) if total > 0 else 0
-                msg = (
-                    f"Download {safe_name}: {pct}% ({mb_done:.0f} / {mb_tot:.0f} MB)"
-                    if total > 0
-                    else f"Download {safe_name}: {mb_done:.0f} MB"
-                )
-                progress_cb(msg, pct)
-    tmp_target.replace(target)
-    return target
+    cancelled = False
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp, open(tmp_target, "wb") as out:
+            total = int(resp.headers.get("Content-Length") or 0)
+            downloaded = 0
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    raise DownloadCancelledError("Download interrotto dall'utente.")
+                chunk = resp.read(1024 * 1024)
+                if not chunk:
+                    break
+                out.write(chunk)
+                downloaded += len(chunk)
+                if progress_cb is not None:
+                    pct = int((downloaded / total) * 100) if total > 0 else None
+                    mb_done = downloaded / (1024 * 1024)
+                    mb_tot = total / (1024 * 1024) if total > 0 else 0
+                    msg = (
+                        f"Download {safe_name}: {pct}% ({mb_done:.0f} / {mb_tot:.0f} MB)"
+                        if total > 0
+                        else f"Download {safe_name}: {mb_done:.0f} MB"
+                    )
+                    progress_cb(msg, pct)
+        tmp_target.replace(target)
+        return target
+    except Exception:
+        if cancelled and tmp_target.exists():
+            try:
+                tmp_target.unlink()
+            except OSError:
+                pass
+        raise
 
 
 def remove_standalone_gguf_model(filename: str) -> bool:
@@ -156,8 +176,11 @@ def pull_ollama_model(
     base_url: str = "http://127.0.0.1:11434",
     *,
     progress_cb: Any = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     """Trigger Ollama model download via /api/pull with streaming progress."""
+    if cancel_event is not None and cancel_event.is_set():
+        return {"ok": False, "cancelled": True, "error": "Download interrotto dall'utente."}
     url = f"{base_url.rstrip('/')}/api/pull"
     body = json.dumps({"name": model_tag, "stream": True}).encode("utf-8")
     req = urllib.request.Request(
@@ -170,6 +193,9 @@ def pull_ollama_model(
         last_status = "success"
         with urllib.request.urlopen(req, timeout=600.0, context=get_ssl_context()) as resp:
             for raw_line in resp:
+                if cancel_event is not None and cancel_event.is_set():
+                    resp.close()
+                    return {"ok": False, "cancelled": True, "error": "Download interrotto dall'utente."}
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line:
                     continue
@@ -249,6 +275,28 @@ def unload_ollama_model(model_tag: str, base_url: str = "http://127.0.0.1:11434"
     )
     try:
         with urllib.request.urlopen(req, timeout=10.0, context=get_ssl_context()) as resp:
+            resp.read()
+        return {"ok": True, "model": model_tag}
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
+        return {"ok": False, "model": model_tag, "error": str(exc)}
+
+
+def load_ollama_model(
+    model_tag: str,
+    base_url: str = "http://127.0.0.1:11434",
+    keep_alive: str = "10m",
+) -> dict[str, Any]:
+    """Preload an Ollama model into RAM/VRAM on demand without generating text."""
+    url = f"{base_url.rstrip('/')}/api/generate"
+    body = json.dumps({"model": model_tag, "keep_alive": keep_alive, "stream": False}).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=120.0, context=get_ssl_context()) as resp:
             resp.read()
         return {"ok": True, "model": model_tag}
     except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:

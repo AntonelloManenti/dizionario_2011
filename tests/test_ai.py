@@ -235,6 +235,52 @@ class TestAI(unittest.TestCase):
         self.assertEqual(res["unloaded"], ["llama3.2:3b"])
         mock_unload.assert_called_once_with("llama3.2:3b", base_url="http://127.0.0.1:11434")
 
+    def test_recommended_profile_includes_fits_hardware_on_primaries(self) -> None:
+        hw = {"total_ram_gb": 8.0, "is_apple_silicon": False, "is_windows": True}
+        gate = {"passed": True}
+        rec = get_recommended_profile(hw, gate)
+        for key in ("sql_primary", "sql_alternative", "text_primary", "text_alternative"):
+            self.assertIsNotNone(rec[key])
+            self.assertTrue(rec[key]["fits_hardware"], f"{key} should have fits_hardware=True")
+
+    def test_download_cancellation_for_ollama_and_gguf(self) -> None:
+        from app.ai.standalone import DownloadCancelledError, download_gguf_model, pull_ollama_model
+
+        cancel_ev = threading.Event()
+        cancel_ev.set()
+        res = pull_ollama_model("qwen2.5-coder:1.5b", cancel_event=cancel_ev)
+        self.assertFalse(res["ok"])
+        self.assertTrue(res.get("cancelled"))
+
+        with self.assertRaises(DownloadCancelledError):
+            download_gguf_model("https://example.invalid/model.gguf", "model.gguf", cancel_event=cancel_ev)
+
+    def test_load_ollama_model_calls_generate_with_keep_alive(self) -> None:
+        from app.ai.standalone import load_ollama_model
+
+        captured: dict = {}
+
+        class FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b'{"done":true}'
+
+        def fake_urlopen(req, timeout=0, context=None):
+            captured["url"] = req.full_url
+            captured["body"] = req.data.decode("utf-8")
+            return FakeResp()
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            res = load_ollama_model("qwen2.5-coder:3b")
+        self.assertTrue(res["ok"])
+        self.assertEqual(captured["url"], "http://127.0.0.1:11434/api/generate")
+        self.assertIn('"keep_alive": "10m"', captured["body"])
+
 
 if __name__ == "__main__":
     unittest.main()

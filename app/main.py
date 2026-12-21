@@ -20,7 +20,7 @@ from app.ai.discovery import (
     discover_local_models,
     find_new_local_models,
 )
-from app.ai.hardware import analyze_hardware
+from app.ai.hardware import analyze_hardware, detect_hardware
 from app.ai.prompts import (
     build_chat_system_prompt,
     build_query_reformulation_prompts,
@@ -31,8 +31,10 @@ from app.ai.prompts import (
 )
 from app.ai.providers import call_with_fallback, resolve_role_provider_id
 from app.ai.standalone import (
+    DownloadCancelledError,
     download_gguf_model,
     list_running_ollama_models,
+    load_ollama_model,
     pull_ollama_model,
     remove_ollama_model,
     remove_standalone_gguf_model,
@@ -87,10 +89,21 @@ class AppContext:
         self.active_ai_requests: dict[str, threading.Event] = {}
         self.ai_progress: dict[str, str] = {}
         self.install_jobs: dict[str, dict[str, Any]] = {}
+        self.install_cancel_events: dict[str, threading.Event] = {}
         self.pending_exit_installer: Path | None = None
         self.ai_lock = threading.Lock()
 
-    def set_install_progress(self, job_id: str, message: str, percent: int | None = None, *, done: bool = False, ok: bool = True, error: str = "") -> None:
+    def set_install_progress(
+        self,
+        job_id: str,
+        message: str,
+        percent: int | None = None,
+        *,
+        done: bool = False,
+        ok: bool = True,
+        error: str = "",
+        cancelled: bool = False,
+    ) -> None:
         with self.ai_lock:
             self.install_jobs[job_id] = {
                 "message": message,
@@ -98,11 +111,38 @@ class AppContext:
                 "done": done,
                 "ok": ok,
                 "error": error,
+                "cancelled": cancelled,
             }
 
     def get_install_progress(self, job_id: str) -> dict[str, Any]:
         with self.ai_lock:
-            return dict(self.install_jobs.get(job_id) or {"message": "", "percent": None, "done": False, "ok": True, "error": ""})
+            return dict(
+                self.install_jobs.get(job_id)
+                or {"message": "", "percent": None, "done": False, "ok": True, "error": "", "cancelled": False}
+            )
+
+    def register_install_job(self, job_id: str) -> threading.Event:
+        ev = threading.Event()
+        with self.ai_lock:
+            self.install_cancel_events[job_id] = ev
+        return ev
+
+    def cancel_install_job(self, job_id: str = "") -> bool:
+        with self.ai_lock:
+            if job_id:
+                ev = self.install_cancel_events.get(job_id)
+                if ev is None:
+                    return False
+                ev.set()
+                return True
+            events = list(self.install_cancel_events.values())
+        for ev in events:
+            ev.set()
+        return len(events) > 0
+
+    def finish_install_job(self, job_id: str) -> None:
+        with self.ai_lock:
+            self.install_cancel_events.pop(job_id, None)
 
     def set_chat_progress(self, request_id: str, step: str) -> None:
         with self.ai_lock:
@@ -172,14 +212,15 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self._send_bytes(icon_path.read_bytes(), "image/png")
                 return
 
-            if path in ("/", "/index.html", "/styles.css", "/app.js"):
+            if path in ("/", "/index.html", "/styles.css", "/app.js", "/riso-bg.jpg"):
                 filename = "index.html" if path in ("/", "/index.html") else path.lstrip("/")
                 file_path = _get_ui_dir() / filename
                 if not file_path.is_file():
                     self._send_json({"error": f"File UI non trovato: {filename}"}, 404)
                     return
                 mime, _ = mimetypes.guess_type(str(file_path))
-                self._send_bytes(file_path.read_bytes(), f"{mime or 'text/plain'}; charset=utf-8")
+                ct = f"{mime}; charset=utf-8" if (mime or "").startswith("text/") else (mime or "application/octet-stream")
+                self._send_bytes(file_path.read_bytes(), ct)
                 return
 
             if path == "/api/startup":
@@ -204,6 +245,23 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/ai/hardware":
                 self._send_json(analyze_hardware())
+                return
+
+            if path == "/api/system/ram":
+                hw = detect_hardware()
+                total_gb = float(hw.get("total_ram_gb") or 0.0)
+                avail_gb = float(hw.get("available_ram_gb") or 0.0)
+                used_gb = round(max(0.0, total_gb - avail_gb), 2)
+                used_pct = round((used_gb / total_gb) * 100.0, 1) if total_gb > 0 else 0.0
+                self._send_json(
+                    {
+                        "total_ram_gb": total_gb,
+                        "available_ram_gb": avail_gb,
+                        "used_ram_gb": used_gb,
+                        "used_ram_percent": used_pct,
+                        "running_ollama_models": list_running_ollama_models(),
+                    }
+                )
                 return
 
             if path == "/api/app-update/check":
@@ -253,6 +311,44 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(content)
+                return
+
+            if path == "/api/ai/local-model/load":
+                endpoint = str(data.get("endpoint") or "http://127.0.0.1:11434").strip()
+                raw_models = data.get("models")
+                models_list: list[str] = []
+                if isinstance(raw_models, list):
+                    models_list = [str(m).strip() for m in raw_models if str(m).strip()]
+                elif data.get("model"):
+                    models_list = [str(data.get("model")).strip()]
+                loaded: list[str] = []
+                errors: list[str] = []
+                for m_tag in models_list:
+                    r = load_ollama_model(m_tag, base_url=endpoint)
+                    if r.get("ok"):
+                        loaded.append(m_tag)
+                    else:
+                        errors.append(f"{m_tag}: {r.get('error', 'errore')}")
+                hw = detect_hardware()
+                total_gb = float(hw.get("total_ram_gb") or 0.0)
+                avail_gb = float(hw.get("available_ram_gb") or 0.0)
+                used_gb = round(max(0.0, total_gb - avail_gb), 2)
+                used_pct = round((used_gb / total_gb) * 100.0, 1) if total_gb > 0 else 0.0
+                self._send_json(
+                    {
+                        "ok": len(errors) == 0,
+                        "loaded": loaded,
+                        "errors": errors,
+                        "running_ollama_models": list_running_ollama_models(base_url=endpoint),
+                        "ram": {
+                            "total_ram_gb": total_gb,
+                            "available_ram_gb": avail_gb,
+                            "used_ram_gb": used_gb,
+                            "used_ram_percent": used_pct,
+                        },
+                    },
+                    200 if len(errors) == 0 else 502,
+                )
                 return
 
             if path == "/api/ai/local-model/unload":
@@ -451,6 +547,44 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self.wfile.write(content)
                 return
 
+            if path == "/api/ai/local-model/load":
+                endpoint = str(data.get("endpoint") or "http://127.0.0.1:11434").strip()
+                raw_models = data.get("models")
+                models_list: list[str] = []
+                if isinstance(raw_models, list):
+                    models_list = [str(m).strip() for m in raw_models if str(m).strip()]
+                elif data.get("model"):
+                    models_list = [str(data.get("model")).strip()]
+                loaded: list[str] = []
+                errors: list[str] = []
+                for m_tag in models_list:
+                    r = load_ollama_model(m_tag, base_url=endpoint)
+                    if r.get("ok"):
+                        loaded.append(m_tag)
+                    else:
+                        errors.append(f"{m_tag}: {r.get('error', 'errore')}")
+                hw = detect_hardware()
+                total_gb = float(hw.get("total_ram_gb") or 0.0)
+                avail_gb = float(hw.get("available_ram_gb") or 0.0)
+                used_gb = round(max(0.0, total_gb - avail_gb), 2)
+                used_pct = round((used_gb / total_gb) * 100.0, 1) if total_gb > 0 else 0.0
+                self._send_json(
+                    {
+                        "ok": len(errors) == 0,
+                        "loaded": loaded,
+                        "errors": errors,
+                        "running_ollama_models": list_running_ollama_models(base_url=endpoint),
+                        "ram": {
+                            "total_ram_gb": total_gb,
+                            "available_ram_gb": avail_gb,
+                            "used_ram_gb": used_gb,
+                            "used_ram_percent": used_pct,
+                        },
+                    },
+                    200 if len(errors) == 0 else 502,
+                )
+                return
+
             if path == "/api/ai/local-model/unload":
                 model_name = str(data.get("model") or "").strip()
                 endpoint = str(data.get("endpoint") or "http://127.0.0.1:11434").strip()
@@ -557,6 +691,12 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self._send_json({"ok": True, "film": updated})
                 return
 
+            if path == "/api/ai/local-model/install/cancel":
+                job_id = str(data.get("job_id") or "").strip()
+                cancelled = ctx.cancel_install_job(job_id)
+                self._send_json({"ok": True, "cancelled": cancelled})
+                return
+
             if path == "/api/ai/local-model/install":
                 mode = str(data.get("mode") or "ollama").lower()
                 model_tag = str(data.get("model") or "").strip()
@@ -567,18 +707,27 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         self._send_json({"ok": False, "error": "Tag modello Ollama mancante."}, 400)
                         return
                     if job_id:
+                        cancel_ev = ctx.register_install_job(job_id)
                         ctx.set_install_progress(job_id, f"Connessione a Ollama per {model_tag}...", None)
 
                         def _run_ollama_pull() -> None:
-                            res = pull_ollama_model(
-                                model_tag,
-                                base_url=endpoint,
-                                progress_cb=lambda msg, pct: ctx.set_install_progress(job_id, msg, pct),
-                            )
-                            if res.get("ok"):
-                                ctx.set_install_progress(job_id, f"{model_tag} installato!", 100, done=True, ok=True)
-                            else:
-                                ctx.set_install_progress(job_id, res.get("error") or "Errore download Ollama", None, done=True, ok=False, error=res.get("error") or "Errore download Ollama")
+                            try:
+                                res = pull_ollama_model(
+                                    model_tag,
+                                    base_url=endpoint,
+                                    progress_cb=lambda msg, pct: ctx.set_install_progress(job_id, msg, pct),
+                                    cancel_event=cancel_ev,
+                                )
+                                if res.get("ok"):
+                                    ctx.set_install_progress(job_id, f"{model_tag} installato!", 100, done=True, ok=True)
+                                elif res.get("cancelled"):
+                                    msg = res.get("error") or "Download interrotto dall'utente."
+                                    ctx.set_install_progress(job_id, msg, None, done=True, ok=False, error=msg, cancelled=True)
+                                else:
+                                    err = res.get("error") or "Errore download Ollama"
+                                    ctx.set_install_progress(job_id, err, None, done=True, ok=False, error=err)
+                            finally:
+                                ctx.finish_install_job(job_id)
 
                         threading.Thread(target=_run_ollama_pull, daemon=True).start()
                         self._send_json({"ok": True, "started": True, "job_id": job_id})
@@ -593,6 +742,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         self._send_json({"ok": False, "error": "URL GGUF o nome file mancante."}, 400)
                         return
                     if job_id:
+                        cancel_ev = ctx.register_install_job(job_id)
                         ctx.set_install_progress(job_id, f"Avvio download {filename}...", 0)
 
                         def _run_gguf_download() -> None:
@@ -601,10 +751,15 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                                     gguf_url,
                                     filename,
                                     progress_cb=lambda msg, pct: ctx.set_install_progress(job_id, msg, pct),
+                                    cancel_event=cancel_ev,
                                 )
                                 ctx.set_install_progress(job_id, f"{saved_path.name} scaricato!", 100, done=True, ok=True)
+                            except DownloadCancelledError as exc:
+                                ctx.set_install_progress(job_id, str(exc), None, done=True, ok=False, error=str(exc), cancelled=True)
                             except Exception as exc:
                                 ctx.set_install_progress(job_id, str(exc), None, done=True, ok=False, error=str(exc))
+                            finally:
+                                ctx.finish_install_job(job_id)
 
                         threading.Thread(target=_run_gguf_download, daemon=True).start()
                         self._send_json({"ok": True, "started": True, "job_id": job_id})
