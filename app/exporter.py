@@ -7,19 +7,81 @@ from pathlib import Path
 import re
 from typing import Any
 
+# Site visual identity ("Il mestolo 2011" risograph palette)
+BRAND_NAME = "IL MESTOLO 2011"
+BRAND_SUBTITLE = "Dizionario dei film"
+HEX_PRIMARY = "C82348"     # rosso mattone (--accent-primary)
+HEX_TEAL = "115E63"        # teal (--ink-teal)
+HEX_TEXT = "0E4D52"        # dark teal ink (--text)
+HEX_MUTED = "3B6F73"       # muted teal (--muted)
+HEX_PAPER = "FDF8EB"       # card paper (--card)
+HEX_SOFT = "F9F1DC"        # soft surface (--surface-soft)
+HEX_BORDER = "DFD3B5"      # light border (--border-light)
+
 EXPORT_COLUMNS: list[tuple[str, str]] = [
     ("titolo", "Titolo"),
     ("titolo_orig", "Titolo originale"),
     ("anno", "Anno"),
     ("paese", "Paese"),
-    ("durata", "Durata"),
+    ("durata", "Durata (min)"),
     ("colore", "Colore"),
+    ("voto", "Voto / Stelle"),
     ("regia", "Regia"),
-    ("voto", "Stelle / Voto"),
     ("cast", "Cast"),
     ("recensione", "Recensione / Trama"),
     ("sorgente", "Sorgente"),
 ]
+
+XLSX_COLUMNS: list[tuple[str, str]] = [("categoria", "Categoria"), *EXPORT_COLUMNS]
+
+
+def _hex_to_rgb(hex_color: str, fallback: tuple[int, int, int] = (17, 94, 99)) -> tuple[int, int, int]:
+    cleaned = str(hex_color or "").strip().lstrip("#")
+    if len(cleaned) == 6:
+        try:
+            return (int(cleaned[0:2], 16), int(cleaned[2:4], 16), int(cleaned[4:6], 16))
+        except ValueError:
+            pass
+    return fallback
+
+
+def _short_category_label(group: dict[str, Any]) -> str:
+    raw = str(group.get("label") or "").strip()
+    # Strip trailing source tag like "(TMDB)" or "(OMDb)"
+    clean = re.sub(r"\s*\((?:TMDB|OMDb)\)\s*$", "", raw, flags=re.IGNORECASE).strip()
+    prefixes = (
+        ("Trovato nel titolo originale", "Titolo originale"),
+        ("Trovato nel titolo", "Titolo"),
+        ("Trovato nel regista / cast", "Regista / Cast"),
+        ("Trovato nel regista", "Regista"),
+        ("Trovato nel cast", "Cast"),
+        ("Trovato nella recensione", "Recensione"),
+        ("Trovato nel paese", "Paese"),
+        ("Trovato nell'anno", "Anno"),
+    )
+    low = clean.lower()
+    for pfx, short in prefixes:
+        if low.startswith(pfx.lower()):
+            return short
+    return clean or "Risultati"
+
+
+def _source_label_for_payload(source: str, groups: list[dict[str, Any]], film: dict[str, Any] | None) -> str:
+    src = str(source or "").strip().lower()
+    if not src and film is not None:
+        src = str(film.get("source") or "local").lower()
+    if not src:
+        for g in groups:
+            for it in (g.get("items") or []):
+                src = str(it.get("source") or "local").lower()
+                break
+            if src:
+                break
+    if src == "tmdb":
+        return "TMDB"
+    if src == "omdb":
+        return "OMDb"
+    return "Mereghetti 2011"
 
 
 def _format_rating_text(film: dict[str, Any]) -> str:
@@ -43,16 +105,17 @@ def _format_rating_text(film: dict[str, Any]) -> str:
         return str(stelle)
 
 
-def _extract_film_record(film: dict[str, Any]) -> dict[str, str]:
+def _extract_film_record(film: dict[str, Any], categoria: str = "") -> dict[str, str]:
     src = str(film.get("source") or "local").lower()
     source_label = "TMDB" if src == "tmdb" else ("OMDb" if src == "omdb" else "Mereghetti 2011")
     dur = film.get("durata_min")
     return {
+        "categoria": categoria,
         "titolo": str(film.get("titolo_it") or "(Senza titolo)").strip(),
         "titolo_orig": str(film.get("titolo_orig") or "").strip(),
         "anno": str(film.get("anno") or "").strip(),
         "paese": str(film.get("paese") or "").strip(),
-        "durata": f"{dur}'" if dur else "",
+        "durata": str(dur).strip() if dur else "",
         "colore": str(film.get("colore") or "").strip(),
         "regia": str(film.get("regista") or "").strip(),
         "voto": _format_rating_text(film),
@@ -70,10 +133,19 @@ def _normalize_export_payload(
 ) -> tuple[str, list[dict[str, Any]]]:
     if mode == "single" and film is not None:
         title = str(film.get("titolo_it") or "Scheda film").strip()
-        return title, [{"label": "Scheda film", "total_count": 1, "items": [film]}]
+        return title, [{"label": "Scheda film", "color": f"#{HEX_PRIMARY}", "total_count": 1, "items": [film]}]
     q = (query or "").strip()
     heading = f'Stai cercando: "{q}"' if q else "Risultati ricerca"
     return heading, list(groups or [])
+
+
+def _build_categories_summary(norm_groups: list[dict[str, Any]]) -> str:
+    parts = []
+    for g in norm_groups:
+        items = g.get("items") or []
+        label = str(g.get("label") or "Risultati").strip()
+        parts.append(f"{label} ({len(items)})")
+    return " · ".join(parts)
 
 
 def _sanitize_filename(name: str, fallback: str = "esportazione") -> str:
@@ -120,78 +192,99 @@ def export_to_xlsx(
     query: str = "",
     groups: list[dict[str, Any]] | None = None,
     film: dict[str, Any] | None = None,
+    *,
+    source: str = "",
+    api_limit_note: str = "",
 ) -> bytes:
-    """Generate a formatted Excel (.xlsx) workbook for either a result list or a single film."""
+    """Generate a clean, flat, filterable Excel (.xlsx) workbook."""
     from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
 
     heading, norm_groups = _normalize_export_payload(mode, query, groups, film)
+    source_label = _source_label_for_payload(source, norm_groups, film)
     wb = Workbook()
     ws = wb.active
     ws.title = "Scheda film" if mode == "single" else "Risultati"
 
-    title_font = Font(name="Calibri", size=14, bold=True, color="0F172A")
-    cat_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-    cat_fill = PatternFill(start_color="A13022", end_color="A13022", fill_type="solid")
-    hdr_font = Font(name="Calibri", size=10, bold=True, color="0F172A")
-    hdr_fill = PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid")
+    title_font = Font(name="Calibri", size=13, bold=True, color=HEX_TEXT)
+    meta_font = Font(name="Calibri", size=10, italic=True, color=HEX_MUTED)
+    hdr_font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+    hdr_fill = PatternFill(start_color=HEX_TEAL, end_color=HEX_TEAL, fill_type="solid")
     body_font = Font(name="Calibri", size=10, color="0F172A")
+    zebra_fill = PatternFill(start_color=HEX_SOFT, end_color=HEX_SOFT, fill_type="solid")
+    thin_side = Side(border_style="thin", color=HEX_BORDER)
+    cell_border = Border(bottom=thin_side, right=thin_side)
     wrap_top = Alignment(vertical="top", wrap_text=True)
 
     ws.cell(row=1, column=1, value=heading).font = title_font
-    row_idx = 3
 
     if mode == "single" and norm_groups and norm_groups[0].get("items"):
-        rec = _extract_film_record(norm_groups[0]["items"][0])
-        ws.cell(row=row_idx, column=1, value="Campo").font = hdr_font
-        ws.cell(row=row_idx, column=1).fill = hdr_fill
-        ws.cell(row=row_idx, column=2, value="Valore").font = hdr_font
-        ws.cell(row=row_idx, column=2).fill = hdr_fill
-        row_idx += 1
+        rec = _extract_film_record(norm_groups[0]["items"][0], "Scheda film")
+        ws.cell(row=2, column=1, value=f"Sorgente: {source_label}").font = meta_font
+        ws.cell(row=3, column=1, value="Campo").font = hdr_font
+        ws.cell(row=3, column=1).fill = hdr_fill
+        ws.cell(row=3, column=2, value="Valore").font = hdr_font
+        ws.cell(row=3, column=2).fill = hdr_fill
+        row_idx = 4
         for key, label in EXPORT_COLUMNS:
             val = rec.get(key, "")
             if not val:
                 continue
             c1 = ws.cell(row=row_idx, column=1, value=label)
             c2 = ws.cell(row=row_idx, column=2, value=val)
-            c1.font = Font(name="Calibri", size=10, bold=True, color="0F172A")
+            c1.font = Font(name="Calibri", size=10, bold=True, color=HEX_TEXT)
             c2.font = body_font
             c1.alignment = wrap_top
             c2.alignment = wrap_top
+            c1.border = cell_border
+            c2.border = cell_border
             row_idx += 1
         ws.column_dimensions["A"].width = 24
-        ws.column_dimensions["B"].width = 85
+        ws.column_dimensions["B"].width = 88
+        ws.freeze_panes = "A4"
     else:
-        col_widths = [28, 24, 8, 18, 10, 10, 24, 16, 36, 56, 16]
+        total_rows = sum(len(g.get("items") or []) for g in norm_groups)
+        meta_text = f"Sorgente: {source_label} | Totale risultati esportati: {total_rows}"
+        if api_limit_note:
+            meta_text += f" | {api_limit_note}"
+        ws.cell(row=2, column=1, value=meta_text).font = meta_font
+
+        col_widths = [18, 28, 24, 9, 18, 12, 9, 16, 24, 34, 56, 16]
         for c_idx, w in enumerate(col_widths, start=1):
-            col_letter = ws.cell(row=1, column=c_idx).column_letter
-            ws.column_dimensions[col_letter].width = w
+            ws.column_dimensions[get_column_letter(c_idx)].width = w
 
+        # Header row (row 3)
+        for c_idx, (_, col_label) in enumerate(XLSX_COLUMNS, start=1):
+            cell = ws.cell(row=3, column=c_idx, value=col_label)
+            cell.font = hdr_font
+            cell.fill = hdr_fill
+            cell.alignment = Alignment(vertical="center", wrap_text=True)
+        ws.row_dimensions[3].height = 22
+
+        row_idx = 4
         for g in norm_groups:
-            items = g.get("items") or []
-            total = g.get("total_count") or len(items)
-            cat_title = f"{g.get('label', 'Risultati')} ({total})"
-            c_cat = ws.cell(row=row_idx, column=1, value=cat_title)
-            c_cat.font = cat_font
-            for c_idx in range(1, len(EXPORT_COLUMNS) + 1):
-                ws.cell(row=row_idx, column=c_idx).fill = cat_fill
-            row_idx += 1
-
-            for c_idx, (_, col_label) in enumerate(EXPORT_COLUMNS, start=1):
-                cell = ws.cell(row=row_idx, column=c_idx, value=col_label)
-                cell.font = hdr_font
-                cell.fill = hdr_fill
-                cell.alignment = wrap_top
-            row_idx += 1
-
-            for item in items:
-                rec = _extract_film_record(item)
-                for c_idx, (key, _) in enumerate(EXPORT_COLUMNS, start=1):
-                    cell = ws.cell(row=row_idx, column=c_idx, value=rec.get(key, ""))
+            cat_name = _short_category_label(g)
+            for item in (g.get("items") or []):
+                rec = _extract_film_record(item, categoria=cat_name)
+                use_zebra = (row_idx % 2 == 1)
+                for c_idx, (key, _) in enumerate(XLSX_COLUMNS, start=1):
+                    raw_val = rec.get(key, "")
+                    val: Any = raw_val
+                    if key in ("anno", "durata") and raw_val.isdigit():
+                        val = int(raw_val)
+                    cell = ws.cell(row=row_idx, column=c_idx, value=val)
                     cell.font = body_font
                     cell.alignment = wrap_top
+                    cell.border = cell_border
+                    if use_zebra:
+                        cell.fill = zebra_fill
                 row_idx += 1
-            row_idx += 1
+
+        last_col_letter = get_column_letter(len(XLSX_COLUMNS))
+        last_data_row = max(3, row_idx - 1)
+        ws.freeze_panes = "A4"
+        ws.auto_filter.ref = f"A3:{last_col_letter}{last_data_row}"
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -203,11 +296,24 @@ def export_to_pdf(
     query: str = "",
     groups: list[dict[str, Any]] | None = None,
     film: dict[str, Any] | None = None,
+    *,
+    source: str = "",
+    api_limit_note: str = "",
 ) -> bytes:
-    """Generate a clean black-on-white PDF (.pdf) for either a result list or a single film."""
+    """Generate a site-styled PDF (.pdf) matching Il mestolo 2011 visual identity."""
     from fpdf import FPDF
 
     heading, norm_groups = _normalize_export_payload(mode, query, groups, film)
+    source_label = _source_label_for_payload(source, norm_groups, film)
+    categories_summary = _build_categories_summary(norm_groups) if mode != "single" else ""
+
+    rgb_primary = _hex_to_rgb(HEX_PRIMARY)
+    rgb_teal = _hex_to_rgb(HEX_TEAL)
+    rgb_text = _hex_to_rgb(HEX_TEXT)
+    rgb_muted = _hex_to_rgb(HEX_MUTED)
+    rgb_paper = _hex_to_rgb(HEX_PAPER)
+    rgb_border = _hex_to_rgb(HEX_BORDER)
+
     pdf = FPDF(orientation="P", unit="mm", format="A4")
     pdf.set_auto_page_break(auto=True, margin=14)
     pdf.add_page()
@@ -227,45 +333,154 @@ def export_to_pdf(
     def _txt(s: str) -> str:
         return s if use_unicode else _pdf_safe_text(s)
 
-    pdf.set_text_color(0, 0, 0)
-    pdf.set_x(pdf.l_margin)
-    pdf.set_font(font_family, "B", 14)
-    pdf.multi_cell(pdf.epw, 7, _txt(heading))
-    pdf.ln(3)
+    # Brand header banner (rosso mattone)
+    pdf.set_fill_color(*rgb_primary)
+    pdf.set_draw_color(*rgb_primary)
+    pdf.rect(pdf.l_margin, pdf.get_y(), pdf.epw, 14, style="F")
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_xy(pdf.l_margin + 4, pdf.get_y() + 2.2)
+    pdf.set_font(font_family, "B", 13)
+    pdf.cell(pdf.epw - 8, 5.5, _txt(BRAND_NAME), ln=1)
+    pdf.set_x(pdf.l_margin + 4)
+    pdf.set_font(font_family, "", 8.5)
+    pdf.cell(pdf.epw - 8, 4.2, _txt(BRAND_SUBTITLE), ln=1)
+    pdf.ln(4.5)
+
+    # Search summary / title block
+    summary_lines = [heading]
+    if mode != "single":
+        summary_lines.append(f"Sorgente: {source_label}")
+        if categories_summary:
+            summary_lines.append(f"Categorie: {categories_summary}")
+        if api_limit_note:
+            summary_lines.append(api_limit_note)
+    else:
+        summary_lines.append(f"Sorgente: {source_label}")
+
+    pdf.set_fill_color(*rgb_paper)
+    pdf.set_draw_color(*rgb_border)
+    y_sum = pdf.get_y()
+    sum_text_w = pdf.epw - 8
+    pdf.set_xy(pdf.l_margin + 4, y_sum + 2.5)
+    pdf.set_text_color(*rgb_text)
+    pdf.set_font(font_family, "B", 12)
+    pdf.multi_cell(sum_text_w, 6, _txt(summary_lines[0]))
+    pdf.set_text_color(*rgb_muted)
+    pdf.set_font(font_family, "", 8.5)
+    for line in summary_lines[1:]:
+        pdf.set_x(pdf.l_margin + 4)
+        pdf.multi_cell(sum_text_w, 4.4, _txt(line))
+    y_sum_end = pdf.get_y() + 2.5
+    pdf.set_draw_color(*rgb_border)
+    pdf.rect(pdf.l_margin, y_sum, pdf.epw, y_sum_end - y_sum, style="D")
+    # Left accent stripe on summary box
+    pdf.set_fill_color(*rgb_teal)
+    pdf.rect(pdf.l_margin, y_sum, 1.8, y_sum_end - y_sum, style="F")
+    pdf.set_y(y_sum_end + 4)
 
     for g in norm_groups:
         items = g.get("items") or []
-        total = g.get("total_count") or len(items)
+        cat_rgb = _hex_to_rgb(str(g.get("color") or ""), fallback=rgb_teal)
         if mode != "single":
-            pdf.set_x(pdf.l_margin)
-            pdf.set_font(font_family, "B", 12)
-            pdf.multi_cell(pdf.epw, 6, _txt(f"{g.get('label', 'Risultati')} ({total})"))
-            pdf.ln(2)
+            if pdf.get_y() > pdf.h - 32:
+                pdf.add_page()
+            cy = pdf.get_y()
+            pdf.set_fill_color(*cat_rgb)
+            pdf.rect(pdf.l_margin, cy, pdf.epw, 7.5, style="F")
+            pdf.set_text_color(255, 255, 255)
+            pdf.set_xy(pdf.l_margin + 3.5, cy + 1.1)
+            pdf.set_font(font_family, "B", 10.5)
+            cat_title = f"{g.get('label', 'Risultati')} ({len(items)})"
+            pdf.cell(pdf.epw - 7, 5.2, _txt(cat_title), ln=1)
+            pdf.set_y(cy + 10)
 
         for item in items:
             rec = _extract_film_record(item)
-            pdf.set_x(pdf.l_margin)
-            pdf.set_font(font_family, "B", 11)
-            pdf.multi_cell(pdf.epw, 6, _txt(rec["titolo"]))
+            if pdf.get_y() > pdf.h - 30:
+                pdf.add_page()
 
-            meta_parts = [
-                rec[k] for k in ("titolo_orig", "anno", "paese", "durata", "colore", "voto", "sorgente") if rec[k]
-            ]
+            card_x = pdf.l_margin
+            card_y = pdf.get_y()
+            inner_x = card_x + 4
+            inner_w = pdf.epw - 7
+
+            # Estimate line count by rendering text onto warm paper fill with border after
+            pdf.set_xy(inner_x, card_y + 2.5)
+            pdf.set_text_color(*rgb_text)
+            pdf.set_font(font_family, "B", 10.5)
+            pdf.multi_cell(inner_w, 5.2, _txt(rec["titolo"]))
+
+            if rec["voto"]:
+                pdf.set_x(inner_x)
+                pdf.set_text_color(*rgb_primary)
+                pdf.set_font(font_family, "B", 9)
+                pdf.multi_cell(inner_w, 4.4, _txt(rec["voto"]))
+
+            dur_txt = f"{rec['durata']}'" if rec["durata"] else ""
+            meta_parts = [p for p in (rec["titolo_orig"], rec["anno"], rec["paese"], rec["colore"], dur_txt) if p]
             if meta_parts:
-                pdf.set_x(pdf.l_margin)
-                pdf.set_font(font_family, "", 9.5)
-                pdf.multi_cell(pdf.epw, 5, _txt(" | ".join(meta_parts)))
+                pdf.set_x(inner_x)
+                pdf.set_text_color(*rgb_muted)
+                pdf.set_font(font_family, "", 8.6)
+                pdf.multi_cell(inner_w, 4.4, _txt(" · ".join(meta_parts)))
 
             for key, label in (("regia", "Regia"), ("cast", "Cast"), ("recensione", "Recensione / Trama")):
                 val = rec.get(key, "")
                 if val:
-                    pdf.set_x(pdf.l_margin)
-                    pdf.set_font(font_family, "", 9.5)
-                    pdf.multi_cell(pdf.epw, 5, _txt(f"{label}: {val}"))
-            pdf.ln(3)
+                    pdf.set_x(inner_x)
+                    pdf.set_text_color(30, 41, 59)
+                    pdf.set_font(font_family, "", 8.8)
+                    pdf.multi_cell(inner_w, 4.5, _txt(f"{label}: {val}"))
+
+            card_bottom = pdf.get_y() + 2.5
+            # Draw subtle border and left accent stripe only when card stayed on same page
+            if card_bottom > card_y:
+                pdf.set_draw_color(*rgb_border)
+                pdf.rect(card_x, card_y, pdf.epw, card_bottom - card_y, style="D")
+                pdf.set_fill_color(*cat_rgb)
+                pdf.rect(card_x, card_y, 1.8, card_bottom - card_y, style="F")
+            pdf.set_y(card_bottom + 2.6)
 
     out = pdf.output()
     return bytes(out) if isinstance(out, (bytes, bytearray)) else str(out).encode("latin-1")
+
+
+def _docx_set_cell_shading(cell: Any, hex_fill: str) -> None:
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import nsdecls
+
+    shading = parse_xml(f'<w:shd {nsdecls("w")} w:fill="{hex_fill}"/>')
+    cell._tc.get_or_add_tcPr().append(shading)
+
+
+def _docx_set_cell_borders(cell: Any, left_hex: str, border_hex: str = HEX_BORDER, left_sz: str = "24") -> None:
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import nsdecls
+
+    tc_borders = parse_xml(
+        f'<w:tcBorders {nsdecls("w")}>'
+        f'<w:top w:val="single" w:sz="4" w:space="0" w:color="{border_hex}"/>'
+        f'<w:left w:val="single" w:sz="{left_sz}" w:space="0" w:color="{left_hex}"/>'
+        f'<w:bottom w:val="single" w:sz="4" w:space="0" w:color="{border_hex}"/>'
+        f'<w:right w:val="single" w:sz="4" w:space="0" w:color="{border_hex}"/>'
+        f"</w:tcBorders>"
+    )
+    cell._tc.get_or_add_tcPr().append(tc_borders)
+
+
+def _docx_set_cell_margins(cell: Any, top: int = 90, bottom: int = 90, left: int = 140, right: int = 130) -> None:
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import nsdecls
+
+    tc_mar = parse_xml(
+        f'<w:tcMar {nsdecls("w")}>'
+        f'<w:top w:w="{top}" w:type="dxa"/>'
+        f'<w:left w:w="{left}" w:type="dxa"/>'
+        f'<w:bottom w:w="{bottom}" w:type="dxa"/>'
+        f'<w:right w:w="{right}" w:type="dxa"/>'
+        f"</w:tcMar>"
+    )
+    cell._tc.get_or_add_tcPr().append(tc_mar)
 
 
 def export_to_docx(
@@ -273,53 +488,162 @@ def export_to_docx(
     query: str = "",
     groups: list[dict[str, Any]] | None = None,
     film: dict[str, Any] | None = None,
+    *,
+    source: str = "",
+    api_limit_note: str = "",
 ) -> bytes:
-    """Generate a clean black-on-white Word (.docx) document for either a result list or a single film."""
+    """Generate a site-styled Word (.docx) document matching Il mestolo 2011 visual identity."""
     from docx import Document
-    from docx.shared import Pt, RGBColor
+    from docx.shared import Inches, Pt, RGBColor
 
     heading, norm_groups = _normalize_export_payload(mode, query, groups, film)
+    source_label = _source_label_for_payload(source, norm_groups, film)
+    categories_summary = _build_categories_summary(norm_groups) if mode != "single" else ""
+
+    rgb_primary = RGBColor(*_hex_to_rgb(HEX_PRIMARY))
+    rgb_text = RGBColor(*_hex_to_rgb(HEX_TEXT))
+    rgb_muted = RGBColor(*_hex_to_rgb(HEX_MUTED))
+
     doc = Document()
+    for section in doc.sections:
+        section.top_margin = Inches(0.55)
+        section.bottom_margin = Inches(0.55)
+        section.left_margin = Inches(0.6)
+        section.right_margin = Inches(0.6)
+
     normal_style = doc.styles["Normal"]
     normal_style.font.name = "Calibri"
-    normal_style.font.size = Pt(10.5)
-    normal_style.font.color.rgb = RGBColor(0, 0, 0)
+    normal_style.font.size = Pt(10)
+    normal_style.font.color.rgb = rgb_text
 
-    h = doc.add_heading(heading, level=1)
-    for run in h.runs:
-        run.font.color.rgb = RGBColor(0, 0, 0)
+    # Brand header banner
+    banner_tbl = doc.add_table(rows=1, cols=1)
+    banner_tbl.autofit = True
+    bc = banner_tbl.cell(0, 0)
+    _docx_set_cell_shading(bc, HEX_PRIMARY)
+    _docx_set_cell_borders(bc, HEX_PRIMARY, HEX_PRIMARY, left_sz="6")
+    _docx_set_cell_margins(bc, top=110, bottom=110, left=180, right=180)
+    bp = bc.paragraphs[0]
+    bp.paragraph_format.space_after = Pt(1)
+    r_brand = bp.add_run(BRAND_NAME)
+    r_brand.bold = True
+    r_brand.font.size = Pt(15)
+    r_brand.font.color.rgb = RGBColor(255, 255, 255)
+    bp_sub = bc.add_paragraph()
+    bp_sub.paragraph_format.space_after = Pt(0)
+    r_sub = bp_sub.add_run(BRAND_SUBTITLE)
+    r_sub.font.size = Pt(9.5)
+    r_sub.font.color.rgb = RGBColor(253, 248, 235)
+
+    spacer = doc.add_paragraph()
+    spacer.paragraph_format.space_after = Pt(4)
+
+    # Search summary box
+    sum_tbl = doc.add_table(rows=1, cols=1)
+    sum_tbl.autofit = True
+    sc = sum_tbl.cell(0, 0)
+    _docx_set_cell_shading(sc, HEX_PAPER)
+    _docx_set_cell_borders(sc, HEX_TEAL, HEX_BORDER, left_sz="24")
+    _docx_set_cell_margins(sc, top=90, bottom=90, left=150, right=150)
+    sp = sc.paragraphs[0]
+    sp.paragraph_format.space_after = Pt(2)
+    r_q = sp.add_run(heading)
+    r_q.bold = True
+    r_q.font.size = Pt(12.5)
+    r_q.font.color.rgb = rgb_text
+
+    sp_meta = sc.add_paragraph()
+    sp_meta.paragraph_format.space_after = Pt(0)
+    r_src = sp_meta.add_run(f"Sorgente: {source_label}")
+    r_src.font.size = Pt(9)
+    r_src.font.color.rgb = rgb_muted
+    if mode != "single" and categories_summary:
+        sp_cat = sc.add_paragraph()
+        sp_cat.paragraph_format.space_after = Pt(0)
+        r_cs = sp_cat.add_run(f"Categorie: {categories_summary}")
+        r_cs.font.size = Pt(9)
+        r_cs.font.color.rgb = rgb_muted
+    if api_limit_note:
+        sp_note = sc.add_paragraph()
+        sp_note.paragraph_format.space_after = Pt(0)
+        r_note = sp_note.add_run(api_limit_note)
+        r_note.italic = True
+        r_note.font.size = Pt(8.5)
+        r_note.font.color.rgb = rgb_primary
+
+    gap = doc.add_paragraph()
+    gap.paragraph_format.space_after = Pt(4)
 
     for g in norm_groups:
         items = g.get("items") or []
-        total = g.get("total_count") or len(items)
+        cat_hex = str(g.get("color") or "").strip().lstrip("#").upper()
+        if len(cat_hex) != 6:
+            cat_hex = HEX_TEAL
+
         if mode != "single":
-            ch = doc.add_heading(f"{g.get('label', 'Risultati')} ({total})", level=2)
-            for run in ch.runs:
-                run.font.color.rgb = RGBColor(0, 0, 0)
+            cat_tbl = doc.add_table(rows=1, cols=1)
+            cat_tbl.autofit = True
+            cc = cat_tbl.cell(0, 0)
+            _docx_set_cell_shading(cc, cat_hex)
+            _docx_set_cell_borders(cc, cat_hex, cat_hex, left_sz="6")
+            _docx_set_cell_margins(cc, top=65, bottom=65, left=140, right=140)
+            cp = cc.paragraphs[0]
+            cp.paragraph_format.space_after = Pt(0)
+            rc = cp.add_run(f"{g.get('label', 'Risultati')} ({len(items)})")
+            rc.bold = True
+            rc.font.size = Pt(11)
+            rc.font.color.rgb = RGBColor(255, 255, 255)
+            cg = doc.add_paragraph()
+            cg.paragraph_format.space_after = Pt(2)
 
         for item in items:
             rec = _extract_film_record(item)
-            if mode != "single":
-                fh = doc.add_heading(rec["titolo"], level=3)
-                for run in fh.runs:
-                    run.font.color.rgb = RGBColor(0, 0, 0)
+            card_tbl = doc.add_table(rows=1, cols=1)
+            card_tbl.autofit = True
+            fc = card_tbl.cell(0, 0)
+            _docx_set_cell_shading(fc, HEX_PAPER)
+            _docx_set_cell_borders(fc, cat_hex, HEX_BORDER, left_sz="24")
+            _docx_set_cell_margins(fc, top=80, bottom=80, left=150, right=140)
 
-            for key, label in EXPORT_COLUMNS:
-                if mode != "single" and key == "titolo":
-                    continue
+            tp = fc.paragraphs[0]
+            tp.paragraph_format.space_after = Pt(2)
+            rt = tp.add_run(rec["titolo"])
+            rt.bold = True
+            rt.font.size = Pt(11)
+            rt.font.color.rgb = rgb_text
+            if rec["voto"]:
+                r_sep = tp.add_run("   ")
+                r_sep.font.size = Pt(9)
+                r_v = tp.add_run(rec["voto"])
+                r_v.bold = True
+                r_v.font.size = Pt(9.5)
+                r_v.font.color.rgb = rgb_primary
+
+            dur_txt = f"{rec['durata']}'" if rec["durata"] else ""
+            meta_parts = [p for p in (rec["titolo_orig"], rec["anno"], rec["paese"], rec["colore"], dur_txt) if p]
+            if meta_parts:
+                mp = fc.add_paragraph()
+                mp.paragraph_format.space_after = Pt(2)
+                rm = mp.add_run(" · ".join(meta_parts))
+                rm.font.size = Pt(9)
+                rm.font.color.rgb = rgb_muted
+
+            for key, label in (("regia", "Regia"), ("cast", "Cast"), ("recensione", "Recensione / Trama")):
                 val = rec.get(key, "")
                 if not val:
                     continue
-                p = doc.add_paragraph()
-                p.paragraph_format.space_after = Pt(3)
-                r_lbl = p.add_run(f"{label}: ")
-                r_lbl.bold = True
-                r_lbl.font.color.rgb = RGBColor(0, 0, 0)
-                r_val = p.add_run(val)
-                r_val.font.color.rgb = RGBColor(0, 0, 0)
+                fp = fc.add_paragraph()
+                fp.paragraph_format.space_after = Pt(2)
+                rl = fp.add_run(f"{label}: ")
+                rl.bold = True
+                rl.font.size = Pt(9.5)
+                rl.font.color.rgb = rgb_text
+                rv = fp.add_run(val)
+                rv.font.size = Pt(9.5)
+                rv.font.color.rgb = RGBColor(30, 41, 59)
 
-            if mode != "single":
-                doc.add_paragraph("")
+            sp_after = doc.add_paragraph()
+            sp_after.paragraph_format.space_after = Pt(3)
 
     buf = io.BytesIO()
     doc.save(buf)
@@ -332,6 +656,9 @@ def generate_export_bytes(
     query: str = "",
     groups: list[dict[str, Any]] | None = None,
     film: dict[str, Any] | None = None,
+    *,
+    source: str = "",
+    api_limit_note: str = "",
 ) -> tuple[bytes, str, str]:
     """Dispatch export generation by format ('xlsx', 'pdf', 'docx') and return (bytes, mime, filename)."""
     norm_fmt = (fmt or "").strip().lower()
@@ -342,19 +669,19 @@ def generate_export_bytes(
     )
     if norm_fmt == "xlsx":
         return (
-            export_to_xlsx(mode, query=query, groups=groups, film=film),
+            export_to_xlsx(mode, query=query, groups=groups, film=film, source=source, api_limit_note=api_limit_note),
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             f"{base}.xlsx",
         )
     if norm_fmt == "pdf":
         return (
-            export_to_pdf(mode, query=query, groups=groups, film=film),
+            export_to_pdf(mode, query=query, groups=groups, film=film, source=source, api_limit_note=api_limit_note),
             "application/pdf",
             f"{base}.pdf",
         )
     if norm_fmt == "docx":
         return (
-            export_to_docx(mode, query=query, groups=groups, film=film),
+            export_to_docx(mode, query=query, groups=groups, film=film, source=source, api_limit_note=api_limit_note),
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             f"{base}.docx",
         )
