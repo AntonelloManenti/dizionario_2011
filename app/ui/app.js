@@ -363,6 +363,160 @@ resetBtn.addEventListener('click', () => {
 setFiltersDirty(false);
 updateAdvToggleVisibility();
 
+let lastSearchEndpoint = '/api/search?';
+let lastSearchParamsStr = '';
+let lastSearchGroups = [];
+let lastSearchSource = 'local';
+
+function renderGroupCardsHtml(g, itemCounterObj) {
+  let cardsHtml = '';
+  for (const f of (g.items || [])) {
+    const key = 'item_' + (itemCounterObj.count++);
+    currentItemsMap[key] = f;
+    const metaParts = [];
+    if (f.titolo_orig) metaParts.push(escHtml(f.titolo_orig));
+    if (f.paese) metaParts.push(escHtml(f.paese));
+    if (f.anno) metaParts.push(escHtml(String(f.anno)));
+    if (f.colore) metaParts.push(escHtml(f.colore));
+    if (f.durata_min) metaParts.push(escHtml(f.durata_min + "'"));
+
+    cardsHtml += `<article class="card" style="border-left-color:${g.color}" onclick="openCardFromList('${key}')">`;
+    cardsHtml += `<div class="card-top"><h2 class="film-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2><div class="stars">${formatFilmRating(f)}</div></div>`;
+    if (metaParts.length) cardsHtml += `<div class="meta">${metaParts.join(' &middot; ')}</div>`;
+    if (f.regista) cardsHtml += `<div class="meta"><strong>Regia:</strong> ${escHtml(f.regista)}</div>`;
+    cardsHtml += `</article>`;
+  }
+  return cardsHtml;
+}
+
+function buildSectionInnerHtml(g, itemCounterObj) {
+  const isTruncated = Boolean(g.truncated);
+  let inner = '';
+  if (isTruncated) {
+    const limitText = (g.total_count && g.total_count > g.items.length)
+      ? `Trovati ${g.total_count} risultati totali: visualizzabili i primi ${g.items.length}.`
+      : `Trovati più risultati: visualizzabili i primi ${g.items.length}.`;
+    inner += `<div class="section-limit-note"><span>${escHtml(limitText)}</span><button type="button" class="btn-std section-show-all-btn" onclick="showAllCategoryResults(this, '${escHtml(g.field)}')">Mostra tutti</button></div>`;
+  }
+  inner += renderGroupCardsHtml(g, itemCounterObj);
+  inner += `<div class="section-footer"><button type="button" class="btn-link section-close-bottom" onclick="closeResultSection(this)">Chiudi ${escHtml(g.label)} ▴</button></div>`;
+  return inner;
+}
+
+window.showAllCategoryResults = async function(btnEl, fieldName) {
+  const section = btnEl && btnEl.closest('.section');
+  if (!section) return;
+  btnEl.disabled = true;
+  btnEl.textContent = 'Caricamento...';
+  try {
+    const p = new URLSearchParams(lastSearchParamsStr);
+    p.set('show_all', '1');
+    if (lastSearchSource === 'local' && fieldName && fieldName !== 'all') {
+      p.set('field', fieldName);
+    }
+    const resp = await fetch(lastSearchEndpoint + p.toString());
+    const data = await resp.json();
+    const matched = (data.groups || []).find(g => g.field === fieldName) || (data.groups || [])[0];
+    if (!matched) {
+      btnEl.disabled = false;
+      btnEl.textContent = 'Mostra tutti';
+      return;
+    }
+    const gIdx = lastSearchGroups.findIndex(g => g.field === fieldName);
+    if (gIdx >= 0) lastSearchGroups[gIdx] = matched;
+
+    const badgeEl = section.querySelector('.section-header .badge');
+    if (badgeEl) {
+      badgeEl.textContent = matched.truncated ? `${matched.items.length}+` : String(matched.items.length);
+    }
+    const bodyEl = section.querySelector('.section-body');
+    if (bodyEl) {
+      const counterObj = { count: Object.keys(currentItemsMap).length };
+      bodyEl.innerHTML = buildSectionInnerHtml(matched, counterObj);
+    }
+  } catch (err) {
+    btnEl.disabled = false;
+    btnEl.textContent = 'Mostra tutti';
+  }
+};
+
+async function performExportRequest(payload, statusElId) {
+  const st = statusElId ? document.getElementById(statusElId) : null;
+  if (st) st.textContent = 'Generazione file...';
+  try {
+    const resp = await fetch('/api/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const ct = (resp.headers.get('Content-Type') || '').toLowerCase();
+    if (ct.includes('application/json')) {
+      const data = await resp.json();
+      if (!resp.ok || (!data.ok && !data.cancelled)) {
+        if (st) st.textContent = data.error || 'Errore esportazione';
+        return;
+      }
+      if (data.cancelled) {
+        if (st) st.textContent = '';
+        return;
+      }
+      if (st) st.textContent = 'File salvato!';
+      return;
+    }
+    if (!resp.ok) {
+      if (st) st.textContent = 'Errore esportazione';
+      return;
+    }
+    const blob = await resp.blob();
+    const disp = resp.headers.get('Content-Disposition') || '';
+    const m = disp.match(/filename="([^"]+)"/);
+    const filename = m ? m[1] : `esportazione.${payload.format}`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    if (st) st.textContent = 'Download avviato!';
+  } catch (err) {
+    if (st) st.textContent = 'Errore: ' + err.message;
+  }
+}
+
+window.exportResults = async function(fmt) {
+  if (!lastSearchGroups || lastSearchGroups.length === 0) return;
+  let groupsToExport = lastSearchGroups;
+  const hasTruncated = lastSearchGroups.some(g => Boolean(g.truncated));
+  if (hasTruncated) {
+    const st = document.getElementById('exportListStatus');
+    if (st) st.textContent = 'Caricamento risultati completi...';
+    try {
+      const p = new URLSearchParams(lastSearchParamsStr);
+      p.set('show_all', '1');
+      const resp = await fetch(lastSearchEndpoint + p.toString());
+      const data = await resp.json();
+      if (resp.ok && data.groups && data.groups.length > 0) {
+        groupsToExport = data.groups;
+      }
+    } catch { /* fallback to current groups */ }
+  }
+  await performExportRequest(
+    { format: fmt, mode: 'list', query: lastQuery, groups: groupsToExport },
+    'exportListStatus',
+  );
+};
+
+window.exportSingleFilm = async function(itemKey, fmt) {
+  const film = currentItemsMap[itemKey];
+  if (!film) return;
+  await performExportRequest(
+    { format: fmt, mode: 'single', film },
+    'exportSingleStatus',
+  );
+};
+
 window.toggleResultSection = function(headerEl) {
   const section = headerEl && headerEl.closest('.section');
   if (!section) return;
@@ -480,16 +634,32 @@ async function runSearch(keepScroll = false) {
       return;
     }
     if (!data.groups || data.groups.length === 0) {
+      lastSearchGroups = [];
       resultsEl.innerHTML = `${queryHeaderHtml}<div class="empty-msg">Nessun risultato trovato.</div>`;
       return;
     }
 
-    let html = queryHeaderHtml;
-    let idxCounter = 0;
+    lastSearchEndpoint = endpoint;
+    lastSearchParamsStr = params.toString();
+    lastSearchSource = searchSource;
+    lastSearchGroups = data.groups;
+
+    const exportBarHtml = `
+      <div class="export-bar">
+        <span class="export-bar-label">Esporta elenco:</span>
+        <button type="button" class="btn-std export-btn" onclick="exportResults('xlsx')">Excel (.xlsx)</button>
+        <button type="button" class="btn-std export-btn" onclick="exportResults('pdf')">PDF (.pdf)</button>
+        <button type="button" class="btn-std export-btn" onclick="exportResults('docx')">Word (.docx)</button>
+        <span id="exportListStatus" class="export-status"></span>
+      </div>
+    `;
+
+    let html = queryHeaderHtml + exportBarHtml;
+    const counterObj = { count: 0 };
     for (const g of data.groups) {
       const isTruncated = Boolean(g.truncated);
       const countBadge = isTruncated ? `${g.items.length}+` : String(g.items.length);
-      html += `<div class="section">`;
+      html += `<div class="section" data-field="${escHtml(g.field)}">`;
       html += `<button type="button" class="section-header" aria-expanded="false" onclick="toggleResultSection(this)">`
         + `<span class="section-chevron">▸</span>`
         + `<span class="section-title">${escHtml(g.label)}</span>`
@@ -497,29 +667,7 @@ async function runSearch(keepScroll = false) {
         + `<span class="section-toggle-hint">Mostra</span>`
         + `</button>`;
       html += `<div class="section-body">`;
-      if (isTruncated) {
-        const limitText = (g.total_count && g.total_count > g.items.length)
-          ? `Trovati ${g.total_count} risultati totali: visualizzabili i primi ${g.items.length}.`
-          : `Trovati più risultati: visualizzabili i primi ${g.items.length}.`;
-        html += `<div class="section-limit-note">${escHtml(limitText)}</div>`;
-      }
-      for (const f of g.items) {
-        const key = 'item_' + (idxCounter++);
-        currentItemsMap[key] = f;
-        const metaParts = [];
-        if (f.titolo_orig) metaParts.push(escHtml(f.titolo_orig));
-        if (f.paese) metaParts.push(escHtml(f.paese));
-        if (f.anno) metaParts.push(escHtml(String(f.anno)));
-        if (f.colore) metaParts.push(escHtml(f.colore));
-        if (f.durata_min) metaParts.push(escHtml(f.durata_min + "'"));
-
-        html += `<article class="card" style="border-left-color:${g.color}" onclick="openCardFromList('${key}')">`;
-        html += `<div class="card-top"><h2 class="film-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2><div class="stars">${formatFilmRating(f)}</div></div>`;
-        if (metaParts.length) html += `<div class="meta">${metaParts.join(' &middot; ')}</div>`;
-        if (f.regista) html += `<div class="meta"><strong>Regia:</strong> ${escHtml(f.regista)}</div>`;
-        html += `</article>`;
-      }
-      html += `<div class="section-footer"><button type="button" class="btn-link section-close-bottom" onclick="closeResultSection(this)">Chiudi ${escHtml(g.label)} ▴</button></div>`;
+      html += buildSectionInnerHtml(g, counterObj);
       html += `</div>`;
       html += `</div>`;
     }
@@ -571,6 +719,10 @@ function renderModalView(itemKey) {
     html += `
       <div class="modal-footer">
         <a class="btn-std" style="text-decoration:none;" href="${escHtml(extUrl)}" target="_blank" rel="noopener">${extLabel}</a>
+        <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'xlsx')">Excel (.xlsx)</button>
+        <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'pdf')">PDF (.pdf)</button>
+        <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'docx')">Word (.docx)</button>
+        <span id="exportSingleStatus" style="font-size:0.82rem;color:#475569;margin-left:auto;"></span>
       </div>
     `;
     modalBody.innerHTML = html;
@@ -614,6 +766,10 @@ function renderModalView(itemKey) {
     <div class="modal-footer">
       <button type="button" class="btn-std" onclick="verifyWikipedia('${itemKey}')">Verifica su Wikipedia</button>
       <button type="button" class="btn-std" onclick="renderModalEdit('${itemKey}')">Edit</button>
+      <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'xlsx')">Excel (.xlsx)</button>
+      <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'pdf')">PDF (.pdf)</button>
+      <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'docx')">Word (.docx)</button>
+      <span id="exportSingleStatus" style="font-size:0.82rem;color:#475569;margin-left:auto;"></span>
     </div>
   `;
   modalBody.innerHTML = html;

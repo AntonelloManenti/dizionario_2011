@@ -121,6 +121,8 @@ def search_films(db_path: Path, query_params: dict[str, Any]) -> list[dict[str, 
         raise FileNotFoundError(f"Database non trovato: {db_path}")
 
     q = str(query_params.get("q") or "").strip()
+    show_all = str(query_params.get("show_all") or "").strip().lower() in ("1", "true", "yes")
+    only_field = str(query_params.get("field") or "").strip()
     raw_fields = query_params.get("fields")
     if isinstance(raw_fields, list):
         allowed_fields = {f for f in raw_fields if f in VALID_FIELD_NAMES}
@@ -140,10 +142,11 @@ def search_films(db_path: Path, query_params: dict[str, Any]) -> list[dict[str, 
 
         if not q:
             where_sql = (" WHERE " + " AND ".join(common_clauses)) if common_clauses else ""
-            sql = f"SELECT f.* FROM films f{where_sql} ORDER BY f.titolo_it COLLATE NOCASE ASC LIMIT 501"
+            limit_clause = "" if show_all else " LIMIT 501"
+            sql = f"SELECT f.* FROM films f{where_sql} ORDER BY f.titolo_it COLLATE NOCASE ASC{limit_clause}"
             cur.execute(sql, common_params)
             rows = [dict(r) for r in cur.fetchall()]
-            truncated = len(rows) > 500
+            truncated = (not show_all) and (len(rows) > 500)
             if truncated:
                 rows = rows[:500]
                 cur.execute(f"SELECT COUNT(*) FROM films f{where_sql}", common_params)
@@ -168,10 +171,13 @@ def search_films(db_path: Path, query_params: dict[str, Any]) -> list[dict[str, 
         for col_name, label, color in SEARCH_FIELDS:
             if col_name not in allowed_fields:
                 continue
+            if only_field and col_name != only_field:
+                continue
 
             rows: list[dict[str, Any]] = []
             truncated = False
             total_count = 0
+            limit_clause = "" if show_all else " LIMIT 301"
             # Use FTS5 for multi-word / word queries when available, with LIKE fallback for substrings
             use_fts = has_fts and col_name != "anno" and len(q) >= 3
             if use_fts:
@@ -185,11 +191,11 @@ def search_films(db_path: Path, query_params: dict[str, Any]) -> list[dict[str, 
                         "JOIN films_fts ON f.id = films_fts.rowid "
                         f"WHERE films_fts MATCH ?{where_extra}"
                     )
-                    sql = f"SELECT f.* {from_where} ORDER BY f.titolo_it COLLATE NOCASE ASC LIMIT 301"
+                    sql = f"SELECT f.* {from_where} ORDER BY f.titolo_it COLLATE NOCASE ASC{limit_clause}"
                     try:
                         cur.execute(sql, params)
                         rows = [dict(r) for r in cur.fetchall()]
-                        if len(rows) > 300:
+                        if (not show_all) and len(rows) > 300:
                             truncated = True
                             rows = rows[:300]
                             cur.execute(f"SELECT COUNT(*) {from_where}", params)
@@ -208,10 +214,10 @@ def search_films(db_path: Path, query_params: dict[str, Any]) -> list[dict[str, 
                     clauses.append(f'f."{col_name}" LIKE ?')
                 params.append(like)
                 from_where = "FROM films f WHERE " + " AND ".join(clauses)
-                sql = f"SELECT f.* {from_where} ORDER BY f.titolo_it COLLATE NOCASE ASC LIMIT 301"
+                sql = f"SELECT f.* {from_where} ORDER BY f.titolo_it COLLATE NOCASE ASC{limit_clause}"
                 cur.execute(sql, params)
                 rows = [dict(r) for r in cur.fetchall()]
-                if len(rows) > 300:
+                if (not show_all) and len(rows) > 300:
                     truncated = True
                     rows = rows[:300]
                     cur.execute(f"SELECT COUNT(*) {from_where}", params)

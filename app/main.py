@@ -39,6 +39,7 @@ from app.ai.standalone import (
 from app.config import configure_ssl_environment, get_resource_root, load_settings, save_settings
 from app.tmdb import gather_tmdb_context_for_ai, get_tmdb_genres, get_tmdb_movie_detail, search_tmdb
 from app.omdb import search_omdb
+from app.exporter import generate_export_bytes
 from app.db import (
     ensure_local_db,
     execute_readonly_sql,
@@ -193,6 +194,47 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self._send_json(get_update_progress())
                 return
 
+            if path == "/api/export":
+                try:
+                    fmt = str(data.get("format") or "").strip().lower()
+                    mode = str(data.get("mode") or "list").strip().lower()
+                    query = str(data.get("query") or "")
+                    groups = data.get("groups") if isinstance(data.get("groups"), list) else None
+                    film = data.get("film") if isinstance(data.get("film"), dict) else None
+                    content, mime, filename = generate_export_bytes(fmt, mode, query=query, groups=groups, film=film)
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, 400)
+                    return
+
+                try:
+                    import webview
+                    if getattr(webview, "windows", None):
+                        win = webview.windows[0]
+                        save_dialog = getattr(getattr(webview, "FileDialog", None), "SAVE", getattr(webview, "SAVE_DIALOG", 30))
+                        ext = filename.rsplit(".", 1)[-1].upper()
+                        file_types = (f"File {ext} (*.{ext.lower()})",)
+                        chosen = win.create_file_dialog(save_dialog, save_filename=filename, file_types=file_types)
+                        if not chosen:
+                            self._send_json({"ok": False, "cancelled": True})
+                            return
+                        out_path = Path(chosen[0] if isinstance(chosen, (list, tuple)) else chosen)
+                        out_path.write_bytes(content)
+                        self._send_json({"ok": True, "saved_path": str(out_path)})
+                        return
+                except ImportError:
+                    pass
+                except Exception:
+                    pass
+
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Length", str(len(content)))
+                self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(content)
+                return
+
             if path == "/api/ai/discover-cloud":
                 preset = str(data.get("preset") or "gemini")
                 api_key = str(data.get("api_key") or "")
@@ -314,6 +356,47 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 data = self._read_json_body()
             except Exception as exc:
                 self._send_json({"ok": False, "error": f"JSON non valido: {exc}"}, 400)
+                return
+
+            if path == "/api/export":
+                try:
+                    fmt = str(data.get("format") or "").strip().lower()
+                    mode = str(data.get("mode") or "list").strip().lower()
+                    query = str(data.get("query") or "")
+                    groups = data.get("groups") if isinstance(data.get("groups"), list) else None
+                    film = data.get("film") if isinstance(data.get("film"), dict) else None
+                    content, mime, filename = generate_export_bytes(fmt, mode, query=query, groups=groups, film=film)
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, 400)
+                    return
+
+                try:
+                    import webview
+                    if getattr(webview, "windows", None):
+                        win = webview.windows[0]
+                        save_dialog = getattr(getattr(webview, "FileDialog", None), "SAVE", getattr(webview, "SAVE_DIALOG", 30))
+                        ext = filename.rsplit(".", 1)[-1].upper()
+                        file_types = (f"File {ext} (*.{ext.lower()})",)
+                        chosen = win.create_file_dialog(save_dialog, save_filename=filename, file_types=file_types)
+                        if not chosen:
+                            self._send_json({"ok": False, "cancelled": True})
+                            return
+                        out_path = Path(chosen[0] if isinstance(chosen, (list, tuple)) else chosen)
+                        out_path.write_bytes(content)
+                        self._send_json({"ok": True, "saved_path": str(out_path)})
+                        return
+                except ImportError:
+                    pass
+                except Exception:
+                    pass
+
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Length", str(len(content)))
+                self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(content)
                 return
 
             if path == "/api/ai/discover-cloud":
