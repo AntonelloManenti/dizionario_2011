@@ -19,7 +19,8 @@ HEX_PAPER = "FDF8EB"       # card paper (--card)
 HEX_SOFT = "F9F1DC"        # soft surface (--surface-soft)
 HEX_BORDER = "DFD3B5"      # light border (--border-light)
 
-_PDF_BG_CACHE: bytes | None = None
+_WATERMARK_PNG_CACHE: bytes | None = None
+_WATERMARK_ASPECT: float = 408.0 / 456.0  # height / width fallback
 
 
 def _get_ui_asset(filename: str) -> Path | None:
@@ -37,41 +38,33 @@ def _get_ui_asset(filename: str) -> Path | None:
     return None
 
 
-def _get_pdf_bg_bytes() -> bytes | None:
-    """Build an A4 background image matching the app's warm paper + riso-bg.jpg bottom-right watermark."""
-    global _PDF_BG_CACHE
-    if _PDF_BG_CACHE is not None:
-        return _PDF_BG_CACHE
-    bg_path = _get_ui_asset("riso-bg.jpg")
-    if bg_path is None:
-        return None
+def _get_watermark_png_bytes(opacity: float = 0.22) -> tuple[bytes | None, float]:
+    """Return (png_bytes, aspect_h_over_w) for the isolated characters watermark."""
+    global _WATERMARK_PNG_CACHE, _WATERMARK_ASPECT
+    if _WATERMARK_PNG_CACHE is not None:
+        return _WATERMARK_PNG_CACHE, _WATERMARK_ASPECT
+    wm_path = _get_ui_asset("export-watermark.png")
+    if wm_path is None:
+        return None, _WATERMARK_ASPECT
     try:
-        from PIL import Image, ImageChops
+        from PIL import Image
 
-        # 1240 x 1754 px ≈ A4 at 150 DPI (crisp yet lightweight)
-        page_w, page_h = 1240, 1754
-        paper_rgb = _hex_to_rgb(HEX_BG_PAPER, (247, 237, 212))
-        canvas = Image.new("RGB", (page_w, page_h), paper_rgb)
-
-        art = Image.open(bg_path).convert("RGB")
-        target_w = int(page_w * 0.68)
-        target_h = max(1, int(art.height * (target_w / max(1, art.width))))
-        art = art.resize((target_w, target_h), Image.Resampling.LANCZOS)
-
-        # Multiply blend onto paper at ~30% opacity (matching styles.css body::before)
-        patch_x = page_w - target_w + 30
-        patch_y = page_h - target_h + 20
-        overlay = Image.new("RGB", (page_w, page_h), (255, 255, 255))
-        overlay.paste(art, (patch_x, patch_y))
-        multiplied = ImageChops.multiply(canvas, overlay)
-        blended = Image.blend(canvas, multiplied, alpha=0.30)
+        img = Image.open(wm_path).convert("RGBA")
+        w, h = img.size
+        if w > 0:
+            _WATERMARK_ASPECT = h / w
+        # Scale alpha channel for delicate watermark appearance
+        r, g, b, a = img.split()
+        alpha_factor = max(0.05, min(1.0, float(opacity)))
+        a = a.point(lambda px: int(px * alpha_factor))
+        wm = Image.merge("RGBA", (r, g, b, a))
 
         out_buf = io.BytesIO()
-        blended.save(out_buf, format="JPEG", quality=82, optimize=True)
-        _PDF_BG_CACHE = out_buf.getvalue()
-        return _PDF_BG_CACHE
+        wm.save(out_buf, format="PNG", optimize=True)
+        _WATERMARK_PNG_CACHE = out_buf.getvalue()
+        return _WATERMARK_PNG_CACHE, _WATERMARK_ASPECT
     except Exception:
-        return None
+        return None, _WATERMARK_ASPECT
 
 EXPORT_COLUMNS: list[tuple[str, str]] = [
     ("titolo", "Titolo"),
@@ -369,15 +362,18 @@ def export_to_pdf(
     rgb_paper = _hex_to_rgb(HEX_PAPER)
     rgb_border = _hex_to_rgb(HEX_BORDER)
 
-    bg_bytes = _get_pdf_bg_bytes()
+    wm_bytes, wm_aspect = _get_watermark_png_bytes(opacity=0.22)
 
     class _StyledPDF(FPDF):
         def header(self) -> None:
-            if bg_bytes:
-                self.image(io.BytesIO(bg_bytes), x=0, y=0, w=self.w, h=self.h)
-            else:
-                self.set_fill_color(*_hex_to_rgb(HEX_BG_PAPER))
-                self.rect(0, 0, self.w, self.h, style="F")
+            self.set_fill_color(*_hex_to_rgb(HEX_BG_PAPER))
+            self.rect(0, 0, self.w, self.h, style="F")
+            if wm_bytes:
+                wm_w = 105.0
+                wm_h = wm_w * wm_aspect
+                wm_x = (self.w - wm_w) / 2.0
+                wm_y = self.h - wm_h - 4.0
+                self.image(io.BytesIO(wm_bytes), x=wm_x, y=wm_y, w=wm_w, h=wm_h)
 
     pdf = _StyledPDF(orientation="P", unit="mm", format="A4")
     pdf.set_auto_page_break(auto=True, margin=14)
@@ -560,6 +556,49 @@ def _docx_set_cell_margins(cell: Any, top: int = 90, bottom: int = 90, left: int
     cell._tc.get_or_add_tcPr().append(tc_mar)
 
 
+def _docx_add_bottom_center_watermark(section: Any, wm_bytes: bytes, wm_aspect: float, width_inches: float = 3.8) -> None:
+    """Attach a bottom-centered behind-text watermark image to a Word section footer."""
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import nsdecls
+    from docx.shared import Inches
+
+    footer = section.footer
+    footer.is_linked_to_previous = False
+    p = footer.paragraphs[0] if footer.paragraphs else footer.add_paragraph()
+    p.paragraph_format.space_before = 0
+    p.paragraph_format.space_after = 0
+
+    run = p.add_run()
+    width_emu = int(Inches(width_inches))
+    height_emu = int(width_emu * wm_aspect)
+    shape = run.add_picture(io.BytesIO(wm_bytes), width=Inches(width_inches))
+    inline = shape._inline
+    graphic_xml = inline.find("{http://schemas.openxmlformats.org/drawingml/2006/main}graphic")
+    doc_pr = inline.find("{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr")
+    doc_pr_id = doc_pr.get("id", "1") if doc_pr is not None else "1"
+    doc_pr_name = doc_pr.get("name", "Watermark") if doc_pr is not None else "Watermark"
+    if graphic_xml is None:
+        return
+
+    anchor_xml = (
+        f'<wp:anchor {nsdecls("wp", "a", "pic", "r")} '
+        'distT="0" distB="0" distL="0" distR="0" simplePos="0" '
+        'relativeHeight="251658240" behindDoc="1" locked="0" layoutInCell="1" allowOverlap="1">'
+        '<wp:simplePos x="0" y="0"/>'
+        '<wp:positionH relativeFrom="page"><wp:align>center</wp:align></wp:positionH>'
+        '<wp:positionV relativeFrom="page"><wp:align>bottom</wp:align></wp:positionV>'
+        f'<wp:extent cx="{width_emu}" cy="{height_emu}"/>'
+        '<wp:effectExtent l="0" t="0" r="0" b="0"/>'
+        '<wp:wrapNone/>'
+        f'<wp:docPr id="{doc_pr_id}" name="{doc_pr_name}"/>'
+        '<wp:cNvGraphicFramePr/>'
+        "</wp:anchor>"
+    )
+    anchor = parse_xml(anchor_xml)
+    anchor.append(graphic_xml)
+    inline.getparent().replace(inline, anchor)
+
+
 def export_to_docx(
     mode: str,
     query: str = "",
@@ -581,12 +620,16 @@ def export_to_docx(
     rgb_text = RGBColor(*_hex_to_rgb(HEX_TEXT))
     rgb_muted = RGBColor(*_hex_to_rgb(HEX_MUTED))
 
+    wm_bytes, wm_aspect = _get_watermark_png_bytes(opacity=0.22)
+
     doc = Document()
     for section in doc.sections:
         section.top_margin = Inches(0.55)
         section.bottom_margin = Inches(0.55)
         section.left_margin = Inches(0.6)
         section.right_margin = Inches(0.6)
+        if wm_bytes:
+            _docx_add_bottom_center_watermark(section, wm_bytes, wm_aspect)
 
     normal_style = doc.styles["Normal"]
     normal_style.font.name = "Calibri"

@@ -15,7 +15,7 @@
 - `app/ai/standalone.py` — wrapper `llama.cpp` (GGUF) e gestione installazione/rimozione locale.
 - `app/ai/providers.py` — chiamate multi-provider cloud/locali con ruoli SQL/Testo e fallback.
 - `app/ai/prompts.py` — prompt riformulazione, DBA Text-to-SQL, analisi testo e diff Edit.
-- `app/ui/index.html`, `app/ui/styles.css`, `app/ui/app.js`, `app/ui/riso-bg.jpg`, `app/ui/AmaticSC-Bold.ttf` — UI unificata, font e sfondo risograph (ricerca, scheda, Edit, Wizard, Impostazioni, Chat, Diff).
+- `app/ui/index.html`, `app/ui/styles.css`, `app/ui/app.js`, `app/ui/riso-bg.jpg`, `app/ui/export-watermark.png`, `app/ui/AmaticSC-Bold.ttf` — UI unificata, font, sfondo risograph e filigrana esportazioni PDF/DOCX.
 - `assets/icon.png`, `assets/icon.ico`, `assets/icon.icns` — icona dell'app (`Mereghetti 2011`).
 - `tests/test_db.py`, `tests/test_wiki.py`, `tests/test_ai.py`, `tests/test_updater.py`, `tests/test_tmdb.py`, `tests/test_omdb.py`, `tests/test_exporter.py` — test unitari leggeri.
 - `.github/workflows/build.yml` — build parallele Windows x64 (`.exe`) e macOS arm64 (`.dmg`).

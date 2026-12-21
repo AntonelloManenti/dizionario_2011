@@ -59,6 +59,10 @@ class TestExporter(unittest.TestCase):
         self.assertIn("IL MESTOLO 2011", full_text)
         self.assertIn("Trovato nel titolo (1)", full_text)
         self.assertIn("Federico Fellini", full_text)
+        footer_xml = doc.sections[0].footer._element.xml
+        self.assertIn("behindDoc=\"1\"", footer_xml)
+        self.assertIn("<wp:align>center</wp:align>", footer_xml)
+        self.assertIn("<wp:align>bottom</wp:align>", footer_xml)
 
     def test_export_single_film_all_formats(self) -> None:
         for fmt, magic in (("xlsx", b"PK"), ("pdf", b"%PDF"), ("docx", b"PK")):
