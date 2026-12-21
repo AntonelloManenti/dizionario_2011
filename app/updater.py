@@ -257,28 +257,30 @@ def download_and_verify_update(download_url: str, expected_sha256: str = "") -> 
         raise
 
 
-def launch_installer_and_exit(installer_path: Path) -> None:
+def launch_installer_and_exit(installer_path: Path, *, relaunch: bool = True) -> None:
     """Launch platform installer to replace ONLY app binaries (never user data/DB) and exit."""
     if sys.platform == "win32":
         # Inno Setup silent upgrade: updates {app} binaries, leaves %LOCALAPPDATA%\dizionario_2011\mereghetti_full.db untouched
+        cmd = [str(installer_path), "/SILENT", "/CLOSEAPPLICATIONS", f"/relaunch={'1' if relaunch else '0'}"]
         subprocess.Popen(
-            [str(installer_path), "/SILENT", "/CLOSEAPPLICATIONS"],
+            cmd,
             creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
             close_fds=True,
         )
         os._exit(0)
     elif sys.platform == "darwin":
-        # Mount .dmg, replace .app bundle in /Applications, unmount and relaunch
+        # Mount .dmg, replace .app bundle in /Applications, unmount and optionally relaunch
         mount_point = Path(tempfile.mkdtemp(prefix="dizionario_dmg_"))
         subprocess.run(["hdiutil", "attach", str(installer_path), "-mountpoint", str(mount_point), "-nobrowse", "-quiet"], check=True)
         src_app = mount_point / "Mereghetti 2011.app"
         dst_app = Path("/Applications/Mereghetti 2011.app")
         lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+        relaunch_cmd = f" && open -a '{dst_app}'" if relaunch else ""
         script = (
             f"sleep 1 && rm -rf '{dst_app}' && cp -R '{src_app}' '{dst_app}' "
             f"&& touch '{dst_app}' "
             f"&& ('{lsregister}' -f '{dst_app}' >/dev/null 2>&1 || true) "
-            f"&& hdiutil detach '{mount_point}' -quiet && open -a '{dst_app}'"
+            f"&& hdiutil detach '{mount_point}' -quiet{relaunch_cmd}"
         )
         subprocess.Popen(["/bin/sh", "-c", script], start_new_session=True)
         os._exit(0)

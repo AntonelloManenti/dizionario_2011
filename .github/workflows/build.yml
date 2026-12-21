@@ -70,7 +70,7 @@ jobs:
           Name: "{autodesktop}\Mereghetti 2011"; Filename: "{app}\Mereghetti 2011.exe"
 
           [Run]
-          Filename: "{app}\Mereghetti 2011.exe"; Description: "Avvia Mereghetti 2011"; Flags: nowait postinstall runasoriginaluser
+          Filename: "{app}\Mereghetti 2011.exe"; Description: "Avvia Mereghetti 2011"; Flags: nowait postinstall runasoriginaluser; Check: ExpandConstant('{param:relaunch|1}') = '1'
           "@
           Set-Content -Path installer.iss -Value $iss -Encoding UTF8
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
