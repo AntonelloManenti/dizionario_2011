@@ -2673,17 +2673,32 @@ window.saveSettingsModal = async () => {
 };
 
 // ======================== AUTO-UPDATE & STARTUP (LAZY-START) ========================
+let stagedUpdateVersion = '';
+
 function showUpdateBanner(info) {
   window._pendingUpdateInfo = info;
   const banner = document.getElementById('updateBanner');
   if (!banner) return;
+  if (stagedUpdateVersion && stagedUpdateVersion === info.latest_version) {
+    banner.innerHTML = `
+      <div>
+        <strong>Aggiornamento v${escHtml(info.latest_version)} pronto</strong>
+        <span style="color:#cbd5e1;font-size:0.88rem;margin-left:6px;">Verrà installato automaticamente quando chiudi l'app (senza riaprire).</span>
+      </div>
+      <div class="update-banner-actions">
+        <button type="button" class="btn-save" onclick="showUpdateModal(window._pendingUpdateInfo)">Opzioni</button>
+      </div>
+    `;
+    banner.style.display = 'flex';
+    return;
+  }
   banner.innerHTML = `
     <div>
       <strong>Nuova versione disponibile: v${escHtml(info.latest_version)}</strong>
       <span style="color:#cbd5e1;font-size:0.88rem;margin-left:6px;">(attuale v${escHtml(info.current_version)} &middot; il DB locale resta intatto)</span>
     </div>
     <div class="update-banner-actions">
-      <button type="button" class="btn-save" onclick="showUpdateModal(window._pendingUpdateInfo)">Aggiorna ora</button>
+      <button type="button" class="btn-save" onclick="showUpdateModal(window._pendingUpdateInfo)">Installa subito / alla chiusura</button>
       <button type="button" class="btn-link" onclick="document.getElementById('updateBanner').style.display='none'">Ricordamelo dopo</button>
     </div>
   `;
@@ -2692,6 +2707,7 @@ function showUpdateBanner(info) {
 
 function showUpdateModal(info) {
   window._pendingUpdateInfo = info;
+  const isStaged = Boolean(stagedUpdateVersion && stagedUpdateVersion === info.latest_version);
   modalBody.innerHTML = `
     <h2 class="modal-title">Aggiornamento disponibile (v${escHtml(info.latest_version)})</h2>
     <p style="color:#475569;font-size:0.94rem;">
@@ -2702,10 +2718,13 @@ function showUpdateModal(info) {
         Verranno aggiornati solo i binari e le risorse dell'app. Il tuo database locale (<code>mereghetti_full.db</code>) e le tue modifiche <strong>non verranno toccati</strong>.
       </p>
     </div>
-    <div id="updateInstallStatus" style="margin-top:10px;font-size:0.9rem;color:#334155;"></div>
+    <div id="updateInstallStatus" style="margin-top:10px;font-size:0.9rem;color:#334155;">
+      ${isStaged ? '<span style="color:#15803d;font-weight:600;">Pacchetto già scaricato e pronto: verrà installato alla chiusura dell\'app (senza riaprire).</span>' : ''}
+    </div>
     <div class="modal-footer">
       <button type="button" class="btn-cancel" onclick="closeModal()">Più tardi</button>
-      <button type="button" id="installUpdateBtn" class="btn-save" onclick="installAppUpdate()">Aggiorna e riavvia</button>
+      <button type="button" id="stageExitUpdateBtn" class="btn-std" ${isStaged ? 'disabled' : ''} onclick="stageUpdateOnExit()">Installa alla chiusura (senza riaprire)</button>
+      <button type="button" id="installUpdateBtn" class="btn-save" onclick="installAppUpdate(true)">Aggiorna e riavvia ora</button>
     </div>
   `;
   modal.classList.add('open');
@@ -2721,13 +2740,9 @@ function renderUpdateProgressHtml(pct, message) {
   `;
 }
 
-window.installAppUpdate = async function() {
-  const info = window._pendingUpdateInfo;
-  if (!info) return;
-  const st = document.getElementById('updateInstallStatus');
-  const btn = document.getElementById('installUpdateBtn');
-  if (btn) btn.disabled = true;
-  st.innerHTML = renderUpdateProgressHtml(0, 'Connessione al server di aggiornamento...');
+async function _runUpdateDownloadCall(endpoint, bodyObj, statusEl, btnsToDisable, onSuccess) {
+  btnsToDisable.forEach(b => { if (b) b.disabled = true; });
+  if (statusEl) statusEl.innerHTML = renderUpdateProgressHtml(0, 'Connessione al server di aggiornamento...');
 
   let polling = true;
   const pollTimer = setInterval(async () => {
@@ -2736,33 +2751,72 @@ window.installAppUpdate = async function() {
       const pr = await fetch('/api/app-update/progress');
       const p = await pr.json();
       if (!polling) return;
-      if (p && p.message) {
-        st.innerHTML = renderUpdateProgressHtml(p.percent || 0, p.message);
+      if (p && p.message && statusEl) {
+        statusEl.innerHTML = renderUpdateProgressHtml(p.percent || 0, p.message);
       }
     } catch { /* ignore transient poll error */ }
   }, 250);
 
   try {
-    const resp = await fetch('/api/app-update/install', {
+    const resp = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ download_url: info.download_url, sha256: info.sha256 }),
+      body: JSON.stringify(bodyObj),
     });
     const data = await resp.json();
     polling = false;
     clearInterval(pollTimer);
     if (!resp.ok || !data.ok) {
-      if (btn) btn.disabled = false;
-      st.textContent = 'Errore aggiornamento: ' + (data.error || resp.status);
+      btnsToDisable.forEach(b => { if (b) b.disabled = false; });
+      if (statusEl) statusEl.textContent = 'Errore aggiornamento: ' + (data.error || resp.status);
       return;
     }
-    st.innerHTML = renderUpdateProgressHtml(100, 'Installazione avviata (100%), riavvio in corso...');
+    onSuccess(data);
   } catch (err) {
     polling = false;
     clearInterval(pollTimer);
-    if (btn) btn.disabled = false;
-    st.textContent = 'Errore: ' + err.message;
+    btnsToDisable.forEach(b => { if (b) b.disabled = false; });
+    if (statusEl) statusEl.textContent = 'Errore: ' + err.message;
   }
+}
+
+window.installAppUpdate = async function(relaunch = true) {
+  const info = window._pendingUpdateInfo;
+  if (!info) return;
+  const st = document.getElementById('updateInstallStatus');
+  const btn = document.getElementById('installUpdateBtn');
+  const stageBtn = document.getElementById('stageExitUpdateBtn');
+  await _runUpdateDownloadCall(
+    '/api/app-update/install',
+    { download_url: info.download_url, sha256: info.sha256, relaunch: Boolean(relaunch) },
+    st,
+    [btn, stageBtn],
+    () => {
+      if (st) st.innerHTML = renderUpdateProgressHtml(100, relaunch ? 'Installazione avviata (100%), riavvio in corso...' : 'Installazione avviata (100%), chiusura in corso...');
+    },
+  );
+};
+
+window.stageUpdateOnExit = async function() {
+  const info = window._pendingUpdateInfo;
+  if (!info) return;
+  const st = document.getElementById('updateInstallStatus');
+  const btn = document.getElementById('installUpdateBtn');
+  const stageBtn = document.getElementById('stageExitUpdateBtn');
+  await _runUpdateDownloadCall(
+    '/api/app-update/stage-on-exit',
+    { download_url: info.download_url, sha256: info.sha256 },
+    st,
+    [btn, stageBtn],
+    () => {
+      stagedUpdateVersion = info.latest_version || '';
+      if (btn) btn.disabled = false;
+      if (st) {
+        st.innerHTML = '<span style="color:#15803d;font-weight:600;">Aggiornamento scaricato e pronto! Verrà installato alla chiusura dell\'app (senza riaprire).</span>';
+      }
+      showUpdateBanner(info);
+    },
+  );
 };
 
 window.manualCheckUpdates = async function() {
@@ -2814,6 +2868,7 @@ function runBackgroundUpdateCheck() {
       showNewLocalModelsPrompt(data.new_local_models);
     }
     runBackgroundUpdateCheck();
+    setInterval(runBackgroundUpdateCheck, 10 * 60 * 1000);
   } catch (err) {
     console.error('Startup error:', err);
   }

@@ -87,6 +87,7 @@ class AppContext:
         self.active_ai_requests: dict[str, threading.Event] = {}
         self.ai_progress: dict[str, str] = {}
         self.install_jobs: dict[str, dict[str, Any]] = {}
+        self.pending_exit_installer: Path | None = None
         self.ai_lock = threading.Lock()
 
     def set_install_progress(self, job_id: str, message: str, percent: int | None = None, *, done: bool = False, ok: bool = True, error: str = "") -> None:
@@ -279,8 +280,21 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         str(data.get("download_url") or ""),
                         str(data.get("sha256") or ""),
                     )
-                    self._send_json({"ok": True, "installing": True})
-                    threading.Timer(0.3, launch_installer_and_exit, args=(installer_path,)).start()
+                    relaunch = bool(data.get("relaunch", True))
+                    self._send_json({"ok": True, "installing": True, "relaunch": relaunch})
+                    threading.Timer(0.3, launch_installer_and_exit, args=(installer_path,), kwargs={"relaunch": relaunch}).start()
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, 500)
+                return
+
+            if path == "/api/app-update/stage-on-exit":
+                try:
+                    installer_path = download_and_verify_update(
+                        str(data.get("download_url") or ""),
+                        str(data.get("sha256") or ""),
+                    )
+                    ctx.pending_exit_installer = installer_path
+                    self._send_json({"ok": True, "staged": True})
                 except Exception as exc:
                     self._send_json({"ok": False, "error": str(exc)}, 500)
                 return
@@ -462,8 +476,21 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         str(data.get("download_url") or ""),
                         str(data.get("sha256") or ""),
                     )
-                    self._send_json({"ok": True, "installing": True})
-                    threading.Timer(0.3, launch_installer_and_exit, args=(installer_path,)).start()
+                    relaunch = bool(data.get("relaunch", True))
+                    self._send_json({"ok": True, "installing": True, "relaunch": relaunch})
+                    threading.Timer(0.3, launch_installer_and_exit, args=(installer_path,), kwargs={"relaunch": relaunch}).start()
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, 500)
+                return
+
+            if path == "/api/app-update/stage-on-exit":
+                try:
+                    installer_path = download_and_verify_update(
+                        str(data.get("download_url") or ""),
+                        str(data.get("sha256") or ""),
+                    )
+                    ctx.pending_exit_installer = installer_path
+                    self._send_json({"ok": True, "staged": True})
                 except Exception as exc:
                     self._send_json({"ok": False, "error": str(exc)}, 500)
                 return
@@ -889,6 +916,7 @@ def start_server(port: int = 0) -> tuple[ThreadingHTTPServer, int]:
     db_path = ensure_local_db()
     ctx = AppContext(db_path=db_path)
     server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(ctx))
+    server.app_ctx = ctx  # type: ignore[attr-defined]
     actual_port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -926,6 +954,10 @@ def main() -> None:
     )
     webview.start()
     server.shutdown()
+    ctx_ref = getattr(server, "app_ctx", None)
+    pending_installer = getattr(ctx_ref, "pending_exit_installer", None) if ctx_ref else None
+    if pending_installer is not None:
+        launch_installer_and_exit(pending_installer, relaunch=False)
 
 
 if __name__ == "__main__":
