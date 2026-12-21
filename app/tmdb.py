@@ -50,7 +50,9 @@ def _normalize_tmdb_movie(movie: dict[str, Any]) -> dict[str, Any]:
     directors = [c.get("name", "").strip() for c in crew if c.get("job") == "Director" and c.get("name")]
     cast_names = [c.get("name", "").strip() for c in cast[:12] if c.get("name")]
     countries = [c.get("name", "").strip() for c in (movie.get("production_countries") or []) if c.get("name")]
+    country_codes = [c.get("iso_3166_1", "").strip().upper() for c in (movie.get("production_countries") or []) if c.get("iso_3166_1")]
     genres = [g.get("name", "").strip() for g in (movie.get("genres") or []) if g.get("name")]
+    genre_ids = [int(g["id"]) for g in (movie.get("genres") or []) if g.get("id")]
 
     vote_avg = movie.get("vote_average")
     vote_cnt = movie.get("vote_count") or 0
@@ -64,7 +66,9 @@ def _normalize_tmdb_movie(movie: dict[str, Any]) -> dict[str, Any]:
         "anno": _extract_year(movie.get("release_date")),
         "durata_min": movie.get("runtime") or None,
         "paese": ", ".join(countries),
+        "origin_country_codes": country_codes,
         "generi": ", ".join(genres),
+        "genre_ids": genre_ids,
         "regista": ", ".join(dict.fromkeys(directors)),
         "cast": ", ".join(dict.fromkeys(cast_names)),
         "recensione": (movie.get("overview") or "").strip(),
@@ -201,8 +205,57 @@ def _discover_tmdb(query: str, api_key: str, filters: dict[str, Any]) -> dict[st
     }
 
 
+def _matches_tmdb_filters(item: dict[str, Any], filters: dict[str, Any]) -> bool:
+    """Apply advanced filters in-app on results returned by /search/movie or /search/person."""
+    ymin = str(filters.get("year_min") or "").strip()
+    ymax = str(filters.get("year_max") or "").strip()
+    anno = item.get("anno")
+    if ymin.isdigit() and (anno is None or int(anno) < int(ymin)):
+        return False
+    if ymax.isdigit() and (anno is None or int(anno) > int(ymax)):
+        return False
+
+    genre = str(filters.get("genre") or "").strip()
+    if genre.isdigit():
+        if int(genre) not in (item.get("genre_ids") or []):
+            return False
+
+    country = _normalize_country_code(str(filters.get("country") or ""))
+    if country:
+        codes = item.get("origin_country_codes") or []
+        paese_str = (item.get("paese") or "").upper()
+        if country not in codes and country not in paese_str:
+            return False
+
+    vote_min = str(filters.get("vote_min") or "").strip()
+    if vote_min:
+        try:
+            vmin = float(vote_min)
+            tv = item.get("tmdb_vote")
+            if tv is None or float(tv) < vmin:
+                return False
+        except ValueError:
+            pass
+
+    dmin = str(filters.get("dur_min") or "").strip()
+    dmax = str(filters.get("dur_max") or "").strip()
+    dur = item.get("durata_min")
+    if dmin.isdigit() and (dur is None or int(dur) < int(dmin)):
+        return False
+    if dmax.isdigit() and (dur is None or int(dur) > int(dmax)):
+        return False
+
+    person = str(filters.get("person") or "").strip().lower()
+    if person:
+        haystack = f"{item.get('regista') or ''} {item.get('cast') or ''}".lower()
+        if person not in haystack:
+            return False
+
+    return True
+
+
 def search_tmdb(query: str, api_key: str, filters: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Search TMDB by movie/person or via /discover/movie when advanced filters are active."""
+    """Search TMDB by movie/person (applying any filters in-app) or via /discover/movie when query is empty."""
     key = (api_key or "").strip()
     if not key:
         return {
@@ -222,8 +275,8 @@ def search_tmdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
         return {"groups": []}
 
     try:
-        if has_filters:
-            return _discover_tmdb(q, key, flt)
+        if not q and has_filters:
+            return _discover_tmdb("", key, flt)
         with ThreadPoolExecutor(max_workers=2) as pool:
             f_movies = pool.submit(_tmdb_get, "/search/movie", key, {"query": q, "include_adult": "false"})
             f_people = pool.submit(_tmdb_get, "/search/person", key, {"query": q, "include_adult": "false"})
@@ -294,6 +347,10 @@ def search_tmdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
         for m in person_movie_stubs
         if m.get("id") and int(m["id"]) in enriched_by_id
     ]
+
+    if has_filters:
+        movie_items = [it for it in movie_items if _matches_tmdb_filters(it, flt)]
+        person_items = [it for it in person_items if _matches_tmdb_filters(it, flt)]
 
     groups: list[dict[str, Any]] = []
     if movie_items:
