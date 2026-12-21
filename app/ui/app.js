@@ -18,7 +18,7 @@ let currentAppVersion = '0.1.0';
 let lastUpdateCheck = null;
 let activeAiController = null;
 let activeAiRequestId = null;
-let activeSettingsTab = 'ai';
+let activeSettingsTab = 'updates';
 let activeInstallJob = null;
 let ignoreBackdropClickUntil = 0;
 let modalBackdropMouseDown = false;
@@ -2254,7 +2254,7 @@ function renderMissingApiKeyPrompt(kind, customError = '') {
   `;
 }
 
-window.openAiSettings = function(tabName = activeSettingsTab || 'ai') {
+window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
   activeSettingsTab = tabName;
   const enginesHtml = (localEnginesStatus || []).map(e =>
     `<span class="role-badge ${e.reachable ? 'role-ok' : ''}">${escHtml(e.label)}: ${e.reachable ? `${e.model_count} modelli` : 'non rilevato'}</span>`
@@ -2408,7 +2408,7 @@ window.toggleTmdbGuide = function() {
   box.style.display = (box.style.display === 'none' || !box.style.display) ? 'block' : 'none';
 };
 
-aiSettingsBtn.addEventListener('click', () => window.openAiSettings('ai'));
+aiSettingsBtn.addEventListener('click', () => window.openAiSettings('updates'));
 
 window.promptUninstallConfirm = function() {
   const keepDb = document.getElementById('uninstallKeepDb')?.checked || false;
