@@ -10,6 +10,43 @@ import urllib.parse
 from app.wiki import WikiHttpError, _http_get_json
 
 TMDB_API_BASE = "https://api.themoviedb.org/3"
+VALID_TMDB_SEARCH_FIELDS = {
+    "titolo_it",
+    "titolo_orig",
+    "regista",
+    "cast",
+    "recensione",
+    "paese",
+    "anno",
+}
+
+
+def _parse_allowed_fields(raw_fields: Any) -> set[str]:
+    if isinstance(raw_fields, list):
+        parsed = {str(f).strip() for f in raw_fields if str(f).strip() in VALID_TMDB_SEARCH_FIELDS}
+    elif isinstance(raw_fields, str) and raw_fields.strip():
+        parsed = {f.strip() for f in raw_fields.split(",") if f.strip() in VALID_TMDB_SEARCH_FIELDS}
+    else:
+        parsed = set(VALID_TMDB_SEARCH_FIELDS)
+    return parsed or set(VALID_TMDB_SEARCH_FIELDS)
+
+
+def _item_matches_field(item: dict[str, Any], q_low: str, field: str) -> bool:
+    tokens = [t for t in q_low.split() if t]
+    if not tokens:
+        return True
+    if field == "paese":
+        codes = " ".join(item.get("origin_country_codes") or [])
+        haystack = f"{item.get('paese') or ''} {codes}".lower()
+    elif field == "anno":
+        haystack = str(item.get("anno") or "").lower()
+    else:
+        haystack = str(item.get(field) or "").lower()
+    return all(tok in haystack for tok in tokens)
+
+
+def _item_matches_any_field(item: dict[str, Any], q_low: str, allowed_fields: set[str]) -> bool:
+    return any(_item_matches_field(item, q_low, f) for f in allowed_fields)
 
 _COUNTRY_ALIASES = {
     "italia": "IT",
@@ -168,7 +205,8 @@ def _discover_tmdb(query: str, api_key: str, filters: dict[str, Any]) -> dict[st
             params["with_people"] = str(pid)
 
     disc_res = _tmdb_get("/discover/movie", api_key, params)
-    raw_movies = (disc_res.get("results") or [])[:20]
+    all_raw = disc_res.get("results") or []
+    raw_movies = all_raw[:20]
     if not raw_movies:
         return {"groups": []}
 
@@ -179,20 +217,15 @@ def _discover_tmdb(query: str, api_key: str, filters: dict[str, Any]) -> dict[st
             enriched.append(fut.result())
 
     q_low = (query or "").strip().lower()
+    allowed_fields = _parse_allowed_fields(filters.get("fields"))
     if q_low:
-        enriched = [
-            item
-            for item in enriched
-            if q_low in (item.get("titolo_it") or "").lower()
-            or q_low in (item.get("titolo_orig") or "").lower()
-            or q_low in (item.get("regista") or "").lower()
-            or q_low in (item.get("cast") or "").lower()
-            or q_low in (item.get("recensione") or "").lower()
-        ]
+        enriched = [item for item in enriched if _item_matches_any_field(item, q_low, allowed_fields)]
 
     if not enriched:
         return {"groups": []}
 
+    total_api = int(disc_res.get("total_results") or len(all_raw))
+    truncated = (not q_low) and (total_api > len(enriched))
     return {
         "groups": [
             {
@@ -200,6 +233,9 @@ def _discover_tmdb(query: str, api_key: str, filters: dict[str, Any]) -> dict[st
                 "label": "Risultati (TMDB)",
                 "color": "#2563eb",
                 "items": enriched,
+                "limit": 20,
+                "total_count": total_api if truncated else len(enriched),
+                "truncated": truncated,
             }
         ]
     }
@@ -265,6 +301,8 @@ def search_tmdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
         }
 
     flt = filters or {}
+    allowed_fields = _parse_allowed_fields(flt.get("fields"))
+    fields_restricted = allowed_fields != VALID_TMDB_SEARCH_FIELDS
     has_filters = any(
         str(flt.get(k) or "").strip()
         for k in ("year_min", "year_max", "genre", "country", "vote_min", "person", "dur_min", "dur_max")
@@ -274,14 +312,20 @@ def search_tmdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
     if not q and not has_filters:
         return {"groups": []}
 
+    need_people = (not fields_restricted) or bool(allowed_fields & {"regista", "cast"})
+
     try:
         if not q and has_filters:
             return _discover_tmdb("", key, flt)
         with ThreadPoolExecutor(max_workers=2) as pool:
             f_movies = pool.submit(_tmdb_get, "/search/movie", key, {"query": q, "include_adult": "false"})
-            f_people = pool.submit(_tmdb_get, "/search/person", key, {"query": q, "include_adult": "false"})
+            f_people = (
+                pool.submit(_tmdb_get, "/search/person", key, {"query": q, "include_adult": "false"})
+                if need_people
+                else None
+            )
             movie_res = f_movies.result()
-            person_res = f_people.result()
+            person_res = f_people.result() if f_people is not None else {}
     except WikiHttpError as exc:
         if exc.status_code == 401:
             return {
@@ -296,11 +340,13 @@ def search_tmdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
             "error": "Impossibile contattare TMDB. Verifica la connessione internet e riprova.",
         }
 
-    raw_movies = (movie_res.get("results") or [])[:15]
+    all_raw_movies = movie_res.get("results") or []
+    raw_movies = all_raw_movies[:15]
     raw_people = (person_res.get("results") or [])[:3]
 
     person_movie_stubs: list[dict[str, Any]] = []
     seen_person_mids: set[int] = set()
+    total_person_movies = 0
     if raw_people:
         with ThreadPoolExecutor(max_workers=3) as pool:
             credit_futures = [
@@ -325,6 +371,7 @@ def search_tmdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
             key=lambda m: (float(m.get("popularity") or 0), int(m.get("vote_count") or 0)),
             reverse=True,
         )
+        total_person_movies = len(person_movie_stubs)
         person_movie_stubs = person_movie_stubs[:15]
 
     # Enrich all unique stubs in parallel to include runtime, director, cast, and overview
@@ -352,20 +399,34 @@ def search_tmdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
         movie_items = [it for it in movie_items if _matches_tmdb_filters(it, flt)]
         person_items = [it for it in person_items if _matches_tmdb_filters(it, flt)]
 
+    if fields_restricted:
+        q_low = q.lower()
+        movie_items = [it for it in movie_items if _item_matches_any_field(it, q_low, allowed_fields)]
+        person_items = [it for it in person_items if _item_matches_any_field(it, q_low, allowed_fields)]
+
     groups: list[dict[str, Any]] = []
     if movie_items:
+        total_movies_api = int(movie_res.get("total_results") or len(all_raw_movies))
+        movie_truncated = (not has_filters) and (not fields_restricted) and (total_movies_api > len(movie_items))
         groups.append({
             "field": "titolo_it",
             "label": "Trovato nel titolo (TMDB)",
             "color": "#2563eb",
             "items": movie_items,
+            "limit": 15,
+            "total_count": total_movies_api if movie_truncated else len(movie_items),
+            "truncated": movie_truncated,
         })
     if person_items:
+        person_truncated = (not has_filters) and (not fields_restricted) and (total_person_movies > len(person_items))
         groups.append({
             "field": "regista",
             "label": "Trovato nel regista / cast (TMDB)",
             "color": "#7c3aed",
             "items": person_items,
+            "limit": 15,
+            "total_count": total_person_movies if person_truncated else len(person_items),
+            "truncated": person_truncated,
         })
 
     return {"groups": groups}

@@ -88,17 +88,6 @@
           <input id="paese" type="text" placeholder="es. Italia, Usa..." />
         </div>
       </div>
-
-      <div class="adv-checks">
-        <span class="adv-checks-title">Cerca in:</span>
-        <label><input type="checkbox" name="fields" value="titolo_it" checked /> Titolo</label>
-        <label><input type="checkbox" name="fields" value="titolo_orig" checked /> Titolo orig.</label>
-        <label><input type="checkbox" name="fields" value="regista" checked /> Regista</label>
-        <label><input type="checkbox" name="fields" value="cast" checked /> Cast</label>
-        <label><input type="checkbox" name="fields" value="recensione" checked /> Recensione</label>
-        <label><input type="checkbox" name="fields" value="paese" checked /> Paese</label>
-        <label><input type="checkbox" name="fields" value="anno" checked /> Anno</label>
-        </div>
       </div>
 
       <div id="advTmdbFilters" style="display:none;">
@@ -179,8 +168,20 @@
         </div>
       </div>
 
+      <div class="adv-checks">
+        <span class="adv-checks-title">Cerca in:</span>
+        <label><input type="checkbox" name="fields" value="titolo_it" checked /> Titolo</label>
+        <label><input type="checkbox" name="fields" value="titolo_orig" checked /> Titolo orig.</label>
+        <label><input type="checkbox" name="fields" value="regista" checked /> Regista</label>
+        <label><input type="checkbox" name="fields" value="cast" checked /> Cast</label>
+        <label><input type="checkbox" name="fields" value="recensione" checked /> Recensione</label>
+        <label><input type="checkbox" name="fields" value="paese" checked /> Paese</label>
+        <label><input type="checkbox" name="fields" value="anno" checked /> Anno</label>
+      </div>
+
       <div class="adv-actions">
-        <button type="button" id="applyFiltersBtn" class="btn-ai">Applica filtri</button>
+        <span id="advFilterHint" class="adv-filter-hint">Modifica i filtri e premi «Applica filtri» per aggiornare i risultati</span>
+        <button type="button" id="applyFiltersBtn" class="btn-ai" disabled>Applica filtri</button>
         <button type="button" id="resetBtn" class="btn-link">Azzera filtri</button>
       </div>
     </div>
