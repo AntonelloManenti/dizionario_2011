@@ -1316,14 +1316,11 @@ function isProviderEnabledForRole(p, roleKey) {
 
 function getProvidersForRole(role) {
   const all = appSettings.providers || [];
-  const matching = all.filter(p => {
-    const isCloudWithKey = p.kind === 'cloud' && Boolean(String(p.api_key || '').trim());
-    if (isCloudWithKey) return true;
+  return all.filter(p => {
     if (!isProviderEnabledForRole(p, role)) return false;
     const r = (p.role || 'both').toLowerCase();
     return r === role || r === 'both';
   });
-  return matching.length > 0 ? matching : getEnabledProviders();
 }
 
 function isOllamaModelInRam(modelTag) {
@@ -3758,6 +3755,11 @@ window.applyRecommendedSetup = async function() {
       p.enabled = false;
       p.enabled_sql = false;
       p.enabled_text = false;
+    } else if (p.kind === 'cloud' && Boolean(String(p.api_key || '').trim())) {
+      p.enabled = true;
+      p.role = 'both';
+      p.enabled_sql = true;
+      p.enabled_text = true;
     }
   });
   [sqlP, sqlA].forEach(p => { if (p) { p.enabled_sql = true; p.enabled = true; } });
@@ -4284,7 +4286,10 @@ window.addProviderFromSettings = async () => {
       endpoint: meta.endpoint,
       api_key: apiKey,
       model: modelName,
+      role: 'both',
       enabled: true,
+      enabled_sql: true,
+      enabled_text: true,
     });
     appSettings.fallback_order.push(id);
   });
