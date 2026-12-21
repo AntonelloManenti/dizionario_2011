@@ -14,9 +14,64 @@ HEX_PRIMARY = "C82348"     # rosso mattone (--accent-primary)
 HEX_TEAL = "115E63"        # teal (--ink-teal)
 HEX_TEXT = "0E4D52"        # dark teal ink (--text)
 HEX_MUTED = "3B6F73"       # muted teal (--muted)
+HEX_BG_PAPER = "F7EDD4"    # page background (--bg-paper)
 HEX_PAPER = "FDF8EB"       # card paper (--card)
 HEX_SOFT = "F9F1DC"        # soft surface (--surface-soft)
 HEX_BORDER = "DFD3B5"      # light border (--border-light)
+
+_PDF_BG_CACHE: bytes | None = None
+
+
+def _get_ui_asset(filename: str) -> Path | None:
+    local = Path(__file__).resolve().parent / "ui" / filename
+    if local.is_file():
+        return local
+    try:
+        from app.config import get_resource_root
+
+        bundled = get_resource_root() / "app" / "ui" / filename
+        if bundled.is_file():
+            return bundled
+    except Exception:
+        pass
+    return None
+
+
+def _get_pdf_bg_bytes() -> bytes | None:
+    """Build an A4 background image matching the app's warm paper + riso-bg.jpg bottom-right watermark."""
+    global _PDF_BG_CACHE
+    if _PDF_BG_CACHE is not None:
+        return _PDF_BG_CACHE
+    bg_path = _get_ui_asset("riso-bg.jpg")
+    if bg_path is None:
+        return None
+    try:
+        from PIL import Image, ImageChops
+
+        # 1240 x 1754 px ≈ A4 at 150 DPI (crisp yet lightweight)
+        page_w, page_h = 1240, 1754
+        paper_rgb = _hex_to_rgb(HEX_BG_PAPER, (247, 237, 212))
+        canvas = Image.new("RGB", (page_w, page_h), paper_rgb)
+
+        art = Image.open(bg_path).convert("RGB")
+        target_w = int(page_w * 0.68)
+        target_h = max(1, int(art.height * (target_w / max(1, art.width))))
+        art = art.resize((target_w, target_h), Image.Resampling.LANCZOS)
+
+        # Multiply blend onto paper at ~30% opacity (matching styles.css body::before)
+        patch_x = page_w - target_w + 30
+        patch_y = page_h - target_h + 20
+        overlay = Image.new("RGB", (page_w, page_h), (255, 255, 255))
+        overlay.paste(art, (patch_x, patch_y))
+        multiplied = ImageChops.multiply(canvas, overlay)
+        blended = Image.blend(canvas, multiplied, alpha=0.30)
+
+        out_buf = io.BytesIO()
+        blended.save(out_buf, format="JPEG", quality=82, optimize=True)
+        _PDF_BG_CACHE = out_buf.getvalue()
+        return _PDF_BG_CACHE
+    except Exception:
+        return None
 
 EXPORT_COLUMNS: list[tuple[str, str]] = [
     ("titolo", "Titolo"),
@@ -314,9 +369,18 @@ def export_to_pdf(
     rgb_paper = _hex_to_rgb(HEX_PAPER)
     rgb_border = _hex_to_rgb(HEX_BORDER)
 
-    pdf = FPDF(orientation="P", unit="mm", format="A4")
+    bg_bytes = _get_pdf_bg_bytes()
+
+    class _StyledPDF(FPDF):
+        def header(self) -> None:
+            if bg_bytes:
+                self.image(io.BytesIO(bg_bytes), x=0, y=0, w=self.w, h=self.h)
+            else:
+                self.set_fill_color(*_hex_to_rgb(HEX_BG_PAPER))
+                self.rect(0, 0, self.w, self.h, style="F")
+
+    pdf = _StyledPDF(orientation="P", unit="mm", format="A4")
     pdf.set_auto_page_break(auto=True, margin=14)
-    pdf.add_page()
 
     ttf_path = _find_unicode_ttf()
     use_unicode = False
@@ -330,21 +394,34 @@ def export_to_pdf(
 
     font_family = "AppFont" if use_unicode else "Helvetica"
 
+    brand_ttf = _get_ui_asset("AmaticSC-Bold.ttf")
+    brand_font = font_family
+    if brand_ttf is not None:
+        try:
+            pdf.add_font("AmaticSC", "B", str(brand_ttf))
+            brand_font = "AmaticSC"
+        except Exception:
+            brand_font = font_family
+
+    pdf.add_page()
+
     def _txt(s: str) -> str:
         return s if use_unicode else _pdf_safe_text(s)
 
-    # Brand header banner (rosso mattone)
-    pdf.set_fill_color(*rgb_primary)
-    pdf.set_draw_color(*rgb_primary)
-    pdf.rect(pdf.l_margin, pdf.get_y(), pdf.epw, 14, style="F")
-    pdf.set_text_color(255, 255, 255)
-    pdf.set_xy(pdf.l_margin + 4, pdf.get_y() + 2.2)
-    pdf.set_font(font_family, "B", 13)
-    pdf.cell(pdf.epw - 8, 5.5, _txt(BRAND_NAME), ln=1)
-    pdf.set_x(pdf.l_margin + 4)
-    pdf.set_font(font_family, "", 8.5)
-    pdf.cell(pdf.epw - 8, 4.2, _txt(BRAND_SUBTITLE), ln=1)
-    pdf.ln(4.5)
+    # Brand header matching the app (Amatic SC Bold, rosso mattone + subtle teal shadow)
+    top_y = pdf.get_y()
+    pdf.set_font(brand_font, "B", 29 if brand_font == "AmaticSC" else 20)
+    pdf.set_xy(pdf.l_margin + 0.45, top_y + 0.45)
+    pdf.set_text_color(170, 185, 178)
+    pdf.cell(pdf.epw, 10, _txt(BRAND_NAME), align="C")
+    pdf.set_xy(pdf.l_margin, top_y)
+    pdf.set_text_color(*rgb_primary)
+    pdf.cell(pdf.epw, 10, _txt(BRAND_NAME), align="C", new_x="LMARGIN", new_y="NEXT")
+
+    pdf.set_font(brand_font, "B", 14 if brand_font == "AmaticSC" else 11)
+    pdf.set_text_color(*rgb_teal)
+    pdf.cell(pdf.epw, 6, _txt(BRAND_SUBTITLE), align="C", new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(3.5)
 
     # Search summary / title block
     summary_lines = [heading]
@@ -391,7 +468,7 @@ def export_to_pdf(
             pdf.set_xy(pdf.l_margin + 3.5, cy + 1.1)
             pdf.set_font(font_family, "B", 10.5)
             cat_title = f"{g.get('label', 'Risultati')} ({len(items)})"
-            pdf.cell(pdf.epw - 7, 5.2, _txt(cat_title), ln=1)
+            pdf.cell(pdf.epw - 7, 5.2, _txt(cat_title), new_x="LMARGIN", new_y="NEXT")
             pdf.set_y(cy + 10)
 
         for item in items:
@@ -516,24 +593,28 @@ def export_to_docx(
     normal_style.font.size = Pt(10)
     normal_style.font.color.rgb = rgb_text
 
-    # Brand header banner
-    banner_tbl = doc.add_table(rows=1, cols=1)
-    banner_tbl.autofit = True
-    bc = banner_tbl.cell(0, 0)
-    _docx_set_cell_shading(bc, HEX_PRIMARY)
-    _docx_set_cell_borders(bc, HEX_PRIMARY, HEX_PRIMARY, left_sz="6")
-    _docx_set_cell_margins(bc, top=110, bottom=110, left=180, right=180)
-    bp = bc.paragraphs[0]
-    bp.paragraph_format.space_after = Pt(1)
+    # Brand header matching the app (Amatic SC Bold, rosso mattone title + teal subtitle, no dark banner)
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+    bp = doc.add_paragraph()
+    bp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    bp.paragraph_format.space_before = Pt(2)
+    bp.paragraph_format.space_after = Pt(0)
     r_brand = bp.add_run(BRAND_NAME)
     r_brand.bold = True
-    r_brand.font.size = Pt(15)
-    r_brand.font.color.rgb = RGBColor(255, 255, 255)
-    bp_sub = bc.add_paragraph()
-    bp_sub.paragraph_format.space_after = Pt(0)
+    r_brand.font.name = "Amatic SC"
+    r_brand.font.size = Pt(28)
+    r_brand.font.color.rgb = rgb_primary
+
+    bp_sub = doc.add_paragraph()
+    bp_sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    bp_sub.paragraph_format.space_before = Pt(0)
+    bp_sub.paragraph_format.space_after = Pt(6)
     r_sub = bp_sub.add_run(BRAND_SUBTITLE)
-    r_sub.font.size = Pt(9.5)
-    r_sub.font.color.rgb = RGBColor(253, 248, 235)
+    r_sub.bold = True
+    r_sub.font.name = "Amatic SC"
+    r_sub.font.size = Pt(14)
+    r_sub.font.color.rgb = RGBColor(*_hex_to_rgb(HEX_TEAL))
 
     spacer = doc.add_paragraph()
     spacer.paragraph_format.space_after = Pt(4)
