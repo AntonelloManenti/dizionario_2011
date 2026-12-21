@@ -315,6 +315,25 @@ input.addEventListener('input', () => {
 });
 
 const applyFiltersBtn = document.getElementById('applyFiltersBtn');
+const advFilterHint = document.getElementById('advFilterHint');
+
+function setFiltersDirty(dirty) {
+  if (applyFiltersBtn) applyFiltersBtn.disabled = !dirty;
+  if (advFilterHint) {
+    advFilterHint.classList.toggle('dirty', !!dirty);
+    advFilterHint.textContent = dirty
+      ? 'Ci sono modifiche ai filtri non ancora applicate: premi «Applica filtri»'
+      : 'Modifica i filtri e premi «Applica filtri» per aggiornare i risultati';
+  }
+}
+
+if (advPanel) {
+  advPanel.querySelectorAll('input, select').forEach(el => {
+    const evt = (el.tagName === 'SELECT' || el.type === 'checkbox') ? 'change' : 'input';
+    el.addEventListener(evt, () => setFiltersDirty(true));
+  });
+}
+
 if (applyFiltersBtn) {
   applyFiltersBtn.addEventListener('click', () => runSearch(false));
 }
@@ -327,13 +346,47 @@ resetBtn.addEventListener('click', () => {
   resultsEl.innerHTML = '';
   heroEl.classList.remove('compact');
   updateAdvToggleVisibility();
+  setFiltersDirty(false);
 });
 
+setFiltersDirty(false);
 updateAdvToggleVisibility();
+
+window.toggleResultSection = function(headerEl) {
+  const section = headerEl && headerEl.closest('.section');
+  if (!section) return;
+  const isOpen = section.classList.toggle('open');
+  headerEl.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+  const chev = headerEl.querySelector('.section-chevron');
+  if (chev) chev.textContent = isOpen ? '▾' : '▸';
+  const hint = headerEl.querySelector('.section-toggle-hint');
+  if (hint) hint.textContent = isOpen ? 'Chiudi' : 'Mostra';
+  if (!isOpen && section.getBoundingClientRect().top < 0) {
+    section.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+};
+
+window.closeResultSection = function(btnEl) {
+  const section = btnEl && btnEl.closest('.section');
+  if (!section) return;
+  section.classList.remove('open');
+  const headerEl = section.querySelector('.section-header');
+  if (headerEl) {
+    headerEl.setAttribute('aria-expanded', 'false');
+    const chev = headerEl.querySelector('.section-chevron');
+    if (chev) chev.textContent = '▸';
+    const hint = headerEl.querySelector('.section-toggle-hint');
+    if (hint) hint.textContent = 'Mostra';
+  }
+  if (section.getBoundingClientRect().top < 0) {
+    section.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+};
 
 async function runSearch(keepScroll = false) {
   const q = input.value.trim();
   lastQuery = q;
+  setFiltersDirty(false);
 
   if (searchSource === 'tmdb' && !q && !hasActiveTmdbFilters()) {
     resultsEl.innerHTML = '<div class="empty-msg">Inserisci un titolo, un regista o un attore, oppure usa i Filtri avanzati per cercare su TMDB.</div>';
@@ -342,6 +395,8 @@ async function runSearch(keepScroll = false) {
 
   const params = new URLSearchParams();
   if (q) params.set('q', q);
+
+  const checkedFields = Array.from(document.querySelectorAll('input[name="fields"]:checked')).map(cb => cb.value);
 
   if (searchSource === 'local') {
     const ids = [
@@ -355,7 +410,6 @@ async function runSearch(keepScroll = false) {
       if (v) params.set(paramName, v);
     }
 
-    const checkedFields = Array.from(document.querySelectorAll('input[name="fields"]:checked')).map(cb => cb.value);
     if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
   } else {
     const tmdbIds = [
@@ -369,6 +423,7 @@ async function runSearch(keepScroll = false) {
       const v = el ? el.value.trim() : '';
       if (v) params.set(paramName, v);
     }
+    if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
   }
 
   heroEl.classList.add('compact');
@@ -378,6 +433,10 @@ async function runSearch(keepScroll = false) {
     resultsEl.innerHTML = '<div class="empty-msg">Ricerca su TMDB in corso...</div>';
   }
 
+  const queryHeaderHtml = q
+    ? `<div class="results-query-header">Stai cercando: "${escHtml(q)}"</div>`
+    : `<div class="results-query-header">Stai cercando: (solo filtri avanzati)</div>`;
+
   try {
     const endpoint = searchSource === 'tmdb' ? '/api/tmdb/search?' : '/api/search?';
     const resp = await fetch(endpoint + params.toString());
@@ -386,19 +445,33 @@ async function runSearch(keepScroll = false) {
       const settingsHint = data.missing_key
         ? ` <button type="button" class="btn-link" style="margin-left:10px;" onclick="openAiSettings('ai')">Apri Impostazioni</button>`
         : '';
-      resultsEl.innerHTML = `<div class="error-msg">${escHtml(data.error || 'Errore ricerca')}${settingsHint}</div>`;
+      resultsEl.innerHTML = `${queryHeaderHtml}<div class="error-msg">${escHtml(data.error || 'Errore ricerca')}${settingsHint}</div>`;
       return;
     }
     if (!data.groups || data.groups.length === 0) {
-      resultsEl.innerHTML = '<div class="empty-msg">Nessun risultato trovato.</div>';
+      resultsEl.innerHTML = `${queryHeaderHtml}<div class="empty-msg">Nessun risultato trovato.</div>`;
       return;
     }
 
-    let html = '';
+    let html = queryHeaderHtml;
     let idxCounter = 0;
     for (const g of data.groups) {
+      const isTruncated = Boolean(g.truncated);
+      const countBadge = isTruncated ? `${g.items.length}+` : String(g.items.length);
       html += `<div class="section">`;
-      html += `<div class="section-header"><span>${escHtml(g.label)}</span><span class="badge" style="background:${g.color}">${g.items.length}</span></div>`;
+      html += `<button type="button" class="section-header" aria-expanded="false" onclick="toggleResultSection(this)">`
+        + `<span class="section-chevron">▸</span>`
+        + `<span class="section-title">${escHtml(g.label)}</span>`
+        + `<span class="badge" style="background:${g.color}">${countBadge}</span>`
+        + `<span class="section-toggle-hint">Mostra</span>`
+        + `</button>`;
+      html += `<div class="section-body">`;
+      if (isTruncated) {
+        const limitText = (g.total_count && g.total_count > g.items.length)
+          ? `Trovati ${g.total_count} risultati totali: visualizzabili i primi ${g.items.length}.`
+          : `Trovati più risultati: visualizzabili i primi ${g.items.length}.`;
+        html += `<div class="section-limit-note">${escHtml(limitText)}</div>`;
+      }
       for (const f of g.items) {
         const key = 'item_' + (idxCounter++);
         currentItemsMap[key] = f;
@@ -415,12 +488,14 @@ async function runSearch(keepScroll = false) {
         if (f.regista) html += `<div class="meta"><strong>Regia:</strong> ${escHtml(f.regista)}</div>`;
         html += `</article>`;
       }
+      html += `<div class="section-footer"><button type="button" class="btn-link section-close-bottom" onclick="closeResultSection(this)">Chiudi ${escHtml(g.label)} ▴</button></div>`;
+      html += `</div>`;
       html += `</div>`;
     }
     resultsEl.innerHTML = html;
     if (!keepScroll) window.scrollTo({ top: 0, behavior: 'smooth' });
   } catch (err) {
-    resultsEl.innerHTML = `<div class="error-msg">Errore locale: ${escHtml(err.message)}</div>`;
+    resultsEl.innerHTML = `${queryHeaderHtml}<div class="error-msg">Errore locale: ${escHtml(err.message)}</div>`;
   }
 }
 
@@ -1255,12 +1330,90 @@ window.confirmAndExecuteChat = async function() {
 };
 
 // ======================== WIZARD & IMPOSTAZIONI AI ========================
+function isCatalogModelInstalled(catalogModel) {
+  if (!catalogModel) return false;
+  const cid = String(catalogModel.id || '').toLowerCase();
+  const ctag = String(catalogModel.ollama_tag || '').toLowerCase();
+  const cgguf = String(catalogModel.gguf_file || '').toLowerCase();
+  return (appSettings.providers || []).some(p => {
+    if (p.kind !== 'local') return false;
+    const pm = String(p.model || '').toLowerCase();
+    if (!pm) return false;
+    if (cid && (pm === cid || pm.startsWith(cid + '-'))) return true;
+    if (ctag && pm === ctag) return true;
+    if (cgguf && pm.includes(cgguf)) return true;
+    return false;
+  });
+}
+
+function getModelJudgment(m, primary, alt, gatePassed, maxGb) {
+  if (!gatePassed) return { label: 'Non usare', cls: 'role-err' };
+  if (primary && m.id === primary.id) return { label: 'Il migliore', cls: 'role-best' };
+  if (alt && m.id === alt.id) return { label: 'Consigliato', cls: 'role-ok' };
+  if (m.fits_hardware) return { label: 'Consigliato', cls: 'role-ok' };
+  if (maxGb > 0 && Number(m.size_gb || 0) <= maxGb * 2.2) return { label: 'Sconsigliato', cls: 'role-warn' };
+  return { label: 'Non usare', cls: 'role-err' };
+}
+
+function renderRecommendedLocalModelsHtml(hwData) {
+  const gate = (hwData && hwData.gate) || { passed: true };
+  const rec = (hwData && hwData.recommendation) || {};
+  const cons = rec.constraints || {};
+  const maxGb = Number(cons.max_model_size_gb || 0);
+  const allAlts = Array.isArray(rec.alternatives) ? rec.alternatives : [];
+
+  const renderRoleList = (roleKey, primary, alt) => {
+    const seen = new Set();
+    const list = [];
+    [primary, alt, ...allAlts.filter(m => m.role === roleKey)].forEach(m => {
+      if (m && m.id && !seen.has(m.id)) {
+        seen.add(m.id);
+        list.push(m);
+      }
+    });
+    if (!list.length) {
+      return '<p style="font-size:0.84rem;color:#475569;margin:4px 0 8px;">Nessun modello locale disponibile per questo hardware.</p>';
+    }
+    return list.map(m => {
+      const installed = isCatalogModelInstalled(m);
+      const statusBadge = installed
+        ? '<span class="role-badge role-installed">Già installato</span>'
+        : '<span class="role-badge">Da installare</span>';
+      const j = getModelJudgment(m, primary, alt, gate.passed, maxGb);
+      const judgmentBadge = `<span class="role-badge ${j.cls}">${j.label}</span>`;
+      return `
+        <div class="provider-row">
+          <div>
+            <strong>${escHtml(m.label)}</strong>
+            <small>(${escHtml(m.quant || '')}, ~${escHtml(m.size_gb)} GB)</small>
+            ${m.note ? `<div style="font-size:0.78rem;color:#475569;">${escHtml(m.note)}</div>` : ''}
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            ${statusBadge}
+            ${judgmentBadge}
+          </div>
+        </div>
+      `;
+    }).join('');
+  };
+
+  return `
+    <div class="sub-panel">
+      <h3>Modelli AI locali consigliati</h3>
+      <h4 style="margin:8px 0 6px;font-size:0.92rem;color:#1e293b;">Modelli per SQL (riformulazione + generazione query)</h4>
+      ${renderRoleList('sql', rec.sql_primary, rec.sql_alternative)}
+      <h4 style="margin:12px 0 6px;font-size:0.92rem;color:#1e293b;">Modelli per Analisi del testo (riassunto e risposta)</h4>
+      ${renderRoleList('text', rec.text_primary, rec.text_alternative)}
+    </div>
+  `;
+}
+
 function renderSetupAssistantHtml(hwData, engines) {
   const gate = (hwData && hwData.gate) || { passed: true };
   if (!gate.passed) {
     return `
       <div class="sub-panel">
-        <h3>Configurazione AI Locale interrotta</h3>
+        <h3>Assistente configurazione e download modelli locali</h3>
         <p style="font-size:0.88rem;color:#b91c1c;margin:0;">
           Il sistema non raggiunge i requisiti minimi per l'AI locale. Puoi comunque usare provider <strong>Cloud</strong> oppure la ricerca deterministica integrata.
         </p>
@@ -1271,12 +1424,14 @@ function renderSetupAssistantHtml(hwData, engines) {
   const sqlP = rec.sql_primary;
   const sqlA = rec.sql_alternative;
   const txtP = rec.text_primary;
+  const txtA = rec.text_alternative;
   const ollamaReachable = (engines || []).some(e => e.id === 'ollama' && e.reachable);
   const recRows = [
     sqlP ? { ...sqlP, tag: 'Principale SQL' } : null,
     sqlA ? { ...sqlA, tag: 'Alternativa SQL' } : null,
-    txtP ? { ...txtP, tag: 'Analisi del testo' } : null,
-  ].filter(Boolean);
+    txtP ? { ...txtP, tag: 'Principale Analisi' } : null,
+    txtA ? { ...txtA, tag: 'Alternativa Analisi' } : null,
+  ].filter(m => m && !isCatalogModelInstalled(m));
 
   const cardsHtml = recRows.map(m => `
     <div class="provider-row" style="align-items:flex-start;flex-direction:column;gap:4px;">
@@ -1295,31 +1450,41 @@ function renderSetupAssistantHtml(hwData, engines) {
     </div>
   `).join('');
 
-  const altModels = (rec.alternatives || []).filter(m => ['sqlcoder:7b', 'sqlcoder:15b', 'sqlcoder:34b', 'llama3.1:8b', 'gemma2:9b'].includes(m.id));
+  const altModels = (rec.alternatives || [])
+    .filter(m => ['sqlcoder:7b', 'sqlcoder:15b', 'sqlcoder:34b', 'llama3.1:8b', 'gemma2:9b'].includes(m.id))
+    .filter(m => !isCatalogModelInstalled(m));
   const altOpts = altModels.map(m =>
     `<option value="${escHtml(m.ollama_tag)}" data-role="${escHtml(m.role)}" data-gguf-repo="${escHtml(m.gguf_repo || '')}" data-gguf-file="${escHtml(m.gguf_file || '')}">${escHtml(m.label)} (~${m.size_gb} GB)${m.fits_hardware ? '' : ' — oltre limite RAM'}</option>`
   ).join('');
 
+  const bodyHtml = (!cardsHtml && !altOpts)
+    ? `<p style="font-size:0.86rem;color:#15803d;margin:0;">Tutti i modelli locali consigliati risultano già installati.</p>`
+    : `
+      <p style="font-size:0.84rem;color:#475569;margin:0 0 8px;">
+        Modelli locali consigliati non ancora installati. Scegli cosa installare via <strong>Ollama</strong>, <strong>LM Studio</strong> o <strong>Standalone GGUF (llama.cpp)</strong>.
+      </p>
+      ${cardsHtml}
+      ${altOpts ? `
+        <div class="edit-grid" style="margin-top:10px;">
+          <div class="edit-field">
+            <label for="installAltModelSel">Altri modelli supportati non installati</label>
+            <select id="installAltModelSel">${altOpts}</select>
+          </div>
+          <div class="edit-field" style="justify-content:flex-end;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn-std" onclick="installSelectedCatalogModel('ollama')">Pull Ollama</button>
+              <button type="button" class="btn-std" onclick="installSelectedCatalogModel('llama_cpp')">Scarica GGUF (llama.cpp)</button>
+            </div>
+          </div>
+        </div>
+      ` : ''}
+      <div id="localInstallStatus" style="margin-top:8px;font-size:0.84rem;color:#334155;"></div>
+    `;
+
   return `
     <div class="sub-panel">
       <h3>Assistente configurazione e download modelli locali</h3>
-      <p style="font-size:0.84rem;color:#475569;margin:0 0 8px;">
-        Combinazione ottimale rilevata per questo hardware. Scegli cosa installare via <strong>Ollama</strong>, <strong>LM Studio</strong> o <strong>Standalone GGUF (llama.cpp)</strong>, oppure salta.
-      </p>
-      ${cardsHtml}
-      <div class="edit-grid" style="margin-top:10px;">
-        <div class="edit-field">
-          <label for="installAltModelSel">Altri modelli supportati (SQLCoder, Llama 3.1, Gemma 2)</label>
-          <select id="installAltModelSel">${altOpts}</select>
-        </div>
-        <div class="edit-field" style="justify-content:flex-end;">
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button type="button" class="btn-std" onclick="installSelectedCatalogModel('ollama')">Pull Ollama</button>
-            <button type="button" class="btn-std" onclick="installSelectedCatalogModel('llama_cpp')">Scarica GGUF (llama.cpp)</button>
-          </div>
-        </div>
-      </div>
-      <div id="localInstallStatus" style="margin-top:8px;font-size:0.84rem;color:#334155;"></div>
+      ${bodyHtml}
     </div>
   `;
 }
@@ -1479,18 +1644,30 @@ function renderRoleProvidersSection(roleKey, title, activeIdKey) {
       return r === roleKey || r === 'both';
     });
   const activeId = appSettings[activeIdKey] || '';
+  const enabledRoleProviders = roleProviders.filter(({ p }) => p.enabled !== false);
+  const primaryOpts = [
+    `<option value="" ${!activeId ? 'selected' : ''}>Non specificato (automatico)</option>`,
+    ...enabledRoleProviders.map(({ p }) =>
+      `<option value="${escHtml(p.id)}" ${p.id === activeId ? 'selected' : ''}>${escHtml(formatProviderLabel(p.name, p.model))}</option>`
+    ),
+  ].join('');
+
   const rowsHtml = roleProviders.map(({ p, idx }) => {
-    const isActive = activeId === p.id;
+    const isEnabled = p.enabled !== false;
+    const isPrimary = Boolean(activeId && activeId === p.id && isEnabled);
+    const isFallback = Boolean(isEnabled && !isPrimary);
     const isLocal = p.kind === 'local';
     return `
       <div class="provider-row">
         <label style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <input type="checkbox" ${p.enabled !== false ? 'checked' : ''} onchange="toggleProvider(${idx}, this.checked)" />
+          <input type="checkbox" ${isEnabled ? 'checked' : ''} onchange="toggleProvider(${idx}, this.checked)" />
           <strong>${escHtml(p.name)}</strong> <small>(${escHtml(p.kind)} &middot; ${escHtml(p.model)})</small>
-          ${isActive ? '<span class="role-badge role-ok">Attivo</span>' : ''}
+          ${isPrimary ? '<span class="role-badge role-ok">Principale</span>' : ''}
+          ${isFallback ? '<span class="role-badge role-fallback">Fallback</span>' : ''}
         </label>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          ${!isActive ? `<button type="button" class="btn-std" onclick="activateRoleProvider('${activeIdKey}', '${escHtml(p.id)}')">Attiva</button>` : ''}
+          ${isEnabled && !isPrimary ? `<button type="button" class="btn-std" onclick="activateRoleProvider('${activeIdKey}', '${escHtml(p.id)}')">Imposta principale</button>` : ''}
+          ${isPrimary ? `<button type="button" class="btn-std" onclick="activateRoleProvider('${activeIdKey}', '')">Rimuovi principale</button>` : ''}
           <button type="button" class="btn-std" onclick="moveProvider(${idx}, -1)">▲</button>
           <button type="button" class="btn-std" onclick="moveProvider(${idx}, 1)">▼</button>
           ${isLocal ? `<button type="button" class="btn-danger" onclick="uninstallLocalProvider(${idx})">Disinstalla</button>` : ''}
@@ -1498,12 +1675,33 @@ function renderRoleProvidersSection(roleKey, title, activeIdKey) {
         </div>
       </div>
     `;
-  }).join('') || `<p style="font-size:0.86rem;color:#475569;">Nessun modello assegnato a questa categoria.</p>`;
+  }).join('') || `<p style="font-size:0.86rem;color:#475569;">Nessun modello installato o cloud assegnato a questa categoria.</p>`;
 
   return `
-    <div class="sub-panel">
-      <h3>${escHtml(title)}</h3>
+    <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border-light);">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+        <h4 style="margin:0;font-size:0.95rem;color:#1e293b;">${escHtml(title)}</h4>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <label for="primarySel_${escHtml(roleKey)}" style="font-size:0.82rem;color:#475569;font-weight:600;">Modello principale:</label>
+          <select id="primarySel_${escHtml(roleKey)}" style="padding:4px 8px;border-radius:6px;border:1px solid var(--border-mid);font-size:0.84rem;" onchange="activateRoleProvider('${activeIdKey}', this.value)">
+            ${primaryOpts}
+          </select>
+        </div>
+      </div>
       ${rowsHtml}
+    </div>
+  `;
+}
+
+function renderModelManagementHtml() {
+  return `
+    <div class="sub-panel">
+      <h3>Gestione dei modelli</h3>
+      <p style="font-size:0.82rem;color:#475569;margin:0 0 6px;">
+        Scegli al massimo 1 modello principale per categoria (opzionale); gli altri modelli attivi fungono automaticamente da fallback in caso di errore.
+      </p>
+      ${renderRoleProvidersSection('sql', 'Modelli per SQL', 'sql_provider_id')}
+      ${renderRoleProvidersSection('text', 'Modelli per Analisi del testo', 'text_provider_id')}
     </div>
   `;
 }
@@ -1588,6 +1786,9 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'ai') {
   if (activeSettingsTab === 'ai') {
     tabBody = `
       ${renderHardwareSummaryHtml(hardwareInfo)}
+      ${renderRecommendedLocalModelsHtml(hardwareInfo)}
+      ${renderSetupAssistantHtml(hardwareInfo, localEnginesStatus)}
+      ${renderModelManagementHtml()}
       <div class="sub-panel">
         <h3>Motori AI locali rilevati</h3>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">${enginesHtml || '<small>Premi scansione per verificare.</small>'}</div>
@@ -1603,9 +1804,6 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'ai') {
         </div>
         <button type="button" class="btn-std" onclick="rescanLocalModels()">Rilancia scansione motori locali</button>
       </div>
-      ${renderRoleProvidersSection('sql', 'Modelli per SQL (riformulazione + generazione query)', 'sql_provider_id')}
-      ${renderRoleProvidersSection('text', 'Modelli per Analisi del testo (riassunto e risposta)', 'text_provider_id')}
-      ${renderSetupAssistantHtml(hardwareInfo, localEnginesStatus)}
       <div class="sub-panel">
         <h3>Aggiungi provider (Cloud o Locale)</h3>
         <div class="edit-grid">
@@ -1638,6 +1836,32 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'ai') {
           </div>
           <button type="button" class="btn-ai" style="margin-top:10px;" onclick="addAdvancedProviderFromSettings()">Aggiungi modello avanzato / locale</button>
         </details>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-save" onclick="saveSettingsModal()">Salva impostazioni</button>
+      </div>
+    `;
+  } else if (activeSettingsTab === 'databases') {
+    const hasTmdb = Boolean((appSettings.tmdb_api_key || '').trim()) || searchSource === 'tmdb';
+    tabBody = `
+      <div class="sub-panel">
+        <h3>Elenco dei database in uso</h3>
+        <div class="provider-row">
+          <div>
+            <strong>Mereghetti 2011</strong>
+            <div style="font-size:0.8rem;color:#475569;">Database locale principale (<code>mereghetti_full.db</code>)</div>
+          </div>
+          <span class="role-badge role-ok">Attivo</span>
+        </div>
+        ${hasTmdb ? `
+        <div class="provider-row">
+          <div>
+            <strong>TMDB</strong>
+            <div style="font-size:0.8rem;color:#475569;">Sorgente live The Movie Database</div>
+          </div>
+          <span class="role-badge role-installed">Configurato</span>
+        </div>
+        ` : ''}
       </div>
       <div class="sub-panel">
         <h3>Chiavi opzionali TMDB / OMDb</h3>
@@ -1700,8 +1924,9 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'ai') {
   modalBody.innerHTML = `
     <h2 class="modal-title">Impostazioni</h2>
     <div class="tabs-row">
-      <button type="button" class="tab-btn ${activeSettingsTab === 'ai' ? 'active' : ''}" onclick="openAiSettings('ai')">AI &amp; Provider</button>
       <button type="button" class="tab-btn ${activeSettingsTab === 'updates' ? 'active' : ''}" onclick="openAiSettings('updates')">Aggiornamenti</button>
+      <button type="button" class="tab-btn ${activeSettingsTab === 'ai' ? 'active' : ''}" onclick="openAiSettings('ai')">AI &amp; Provider</button>
+      <button type="button" class="tab-btn ${activeSettingsTab === 'databases' ? 'active' : ''}" onclick="openAiSettings('databases')">Gestione database</button>
       <button type="button" class="tab-btn ${activeSettingsTab === 'system' ? 'active' : ''}" onclick="openAiSettings('system')">Sistema / Disinstalla</button>
     </div>
     ${tabBody}
@@ -1745,10 +1970,23 @@ window.executeUninstall = async function(keepDb) {
   }
 };
 
-window.toggleProvider = (idx, val) => { appSettings.providers[idx].enabled = val; };
+window.toggleProvider = (idx, val) => {
+  const p = appSettings.providers[idx];
+  if (!p) return;
+  p.enabled = val;
+  if (!val) {
+    if (appSettings.sql_provider_id === p.id) appSettings.sql_provider_id = '';
+    if (appSettings.text_provider_id === p.id) appSettings.text_provider_id = '';
+  }
+  window.openAiSettings('ai');
+};
 window.removeProvider = (idx) => {
   const removed = appSettings.providers.splice(idx, 1)[0];
-  if (removed) appSettings.fallback_order = (appSettings.fallback_order || []).filter(id => id !== removed.id);
+  if (removed) {
+    appSettings.fallback_order = (appSettings.fallback_order || []).filter(id => id !== removed.id);
+    if (appSettings.sql_provider_id === removed.id) appSettings.sql_provider_id = '';
+    if (appSettings.text_provider_id === removed.id) appSettings.text_provider_id = '';
+  }
   window.openAiSettings();
 };
 window.moveProvider = (idx, delta) => {
@@ -1882,15 +2120,21 @@ window.rescanLocalModels = async () => {
   window.openAiSettings();
 };
 window.saveSettingsModal = async () => {
-  appSettings.tmdb_api_key = document.getElementById('setTmdb').value.trim();
-  appSettings.omdb_api_key = document.getElementById('setOmdb').value.trim();
-  appSettings.allow_ai_web_search = Boolean(document.getElementById('setAllowWebSearch')?.checked);
+  const tmdbEl = document.getElementById('setTmdb');
+  if (tmdbEl) appSettings.tmdb_api_key = tmdbEl.value.trim();
+  const omdbEl = document.getElementById('setOmdb');
+  if (omdbEl) appSettings.omdb_api_key = omdbEl.value.trim();
+  const webEl = document.getElementById('setAllowWebSearch');
+  if (webEl) appSettings.allow_ai_web_search = Boolean(webEl.checked);
   const colUrl = document.getElementById('setColibriUrl')?.value.trim();
   if (colUrl !== undefined) {
     appSettings.local_engines = { ...(appSettings.local_engines || {}), colibri_url: colUrl };
   }
-  const ctxVal = Number(document.getElementById('setContextLen')?.value || 0);
-  appSettings.context_length = Number.isFinite(ctxVal) && ctxVal >= 0 ? ctxVal : 0;
+  const ctxEl = document.getElementById('setContextLen');
+  if (ctxEl) {
+    const ctxVal = Number(ctxEl.value || 0);
+    appSettings.context_length = Number.isFinite(ctxVal) && ctxVal >= 0 ? ctxVal : 0;
+  }
   appSettings.fallback_order = appSettings.providers.map(p => p.id);
   await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(appSettings) });
   closeModal();

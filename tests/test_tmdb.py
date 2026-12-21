@@ -151,6 +151,71 @@ class TestTmdbSearch(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["titolo_it"], "Woody Allen: A Documentary")
 
+    def test_search_tmdb_respects_fields_filter(self) -> None:
+        def fake_tmdb_get(path: str, api_key: str, extra_params: dict | None = None) -> dict:
+            if path == "/search/movie":
+                return {"results": [{"id": 103}, {"id": 999}]}
+            if path == "/search/person":
+                return {"results": [{"id": 1032, "name": "Martin Scorsese"}]}
+            if path == "/person/1032/movie_credits":
+                return {
+                    "crew": [{"id": 769, "job": "Director", "popularity": 50.0, "vote_count": 1000}],
+                    "cast": [{"id": 888, "popularity": 10.0, "vote_count": 100}],
+                }
+            if path == "/movie/103":
+                return {
+                    "id": 103,
+                    "title": "Taxi Driver",
+                    "original_title": "Taxi Driver",
+                    "release_date": "1976-02-08",
+                    "overview": "Un film di New York.",
+                    "credits": {"crew": [{"job": "Director", "name": "Martin Scorsese"}], "cast": [{"name": "Robert De Niro"}]},
+                }
+            if path == "/movie/999":
+                return {
+                    "id": 999,
+                    "title": "Scorsese on Scorsese",
+                    "original_title": "Scorsese on Scorsese",
+                    "release_date": "2000-01-01",
+                    "overview": "Documentario su Scorsese.",
+                    "credits": {"crew": [{"job": "Director", "name": "Another Director"}], "cast": []},
+                }
+            if path == "/movie/769":
+                return {
+                    "id": 769,
+                    "title": "Quei bravi ragazzi",
+                    "original_title": "GoodFellas",
+                    "release_date": "1990-09-12",
+                    "overview": "Storia di gangster.",
+                    "credits": {"crew": [{"job": "Director", "name": "Martin Scorsese"}], "cast": [{"name": "Ray Liotta"}]},
+                }
+            if path == "/movie/888":
+                return {
+                    "id": 888,
+                    "title": "Shark Tale",
+                    "original_title": "Shark Tale",
+                    "release_date": "2004-10-01",
+                    "overview": "Animazione.",
+                    "credits": {"crew": [{"job": "Director", "name": "Vicky Jenson"}], "cast": [{"name": "Martin Scorsese"}]},
+                }
+            return {}
+
+        with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
+            res_regista = search_tmdb("Scorsese", "fake-key", filters={"fields": "regista"})
+            regista_ids = [it["id"] for g in res_regista["groups"] for it in g["items"]]
+            self.assertIn(103, regista_ids)
+            self.assertIn(769, regista_ids)
+            self.assertNotIn(999, regista_ids)
+            self.assertNotIn(888, regista_ids)
+
+            res_cast = search_tmdb("Scorsese", "fake-key", filters={"fields": "cast"})
+            cast_ids = [it["id"] for g in res_cast["groups"] for it in g["items"]]
+            self.assertEqual(cast_ids, [888])
+
+            res_title = search_tmdb("Scorsese", "fake-key", filters={"fields": "titolo_it"})
+            title_ids = [it["id"] for g in res_title["groups"] for it in g["items"]]
+            self.assertEqual(title_ids, [999])
+
 
 if __name__ == "__main__":
     unittest.main()

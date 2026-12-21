@@ -139,14 +139,27 @@ def search_films(db_path: Path, query_params: dict[str, Any]) -> list[dict[str, 
         groups: list[dict[str, Any]] = []
 
         if not q:
-            sql = "SELECT f.* FROM films f"
-            if common_clauses:
-                sql += " WHERE " + " AND ".join(common_clauses)
-            sql += " ORDER BY f.titolo_it COLLATE NOCASE ASC LIMIT 500"
+            where_sql = (" WHERE " + " AND ".join(common_clauses)) if common_clauses else ""
+            sql = f"SELECT f.* FROM films f{where_sql} ORDER BY f.titolo_it COLLATE NOCASE ASC LIMIT 501"
             cur.execute(sql, common_params)
             rows = [dict(r) for r in cur.fetchall()]
+            truncated = len(rows) > 500
+            if truncated:
+                rows = rows[:500]
+                cur.execute(f"SELECT COUNT(*) FROM films f{where_sql}", common_params)
+                total_count = int(cur.fetchone()[0])
+            else:
+                total_count = len(rows)
             if rows:
-                groups.append({"field": "all", "label": "Risultati", "color": "#2563eb", "items": rows})
+                groups.append({
+                    "field": "all",
+                    "label": "Risultati",
+                    "color": "#2563eb",
+                    "items": rows,
+                    "limit": 500,
+                    "total_count": total_count,
+                    "truncated": truncated,
+                })
             return groups
 
         has_fts = _fts_available(cur)
@@ -157,6 +170,8 @@ def search_films(db_path: Path, query_params: dict[str, Any]) -> list[dict[str, 
                 continue
 
             rows: list[dict[str, Any]] = []
+            truncated = False
+            total_count = 0
             # Use FTS5 for multi-word / word queries when available, with LIKE fallback for substrings
             use_fts = has_fts and col_name != "anno" and len(q) >= 3
             if use_fts:
@@ -165,15 +180,22 @@ def search_films(db_path: Path, query_params: dict[str, Any]) -> list[dict[str, 
                     clauses = list(common_clauses)
                     params = [fts_expr] + list(common_params)
                     where_extra = (" AND " + " AND ".join(clauses)) if clauses else ""
-                    sql = (
-                        "SELECT f.* FROM films f "
+                    from_where = (
+                        "FROM films f "
                         "JOIN films_fts ON f.id = films_fts.rowid "
-                        f"WHERE films_fts MATCH ?{where_extra} "
-                        "ORDER BY f.titolo_it COLLATE NOCASE ASC LIMIT 300"
+                        f"WHERE films_fts MATCH ?{where_extra}"
                     )
+                    sql = f"SELECT f.* {from_where} ORDER BY f.titolo_it COLLATE NOCASE ASC LIMIT 301"
                     try:
                         cur.execute(sql, params)
                         rows = [dict(r) for r in cur.fetchall()]
+                        if len(rows) > 300:
+                            truncated = True
+                            rows = rows[:300]
+                            cur.execute(f"SELECT COUNT(*) {from_where}", params)
+                            total_count = int(cur.fetchone()[0])
+                        else:
+                            total_count = len(rows)
                     except sqlite3.OperationalError:
                         rows = []
 
@@ -185,16 +207,28 @@ def search_films(db_path: Path, query_params: dict[str, Any]) -> list[dict[str, 
                 else:
                     clauses.append(f'f."{col_name}" LIKE ?')
                 params.append(like)
-                sql = (
-                    "SELECT f.* FROM films f "
-                    "WHERE " + " AND ".join(clauses) + " "
-                    "ORDER BY f.titolo_it COLLATE NOCASE ASC LIMIT 300"
-                )
+                from_where = "FROM films f WHERE " + " AND ".join(clauses)
+                sql = f"SELECT f.* {from_where} ORDER BY f.titolo_it COLLATE NOCASE ASC LIMIT 301"
                 cur.execute(sql, params)
                 rows = [dict(r) for r in cur.fetchall()]
+                if len(rows) > 300:
+                    truncated = True
+                    rows = rows[:300]
+                    cur.execute(f"SELECT COUNT(*) {from_where}", params)
+                    total_count = int(cur.fetchone()[0])
+                else:
+                    total_count = len(rows)
 
             if rows:
-                groups.append({"field": col_name, "label": label, "color": color, "items": rows})
+                groups.append({
+                    "field": col_name,
+                    "label": label,
+                    "color": color,
+                    "items": rows,
+                    "limit": 300,
+                    "total_count": total_count,
+                    "truncated": truncated,
+                })
 
         return groups
     finally:
