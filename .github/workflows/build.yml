@@ -37,7 +37,7 @@ jobs:
 
       - name: Build Windows x64 executable
         run: |
-          pyinstaller --noconfirm --windowed --onedir --name "Mereghetti 2011" `
+          pyinstaller --noconfirm --windowed --onedir --name "Il Mestolo 2011" `
             --icon assets/icon.ico `
             --hidden-import certifi `
             --collect-data certifi `
@@ -53,10 +53,10 @@ jobs:
           if (-not $ver -or $ver -eq "main" -or $ver -eq "dev") { $ver = "0.1.0" }
           $iss = @"
           [Setup]
-          AppName=Mereghetti 2011
+          AppName=Il Mestolo 2011
           AppVersion=$ver
-          DefaultDirName={autopf}\Mereghetti 2011
-          DefaultGroupName=Mereghetti 2011
+          DefaultDirName={autopf}\Il Mestolo 2011
+          DefaultGroupName=Il Mestolo 2011
           OutputDir=dist
           OutputBaseFilename=dizionario_2011-windows-x64-setup
           SetupIconFile=assets\icon.ico
@@ -68,14 +68,14 @@ jobs:
           RestartApplications=yes
 
           [Files]
-          Source: "dist\Mereghetti 2011\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+          Source: "dist\Il Mestolo 2011\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
           [Icons]
-          Name: "{group}\Mereghetti 2011"; Filename: "{app}\Mereghetti 2011.exe"
-          Name: "{autodesktop}\Mereghetti 2011"; Filename: "{app}\Mereghetti 2011.exe"
+          Name: "{group}\Il Mestolo 2011"; Filename: "{app}\Il Mestolo 2011.exe"
+          Name: "{autodesktop}\Il Mestolo 2011"; Filename: "{app}\Il Mestolo 2011.exe"
 
           [Run]
-          Filename: "{app}\Mereghetti 2011.exe"; Description: "Avvia Mereghetti 2011"; Flags: nowait postinstall runasoriginaluser; Check: ShouldRelaunch
+          Filename: "{app}\Il Mestolo 2011.exe"; Description: "Avvia Il Mestolo 2011"; Flags: nowait postinstall runasoriginaluser; Check: ShouldRelaunch
 
           [Code]
           function ShouldRelaunch(): Boolean;
@@ -125,7 +125,7 @@ jobs:
       - name: Build macOS arm64 (M4) app
         run: |
           pyinstaller --noconfirm --windowed --onedir --target-architecture arm64 \
-            --name "Mereghetti 2011" \
+            --name "Il Mestolo 2011" \
             --icon assets/icon.icns \
             --hidden-import certifi \
             --collect-data certifi \
@@ -133,7 +133,7 @@ jobs:
             --add-data "assets/icon.png:assets" \
             --add-data "data/db/mereghetti_full.db:data/db" \
             app/main.py
-          find "dist/Mereghetti 2011.app" -name "cacert.pem" | grep -q .
+          find "dist/Il Mestolo 2011.app" -name "cacert.pem" | grep -q .
 
       - name: Optional macOS code signing
         if: env.APPLE_CERTIFICATE != ''
@@ -148,15 +148,15 @@ jobs:
           security unlock-keychain -p actions build.keychain
           security import cert.p12 -k build.keychain -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k actions build.keychain
-          codesign --deep --force --options runtime --sign "$APPLE_SIGNING_IDENTITY" "dist/Mereghetti 2011.app"
+          codesign --deep --force --options runtime --sign "$APPLE_SIGNING_IDENTITY" "dist/Il Mestolo 2011.app"
           rm -f cert.p12
 
       - name: Package .dmg
         run: |
           mkdir -p dmg_stage
-          cp -R "dist/Mereghetti 2011.app" dmg_stage/
+          cp -R "dist/Il Mestolo 2011.app" dmg_stage/
           ln -s /Applications dmg_stage/Applications
-          hdiutil create -volname "Mereghetti 2011" -srcfolder dmg_stage -ov -format UDZO dist/dizionario_2011-macos-arm64.dmg
+          hdiutil create -volname "Il Mestolo 2011" -srcfolder dmg_stage -ov -format UDZO dist/dizionario_2011-macos-arm64.dmg
 
       - uses: actions/upload-artifact@v4
         with:

@@ -11,7 +11,7 @@ from typing import Any
 
 from app.config import get_ssl_context
 
-USER_AGENT = "Mereghetti2011/0.1 (https://github.com/AntonelloManenti/dizionario_2011)"
+USER_AGENT = "IlMestolo2011/0.1 (https://github.com/AntonelloManenti/dizionario_2011)"
 DEFAULT_TIMEOUT = 9.0
 METADATA_FIELDS = ("titolo_it", "titolo_orig", "anno", "durata_min", "colore", "paese", "regista", "cast")
 FIELD_LABELS = {

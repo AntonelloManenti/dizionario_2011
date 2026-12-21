@@ -272,8 +272,8 @@ def launch_installer_and_exit(installer_path: Path, *, relaunch: bool = True) ->
         # Mount .dmg, replace .app bundle in /Applications, unmount and optionally relaunch
         mount_point = Path(tempfile.mkdtemp(prefix="dizionario_dmg_"))
         subprocess.run(["hdiutil", "attach", str(installer_path), "-mountpoint", str(mount_point), "-nobrowse", "-quiet"], check=True)
-        src_app = mount_point / "Mereghetti 2011.app"
-        dst_app = Path("/Applications/Mereghetti 2011.app")
+        src_app = mount_point / "Il Mestolo 2011.app"
+        dst_app = Path("/Applications/Il Mestolo 2011.app")
         lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
         relaunch_cmd = f" && open -a '{dst_app}'" if relaunch else ""
         script = (
@@ -313,7 +313,7 @@ def uninstall_app(*, keep_db: bool = False) -> dict[str, Any]:
     if sys.platform == "win32":
         candidates = [
             Path(sys.executable).resolve().parent / "unins000.exe",
-            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Mereghetti 2011" / "unins000.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Il Mestolo 2011" / "unins000.exe",
         ]
         uninstaller = next((p for p in candidates if p.is_file()), None)
         if uninstaller:
@@ -329,21 +329,21 @@ def uninstall_app(*, keep_db: bool = False) -> dict[str, Any]:
         }
 
     if sys.platform == "darwin":
-        app_bundle = Path("/Applications/Mereghetti 2011.app")
+        app_bundle = Path("/Applications/Il Mestolo 2011.app")
         if app_bundle.exists():
             subprocess.Popen(
                 [
                     "osascript",
                     "-e",
-                    'tell application "Finder" to delete POSIX file "/Applications/Mereghetti 2011.app"',
+                    'tell application "Finder" to delete POSIX file "/Applications/Il Mestolo 2011.app"',
                 ],
                 start_new_session=True,
             )
-            return {"ok": True, "exit_app": True, "message": "Mereghetti 2011.app spostato nel Cestino."}
+            return {"ok": True, "exit_app": True, "message": "Il Mestolo 2011.app spostato nel Cestino."}
         return {
             "ok": True,
             "exit_app": True,
-            "message": "Trascina Mereghetti 2011.app dalla cartella Applicazioni nel Cestino per completare.",
+            "message": "Trascina Il Mestolo 2011.app dalla cartella Applicazioni nel Cestino per completare.",
         }
 
     return {"ok": True, "exit_app": False, "message": "Pulizia completata."}

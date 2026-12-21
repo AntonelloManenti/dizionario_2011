@@ -74,7 +74,7 @@ class TestWiki(unittest.TestCase):
         with patch("urllib.request.urlopen", side_effect=fake_urlopen):
             _http_get_json("https://it.wikipedia.org/w/api.php")
 
-        self.assertEqual(captured["ua"], "Mereghetti2011/0.1 (https://github.com/AntonelloManenti/dizionario_2011)")
+        self.assertEqual(captured["ua"], "IlMestolo2011/0.1 (https://github.com/AntonelloManenti/dizionario_2011)")
         self.assertEqual(USER_AGENT, captured["ua"])
         self.assertEqual(captured["timeout"], 9.0)
         self.assertIsNotNone(captured["context"])
