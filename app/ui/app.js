@@ -44,6 +44,8 @@ let ramMonitorTimer = null;
 let isAiChatOpen = false;
 let isLoadingModelsInRam = false;
 let loadingRamModelNames = [];
+let setupCustomMode = false;
+let customSetupSelection = {};
 let pendingChatConfirm = null;
 let chatHistory = [];
 let chatFilmContext = null;
@@ -297,6 +299,30 @@ function showRamToast(message, tone = 'info', autoHideMs = 0) {
   }
 }
 
+window.showDownloadCloseWarning = function() {
+  showRamToast(
+    'Download del modello in corso: l\'app resterà aperta per completarlo. Non spegnere il PC, verrai avvisato al termine!',
+    'warn',
+    8000,
+  );
+};
+
+window.showDownloadFinishedNotice = function() {
+  showRamToast(
+    '✅ Scaricamento del modello completato! Ora puoi chiudere l\'app in sicurezza.',
+    'ok',
+    8000,
+  );
+};
+
+window.addEventListener('beforeunload', (e) => {
+  if (activeInstallJob && !activeInstallJob.done) {
+    e.preventDefault();
+    e.returnValue = 'Download del modello in corso: non chiudere o spegnere il PC finché non è completato.';
+    return e.returnValue;
+  }
+});
+
 function stopRamMonitor() {
   if (ramMonitorTimer) {
     clearInterval(ramMonitorTimer);
@@ -317,6 +343,9 @@ async function refreshLiveRamInfo() {
     if (hwPanel) hwPanel.innerHTML = renderLiveRamInnerHtml();
     const chatMonitor = document.getElementById('chatRamMonitor');
     if (chatMonitor) chatMonitor.innerHTML = renderChatRamMonitorInnerHtml();
+    if (!isLoadingModelsInRam && isAiChatOpen) {
+      window.updateChatActivationPrompt();
+    }
   } catch { /* ignore transient poll error */ }
 }
 
@@ -1306,6 +1335,8 @@ function isProviderEnabledForRole(p, roleKey) {
 function getProvidersForRole(role) {
   const all = appSettings.providers || [];
   const matching = all.filter(p => {
+    const isCloudWithKey = p.kind === 'cloud' && Boolean(String(p.api_key || '').trim());
+    if (isCloudWithKey) return true;
     if (!isProviderEnabledForRole(p, role)) return false;
     const r = (p.role || 'both').toLowerCase();
     return r === role || r === 'both';
@@ -1517,41 +1548,168 @@ window.activateChatLocalModels = async function() {
   const promptEl = document.getElementById('chatActivationPrompt');
   const tags = getSelectedChatLocalOllamaModels().filter(t => !isOllamaModelInRam(t));
   if (!tags.length) {
-    if (promptEl) promptEl.style.display = 'none';
+    window.updateChatActivationPrompt();
     return;
   }
-  if (promptEl) {
-    promptEl.innerHTML = `<div style="font-weight:600;color:#92400e;">⏳ Caricamento in RAM in corso: <strong>${escHtml(tags.join(', '))}</strong>... Attendere.</div>`;
+  isLoadingModelsInRam = true;
+  loadingRamModelNames = tags;
+  const renderLoadProgress = (idx, curTag, pct, statusText) => {
+    if (!promptEl) return;
+    promptEl.style.display = 'block';
+    promptEl.style.background = '#fffbeb';
+    promptEl.style.borderColor = '#fcd34d';
+    promptEl.innerHTML = `
+      <div style="font-size:0.86rem;font-weight:600;color:#92400e;margin-bottom:6px;">
+        ⏳ ${escHtml(statusText)} (${idx}/${tags.length}) — ${pct}%
+      </div>
+      <div style="width:100%;height:8px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin-bottom:6px;">
+        <div style="width:${Math.max(0, Math.min(100, pct))}%;height:100%;background:var(--accent-primary);transition:width 0.25s ease;"></div>
+      </div>
+      <div style="font-size:0.78rem;color:#78350f;">Modello in caricamento: <strong>${escHtml(curTag)}</strong></div>
+    `;
+    const chatMonitor = document.getElementById('chatRamMonitor');
+    if (chatMonitor) chatMonitor.innerHTML = renderChatRamMonitorInnerHtml();
+  };
+
+  const errors = [];
+  for (let i = 0; i < tags.length; i++) {
+    const tag = tags[i];
+    const startPct = Math.round((i / tags.length) * 100);
+    renderLoadProgress(i + 1, tag, startPct, `Caricamento in RAM di ${tag}...`);
+    const res = await window.loadOllamaModelsInRam([tag], 'chat');
+    isLoadingModelsInRam = true;
+    if (!res || !res.ok) {
+      errors.push((res && res.errors && res.errors.join(', ')) || (res && res.error) || `Errore su ${tag}`);
+    }
+    const donePct = Math.round(((i + 1) / tags.length) * 100);
+    renderLoadProgress(i + 1, tag, donePct, errors.length ? `Errore caricamento ${tag}` : `Caricato ${tag} in RAM`);
   }
-  const res = await window.loadOllamaModelsInRam(tags, 'chat');
-  if (!promptEl) return;
-  if (res && res.ok) {
-    promptEl.innerHTML = `<div style="font-weight:600;color:#166534;">✅ Modelli attivati in RAM: ${escHtml(tags.join(', '))}</div>`;
-    setTimeout(() => { if (promptEl) promptEl.style.display = 'none'; }, 2500);
-  } else {
-    promptEl.innerHTML = `<div style="color:#b91c1c;">Errore attivazione: ${escHtml((res && res.errors && res.errors.join(', ')) || (res && res.error) || 'errore')}</div>`;
+
+  isLoadingModelsInRam = false;
+  loadingRamModelNames = [];
+  await refreshLiveRamInfo();
+  if (errors.length && promptEl) {
+    promptEl.style.background = '#fee2e2';
+    promptEl.style.borderColor = '#fca5a5';
+    promptEl.innerHTML = `<div style="color:#b91c1c;font-weight:600;">Errore attivazione: ${escHtml(errors.join(' | '))}</div>`;
+    return;
   }
+  window.updateChatActivationPrompt();
+};
+
+function renderChatWebStatusBtnHtml() {
+  const enabled = Boolean(appSettings.allow_ai_web_search);
+  return enabled
+    ? `<button type="button" id="chatWebStatusBtn" class="btn-save" onclick="toggleChatWebSearchSetting()">Ricerca Web abilitata</button>`
+    : `<button type="button" id="chatWebStatusBtn" class="btn-danger" onclick="toggleChatWebSearchSetting()">Motore disabilitato a ricerca su web</button>`;
+}
+
+window.toggleChatWebSearchSetting = async function(forceState = null) {
+  const next = forceState === null ? !Boolean(appSettings.allow_ai_web_search) : Boolean(forceState);
+  appSettings.allow_ai_web_search = next;
+  const cb = document.getElementById('chatSrcWeb');
+  if (cb) cb.checked = next;
+  const btn = document.getElementById('chatWebStatusBtn');
+  if (btn) btn.outerHTML = renderChatWebStatusBtnHtml();
+  await persistAppSettings();
 };
 
 window.updateChatActivationPrompt = function() {
   const promptEl = document.getElementById('chatActivationPrompt');
   if (!promptEl) return;
-  const missingInRam = getSelectedChatLocalOllamaModels().filter(t => !isOllamaModelInRam(t));
-  if (!missingInRam.length) {
-    promptEl.style.display = 'none';
-    promptEl.innerHTML = '';
+  const selectedTags = getSelectedChatLocalOllamaModels();
+  const missingInRam = selectedTags.filter(t => !isOllamaModelInRam(t));
+  promptEl.style.display = 'block';
+  if (selectedTags.length > 0 && !missingInRam.length) {
+    promptEl.style.background = '#dcfce7';
+    promptEl.style.borderColor = '#86efac';
+    promptEl.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span style="font-size:0.84rem;color:#166534;font-weight:600;">✅ Modelli in RAM: ${escHtml(selectedTags.join(', '))}</span>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button type="button" class="btn-std" onclick="openAiSettings('ai')">Impostazioni AI &amp; Provider</button>
+          ${renderChatWebStatusBtnHtml()}
+        </div>
+      </div>
+    `;
     return;
   }
-  promptEl.style.display = 'block';
+  promptEl.style.background = 'var(--surface-soft)';
+  promptEl.style.borderColor = 'var(--border-light)';
+  const ramNote = selectedTags.length > 0
+    ? `Modelli locali pronti all'avvio automatico su richiesta (${escHtml(selectedTags.join(', '))}).`
+    : 'Modalità Cloud attiva (0 GB RAM locale usata).';
   promptEl.innerHTML = `
-    <div style="font-size:0.86rem;color:#78350f;margin-bottom:8px;">
-      I modelli locali selezionati (<strong>${escHtml(missingInRam.join(', '))}</strong>) sono attualmente <strong>spenti (0 GB in RAM)</strong>. Vuoi caricarli in RAM per usarli nella chat AI?
-    </div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;">
-      <button type="button" class="btn-ai" onclick="activateChatLocalModels()">Attiva e carica in RAM</button>
-      <button type="button" class="btn-std" onclick="document.getElementById('chatActivationPrompt').style.display='none'">Continua senza caricare</button>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <span style="font-size:0.84rem;color:var(--text);">${ramNote}</span>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <button type="button" class="btn-std" onclick="openAiSettings('ai')">Impostazioni AI &amp; Provider</button>
+        ${renderChatWebStatusBtnHtml()}
+      </div>
     </div>
   `;
+};
+
+function formatChatDropdownLabel(p, roleKey) {
+  const base = formatProviderLabel(p.name, p.model);
+  const activeIdKey = roleKey === 'sql' ? 'sql_provider_id' : 'text_provider_id';
+  const isPrimary = Boolean(appSettings[activeIdKey] && appSettings[activeIdKey] === p.id);
+  if (p.kind === 'cloud') {
+    return isPrimary ? `${base} [Cloud · Principale]` : `${base} [Cloud]`;
+  }
+  const rec = (hardwareInfo && hardwareInfo.recommendation) || {};
+  const recPrim = roleKey === 'sql' ? rec.sql_primary : rec.text_primary;
+  const recAlt = roleKey === 'sql' ? rec.sql_alternative : rec.text_alternative;
+  const allAlts = Array.isArray(rec.alternatives) ? rec.alternatives : [];
+  const matchesModel = (m) => {
+    if (!m) return false;
+    const pm = String(p.model || '').toLowerCase();
+    const cid = String(m.id || '').toLowerCase();
+    const ctag = String(m.ollama_tag || '').toLowerCase();
+    const cgguf = String(m.gguf_file || '').toLowerCase();
+    return Boolean((cid && (pm === cid || pm.startsWith(cid + '-'))) || (ctag && pm === ctag) || (cgguf && pm.includes(cgguf)));
+  };
+  const isRecommended = (matchesModel(recPrim) && recPrim.fits_hardware) || (matchesModel(recAlt) && recAlt.fits_hardware);
+  const altEntry = allAlts.find(matchesModel);
+  const isNotRecommended = Boolean(altEntry && !altEntry.fits_hardware);
+  const tags = [];
+  if (isPrimary) tags.push('Principale');
+  if (isRecommended) tags.push('Consigliato');
+  else if (isNotRecommended) tags.push('Non consigliato');
+  return tags.length ? `${base} [${tags.join(' · ')}]` : base;
+}
+
+window.onChatProviderChanged = async function() {
+  const newTags = getSelectedChatLocalOllamaModels();
+  const toUnload = (runningOllamaModels || [])
+    .map(m => m.name)
+    .filter(name => !newTags.some(t => t.toLowerCase() === String(name || '').toLowerCase()));
+  const promptEl = document.getElementById('chatActivationPrompt');
+
+  if (toUnload.length > 0) {
+    if (promptEl) {
+      promptEl.style.display = 'block';
+      promptEl.innerHTML = `<div style="font-weight:600;color:#92400e;">⏳ Spegnimento modelli precedenti dalla RAM: <strong>${escHtml(toUnload.join(', '))}</strong>...</div>`;
+    }
+    for (const mName of toUnload) {
+      try {
+        const resp = await fetch('/api/ai/local-model/unload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: mName }),
+        });
+        const res = await resp.json();
+        if (Array.isArray(res.running_ollama_models)) runningOllamaModels = res.running_ollama_models;
+      } catch { /* ignore */ }
+    }
+    await refreshLiveRamInfo();
+    const toLoad = newTags.filter(t => !isOllamaModelInRam(t));
+    if (toLoad.length > 0) {
+      await window.activateChatLocalModels();
+      return;
+    }
+  }
+  window.updateChatActivationPrompt();
 };
 
 window.openAiChat = function(itemKey = null) {
@@ -1562,31 +1720,59 @@ window.openAiChat = function(itemKey = null) {
   const sqlProviders = getProvidersForRole('sql');
   const textProviders = getProvidersForRole('text');
 
+  const hasProviders = sqlProviders.length > 0 || textProviders.length > 0;
   let selectorHtml = '';
-  if (sqlProviders.length === 0 && textProviders.length === 0) {
-    selectorHtml = `<div class="sub-panel">Nessun provider AI abilitato. Configuralo prima in <strong>Impostazioni</strong>.</div>`;
+  if (!hasProviders) {
+    selectorHtml = `
+      <div class="sub-panel" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <span>Nessun provider AI abilitato. Configuralo prima in <strong>Impostazioni</strong>.</span>
+        <button type="button" class="btn-ai" onclick="openAiSettings('ai')">Apri Impostazioni</button>
+      </div>
+    `;
   } else {
     const activeSqlId = appSettings.sql_provider_id || (sqlProviders[0] && sqlProviders[0].id) || '';
     const activeTextId = appSettings.text_provider_id || (textProviders[0] && textProviders[0].id) || '';
-    const sqlOpts = sqlProviders.map(p => `<option value="${escHtml(p.id)}" ${p.id === activeSqlId ? 'selected' : ''}>${escHtml(formatProviderLabel(p.name, p.model))}</option>`).join('');
-    const textOpts = textProviders.map(p => `<option value="${escHtml(p.id)}" ${p.id === activeTextId ? 'selected' : ''}>${escHtml(formatProviderLabel(p.name, p.model))}</option>`).join('');
+    const sqlOpts = sqlProviders.map(p => `<option value="${escHtml(p.id)}" ${p.id === activeSqlId ? 'selected' : ''}>${escHtml(formatChatDropdownLabel(p, 'sql'))}</option>`).join('');
+    const textOpts = textProviders.map(p => `<option value="${escHtml(p.id)}" ${p.id === activeTextId ? 'selected' : ''}>${escHtml(formatChatDropdownLabel(p, 'text'))}</option>`).join('');
     selectorHtml = `
       <div class="edit-grid" style="margin-bottom:10px;">
         <div class="edit-field">
-          <label for="chatSqlProviderSel">Modello SQL (riformulazione + query)</label>
-          <select id="chatSqlProviderSel" onchange="updateChatActivationPrompt()">${sqlOpts}</select>
+          <label for="chatSqlProviderSel">Modello SQL (ricerca)</label>
+          <select id="chatSqlProviderSel" onchange="onChatProviderChanged()">${sqlOpts}</select>
         </div>
         <div class="edit-field">
           <label for="chatTextProviderSel">Modello Analisi del testo (risposta)</label>
-          <select id="chatTextProviderSel" onchange="updateChatActivationPrompt()">${textOpts}</select>
+          <select id="chatTextProviderSel" onchange="onChatProviderChanged()">${textOpts}</select>
         </div>
       </div>
     `;
   }
 
+  const hasTmdb = Boolean((appSettings.tmdb_api_key || '').trim());
+  const hasOmdb = Boolean((appSettings.omdb_api_key || '').trim());
+  const chatSourcesHtml = hasProviders ? `
+    <div style="margin-bottom:8px;padding:7px 10px;border-radius:8px;background:var(--surface-soft);border:1px solid var(--border-light);display:flex;gap:12px;flex-wrap:wrap;align-items:center;font-size:0.82rem;">
+      <strong style="color:var(--text);">Sorgenti da interrogare:</strong>
+      <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="chatSrcMereghetti" checked /> Mereghetti 2011 (fatto male)</label>
+      ${hasTmdb ? `<label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="chatSrcTmdb" /> TMDB</label>` : ''}
+      ${hasOmdb ? `<label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="chatSrcOmdb" /> OMDb</label>` : ''}
+      <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="chatSrcWeb" ${appSettings.allow_ai_web_search ? 'checked' : ''} onchange="toggleChatWebSearchSetting(this.checked)" /> Ricerca Web online</label>
+    </div>
+  ` : '';
+
+  const chatBoxInputHtml = hasProviders ? `
+    <div id="chatMessages" class="chat-box" style="display:none;"></div>
+    <div id="chatStatusBar" class="chat-status-bar" style="display:none;"></div>
+    ${chatSourcesHtml}
+    <div class="edit-field" style="display:flex;flex-direction:row;gap:8px;">
+      <input id="chatInput" type="text" placeholder="Fai una domanda sui film o chiedi un confronto..." onkeydown="if(event.key==='Enter')sendAiChat()" />
+      <button type="button" class="btn-ai" onclick="sendAiChat()">Invia</button>
+    </div>
+  ` : '';
+
   const ctxLabel = chatFilmContext
     ? `<p style="font-size:0.88rem;color:#475569;margin:0 0 8px;">Contesto scheda: <strong>${escHtml(chatFilmContext.titolo_it)}</strong> (${escHtml(chatFilmContext.anno || '')})</p>`
-    : `<p style="font-size:0.88rem;color:#475569;margin:0 0 8px;">Accesso in sola lettura a <code>mereghetti_full.db</code> (riformulazione + conferma prima della query).</p>`;
+    : `<p style="font-size:0.88rem;color:#475569;margin:0 0 8px;">Accesso in sola lettura ai database selezionati.</p>`;
 
   modalBody.innerHTML = `
     <h2 class="modal-title">Chiedi a AI</h2>
@@ -1594,12 +1780,7 @@ window.openAiChat = function(itemKey = null) {
     <div id="chatRamMonitor" style="margin-bottom:10px;padding:8px 10px;border-radius:8px;background:#f8fafc;border:1px solid var(--border-light);">${renderChatRamMonitorInnerHtml()}</div>
     ${selectorHtml}
     <div id="chatActivationPrompt" style="display:none;margin-bottom:10px;padding:10px 12px;border-radius:8px;background:#fffbeb;border:1px solid #fcd34d;"></div>
-    <div id="chatMessages" class="chat-box" style="display:none;"></div>
-    <div id="chatStatusBar" class="chat-status-bar" style="display:none;"></div>
-    <div class="edit-field" style="display:flex;flex-direction:row;gap:8px;">
-      <input id="chatInput" type="text" placeholder="Fai una domanda sui film o chiedi un confronto..." onkeydown="if(event.key==='Enter')sendAiChat()" />
-      <button type="button" class="btn-ai" onclick="sendAiChat()">Invia</button>
-    </div>
+    ${chatBoxInputHtml}
   `;
   modal.classList.add('open');
   window.updateChatActivationPrompt();
@@ -1614,8 +1795,15 @@ window.sendAiChat = async function() {
   const statusBar = document.getElementById('chatStatusBar');
   const sqlSel = document.getElementById('chatSqlProviderSel');
   const textSel = document.getElementById('chatTextProviderSel');
-  const text = inp.value.trim();
+  const text = inp ? inp.value.trim() : '';
   if (!text || !sqlSel || !textSel) return;
+
+  const chatSources = [];
+  if (document.getElementById('chatSrcMereghetti')?.checked) chatSources.push('mereghetti');
+  if (document.getElementById('chatSrcTmdb')?.checked) chatSources.push('tmdb');
+  if (document.getElementById('chatSrcOmdb')?.checked) chatSources.push('omdb');
+  const chatWebSearch = Boolean(document.getElementById('chatSrcWeb')?.checked);
+  if (!chatSources.length && !chatWebSearch) chatSources.push('mereghetti');
 
   if (activeAiController) activeAiController.abort();
   activeAiController = new AbortController();
@@ -1630,69 +1818,139 @@ window.sendAiChat = async function() {
 
   if (statusBar) {
     statusBar.style.display = 'flex';
-    statusBar.innerHTML = `<span id="chatStatusText">Interpretazione e riformulazione con Modello SQL...</span><button type="button" class="btn-stop" onclick="stopActiveAiRequest('chat')">Interrompi</button>`;
+    statusBar.innerHTML = `<span id="chatStatusText">Fase 1: Analisi richiesta (Orchestratore)...</span><button type="button" class="btn-stop" onclick="stopActiveAiRequest('chat')">Interrompi</button>`;
   }
+
+  let polling = true;
+  const pollTimer = setInterval(async () => {
+    if (!polling || !activeAiRequestId) return;
+    try {
+      const pr = await fetch('/api/ai/chat-progress?request_id=' + encodeURIComponent(activeAiRequestId));
+      const pd = await pr.json();
+      const stEl = document.getElementById('chatStatusText');
+      if (polling && stEl && pd && pd.step) {
+        stEl.textContent = pd.step;
+      }
+    } catch { /* ignore transient poll error */ }
+  }, 300);
+
+  const hideStatus = () => {
+    polling = false;
+    clearInterval(pollTimer);
+    if (statusBar) {
+      statusBar.style.display = 'none';
+      statusBar.innerHTML = '';
+    }
+  };
 
   try {
     const resp = await fetch('/api/ai/chat-reformulate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        text_provider_id: textSel.value,
         sql_provider_id: sqlSel.value,
         question: text,
+        chat_sources: chatSources,
+        chat_web_search: chatWebSearch,
         film_id: (chatFilmContext && chatFilmContext.source !== 'tmdb') ? chatFilmContext.id : null,
         request_id: activeAiRequestId,
       }),
       signal,
     });
-    const data = await resp.json();
-    activeAiController = null;
-    activeAiRequestId = null;
-    if (statusBar) {
-      statusBar.style.display = 'none';
-      statusBar.innerHTML = '';
-    }
+    const orch = await resp.json();
 
-    if (data.cancelled) {
+    if (orch.cancelled) {
+      hideStatus();
+      activeAiController = null;
+      activeAiRequestId = null;
       chatHistory.pop();
       box.innerHTML += `<div class="chat-msg ai"><em>Richiesta interrotta dall'utente.</em></div>`;
       box.scrollTop = box.scrollHeight;
       return;
     }
 
-    const reformulated = (data.ok && data.reformulation) ? data.reformulation : text;
-    pendingChatConfirm = {
-      originalQuestion: text,
-      reformulatedQuestion: reformulated,
-      sqlProviderId: sqlSel.value,
-      textProviderId: textSel.value,
-    };
+    if (orch.stato === 'chiarimento' && orch.domanda_utente) {
+      hideStatus();
+      activeAiController = null;
+      activeAiRequestId = null;
+      chatHistory.push({ role: 'assistant', content: orch.domanda_utente });
+      const clarifyEl = document.createElement('div');
+      clarifyEl.className = 'chat-msg ai';
+      clarifyEl.innerHTML = `<div class="md-body">${renderSafeMarkdown(orch.domanda_utente)}</div>`;
+      box.appendChild(clarifyEl);
+      box.scrollTop = box.scrollHeight;
+      return;
+    }
 
-    const existingCard = document.getElementById('chatConfirmCard');
-    if (existingCard) existingCard.remove();
-
-    const confirmEl = document.createElement('div');
-    confirmEl.id = 'chatConfirmCard';
-    confirmEl.className = 'chat-msg ai chat-confirm-card';
-    confirmEl.innerHTML = `
-      <div style="font-size:0.84rem;font-weight:700;color:var(--accent-primary);margin-bottom:4px;">Conferma interpretazione (Modello SQL)</div>
-      <div id="chatReformulatedDisplay" style="font-size:0.92rem;color:#0f172a;margin-bottom:8px;">${escHtml(reformulated)}</div>
-      <textarea id="chatReformulatedEdit" rows="2" style="display:none;width:100%;margin-bottom:8px;padding:6px;border:1px solid var(--border-mid);border-radius:6px;">${escHtml(reformulated)}</textarea>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button type="button" class="btn-save" onclick="confirmAndExecuteChat()">Conferma ed esegui</button>
-        <button type="button" class="btn-std" onclick="editChatReformulation()">Modifica</button>
-        <button type="button" class="btn-cancel" onclick="cancelChatReformulation()">Annulla</button>
-      </div>
-    `;
-    box.appendChild(confirmEl);
-    box.scrollTop = box.scrollHeight;
-  } catch (err) {
+    // Fase 2 (SQL) -> Fase 3 (Analisi Sintetizzatore)
+    const chatResp = await fetch('/api/ai/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sql_provider_id: sqlSel.value,
+        text_provider_id: textSel.value,
+        confirmed_question: orch.istruzioni_sql || text,
+        original_question: text,
+        richiede_calcolo: Boolean(orch.richiede_calcolo),
+        cerca_web_se_manca: Boolean(orch.cerca_web_se_manca),
+        sorgenti: orch.sorgenti || chatSources,
+        chat_sources: chatSources,
+        chat_web_search: chatWebSearch,
+        messages: chatHistory,
+        film_id: (chatFilmContext && chatFilmContext.source !== 'tmdb') ? chatFilmContext.id : null,
+        search_source: searchSource,
+        tmdb_film: (chatFilmContext && chatFilmContext.source === 'tmdb') ? chatFilmContext : null,
+        request_id: activeAiRequestId,
+      }),
+      signal,
+    });
+    const data = await chatResp.json();
+    hideStatus();
     activeAiController = null;
     activeAiRequestId = null;
-    if (statusBar) {
-      statusBar.style.display = 'none';
-      statusBar.innerHTML = '';
+
+    const replyEl = document.createElement('div');
+    replyEl.className = 'chat-msg ai';
+    if (data.cancelled) {
+      chatHistory.pop();
+      replyEl.innerHTML = `<em>Richiesta interrotta dall'utente.</em>`;
+      box.appendChild(replyEl);
+      box.scrollTop = box.scrollHeight;
+      return;
     }
+    if (!data.ok) {
+      replyEl.textContent = 'Errore: ' + (data.error || 'Impossibile rispondere');
+      box.appendChild(replyEl);
+      box.scrollTop = box.scrollHeight;
+      return;
+    }
+    chatHistory.push({ role: 'assistant', content: data.text });
+    const usedLabel = formatProviderLabel(data.used_provider_name, data.used_model);
+    const sqlUsedNote = data.used_sql_model ? `SQL: ${data.used_sql_model} → Analisi: ` : '';
+    const fb = data.used_fallback
+      ? `Fallback da ${data.fallback_from} → ${usedLabel}`
+      : `${sqlUsedNote}${usedLabel}`;
+    const dbCount = Number(data.db_context_count ?? 0);
+    const tmdbCount = Number(data.tmdb_context_count ?? 0);
+    const dbNote = data.db_context_summary
+      ? `Contesto: ${data.db_context_summary}`
+      : `Basato su ${dbCount} ${dbCount === 1 ? 'scheda' : 'schede'} di mereghetti_full.db`;
+    const tmdbNote = tmdbCount > 0 ? ` &middot; TMDB: ${tmdbCount} risultati` : '';
+    const webSources = Array.isArray(data.web_sources) ? data.web_sources : [];
+    const webHtml = webSources.length > 0
+      ? `<div class="chat-meta" style="margin-top:6px;"><strong>Fonti Web:</strong> ${webSources.map(s => `<a href="${escHtml(s.url)}" target="_blank" rel="noopener">${escHtml(s.title || s.url)}</a>`).join(' &middot; ')}</div>`
+      : '';
+    const sqlHtml = data.executed_sql
+      ? `<details class="sql-details"><summary>Query eseguita (${dbCount} righe)</summary><code class="sql-code">${escHtml(data.executed_sql)}</code></details>`
+      : '';
+    replyEl.innerHTML = `<div class="md-body">${renderSafeMarkdown(data.text)}</div><div class="chat-meta">${escHtml(dbNote)}${tmdbNote} &middot; ${escHtml(fb)}</div>${webHtml}${sqlHtml}`;
+    box.appendChild(replyEl);
+    box.scrollTop = box.scrollHeight;
+  } catch (err) {
+    hideStatus();
+    activeAiController = null;
+    activeAiRequestId = null;
     const replyEl = document.createElement('div');
     replyEl.className = 'chat-msg ai';
     if (err && err.name === 'AbortError') {
@@ -1775,13 +2033,160 @@ window.confirmAndExecuteChat = async function() {
   };
 
   try {
-    const resp = await fetch('/api/ai/chat', {
+    const resp = await fetch('/api/ai/chat-extract', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         sql_provider_id: sqlProviderId,
         text_provider_id: textProviderId,
         confirmed_question: finalQuestion,
+        messages: chatHistory,
+        film_id: (chatFilmContext && chatFilmContext.source !== 'tmdb') ? chatFilmContext.id : null,
+        search_source: searchSource,
+        tmdb_film: (chatFilmContext && chatFilmContext.source === 'tmdb') ? chatFilmContext : null,
+        request_id: activeAiRequestId,
+      }),
+      signal,
+    });
+    const extData = await resp.json();
+    hideStatus();
+    activeAiController = null;
+    activeAiRequestId = null;
+
+    if (!extData.ok) {
+      const replyEl = document.createElement('div');
+      replyEl.className = 'chat-msg ai';
+      if (extData.cancelled) {
+        chatHistory.pop();
+        replyEl.innerHTML = `<em>Richiesta interrotta dall'utente.</em>`;
+      } else {
+        replyEl.textContent = 'Errore estrazione: ' + (extData.error || 'errore');
+      }
+      box.appendChild(replyEl);
+      box.scrollTop = box.scrollHeight;
+      return;
+    }
+
+    window._pendingTextOpConfirm = {
+      extractId: extData.extract_id,
+      textPlan: extData.text_plan,
+      finalQuestion,
+      sqlProviderId,
+      textProviderId,
+    };
+    const existingTextCard = document.getElementById('chatTextConfirmCard');
+    if (existingTextCard) existingTextCard.remove();
+
+    const textConfirmEl = document.createElement('div');
+    textConfirmEl.id = 'chatTextConfirmCard';
+    textConfirmEl.className = 'chat-msg ai chat-confirm-card';
+    textConfirmEl.innerHTML = `
+      <div style="font-size:0.84rem;font-weight:700;color:var(--ink-teal);margin-bottom:4px;">2. Conferma operazione sui risultati estratti (${escHtml(String(extData.row_count ?? 0))} risultati)</div>
+      <div id="chatTextPlanDisplay" style="font-size:0.92rem;color:#0f172a;margin-bottom:8px;">${escHtml(extData.text_plan)}</div>
+      <textarea id="chatTextPlanEdit" rows="2" style="display:none;width:100%;margin-bottom:8px;padding:6px;border:1px solid var(--border-mid);border-radius:6px;">${escHtml(extData.text_plan)}</textarea>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn-save" onclick="confirmTextOperationAndAnswer()">Conferma ed elabora risposta</button>
+        <button type="button" class="btn-std" onclick="editTextOperationPlan()">Modifica</button>
+        <button type="button" class="btn-cancel" onclick="cancelTextOperationPlan()">Annulla</button>
+      </div>
+    `;
+    box.appendChild(textConfirmEl);
+    box.scrollTop = box.scrollHeight;
+  } catch (err) {
+    hideStatus();
+    activeAiController = null;
+    activeAiRequestId = null;
+    const replyEl = document.createElement('div');
+    replyEl.className = 'chat-msg ai';
+    if (err && err.name === 'AbortError') {
+      chatHistory.pop();
+      replyEl.innerHTML = `<em>Richiesta interrotta dall'utente.</em>`;
+    } else {
+      replyEl.textContent = 'Errore di rete: ' + err.message;
+    }
+    box.appendChild(replyEl);
+    box.scrollTop = box.scrollHeight;
+  }
+};
+
+window.editTextOperationPlan = function() {
+  const disp = document.getElementById('chatTextPlanDisplay');
+  const ed = document.getElementById('chatTextPlanEdit');
+  if (disp && ed) {
+    disp.style.display = 'none';
+    ed.style.display = 'block';
+    ed.focus();
+  }
+};
+
+window.cancelTextOperationPlan = function() {
+  const card = document.getElementById('chatTextConfirmCard');
+  if (card) card.remove();
+  if (window._pendingTextOpConfirm) {
+    chatHistory.pop();
+    window._pendingTextOpConfirm = null;
+  }
+  const box = document.getElementById('chatMessages');
+  if (box) {
+    box.innerHTML += `<div class="chat-msg ai"><em>Elaborazione dei risultati annullata dall'utente.</em></div>`;
+    box.scrollTop = box.scrollHeight;
+  }
+};
+
+window.confirmTextOperationAndAnswer = async function() {
+  const pending = window._pendingTextOpConfirm;
+  if (!pending) return;
+  const box = document.getElementById('chatMessages');
+  const statusBar = document.getElementById('chatStatusBar');
+  const ed = document.getElementById('chatTextPlanEdit');
+  const confirmedOp = (ed && ed.style.display !== 'none' ? ed.value.trim() : pending.textPlan) || pending.textPlan;
+  window._pendingTextOpConfirm = null;
+
+  const card = document.getElementById('chatTextConfirmCard');
+  if (card) card.remove();
+
+  if (activeAiController) activeAiController.abort();
+  activeAiController = new AbortController();
+  activeAiRequestId = 'chat-' + Date.now();
+  const signal = activeAiController.signal;
+
+  if (statusBar) {
+    statusBar.style.display = 'flex';
+    statusBar.innerHTML = `<span id="chatStatusText">Analisi dei risultati estratti in corso...</span><button type="button" class="btn-stop" onclick="stopActiveAiRequest('chat')">Interrompi</button>`;
+  }
+
+  let polling = true;
+  const pollTimer = setInterval(async () => {
+    if (!polling || !activeAiRequestId) return;
+    try {
+      const pr = await fetch('/api/ai/chat-progress?request_id=' + encodeURIComponent(activeAiRequestId));
+      const pd = await pr.json();
+      const stEl = document.getElementById('chatStatusText');
+      if (polling && stEl && pd && pd.step) {
+        stEl.textContent = pd.step;
+      }
+    } catch { /* ignore transient poll error */ }
+  }, 300);
+
+  const hideStatus = () => {
+    polling = false;
+    clearInterval(pollTimer);
+    if (statusBar) {
+      statusBar.style.display = 'none';
+      statusBar.innerHTML = '';
+    }
+  };
+
+  try {
+    const resp = await fetch('/api/ai/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        extract_id: pending.extractId,
+        confirmed_text_operation: confirmedOp,
+        sql_provider_id: pending.sqlProviderId,
+        text_provider_id: pending.textProviderId,
+        confirmed_question: pending.finalQuestion,
         messages: chatHistory,
         film_id: (chatFilmContext && chatFilmContext.source !== 'tmdb') ? chatFilmContext.id : null,
         search_source: searchSource,
@@ -1975,9 +2380,11 @@ function renderCurrentSetupSummaryHtml() {
     `;
   };
 
+  const setupModeLabel = appSettings.setup_mode === 'custom' ? 'Setup personalizzato' : 'Setup consigliato';
+
   return `
     <div class="sub-panel">
-      <h3>Configurazione chat AI (modelli scelti)</h3>
+      <h3>Configurazione chat AI (modelli scelti): ${setupModeLabel}</h3>
       <p style="font-size:0.8rem;color:#475569;margin:0 0 8px;">
         Indica quali modelli userà la chat AI. I modelli locali restano <strong>spenti (0 GB RAM)</strong> finché non li carichi in RAM o avvii la chat.
       </p>
@@ -1996,12 +2403,170 @@ function getSetupJudgment(m, primary, gatePassed) {
   return { label: 'Consigliato', cls: 'role-ok' };
 }
 
+function initCustomSetupSelection(hwData) {
+  const rec = (hwData && hwData.recommendation) || {};
+  const gate = (hwData && hwData.gate) || { passed: true };
+  const allAlts = Array.isArray(rec.alternatives) ? rec.alternatives : [];
+  const next = {};
+  const seenSqlPrim = { set: false };
+  const seenTextPrim = { set: false };
+  [rec.sql_primary, rec.sql_alternative, rec.text_primary, rec.text_alternative, ...allAlts].forEach(m => {
+    if (!m || !m.id || next[m.id] !== undefined) return;
+    const prov = findProviderForCatalogModel(m);
+    const roleKey = m.role === 'text' ? 'text' : 'sql';
+    const activeId = appSettings[roleKey === 'sql' ? 'sql_provider_id' : 'text_provider_id'];
+    if (prov && activeId && prov.id === activeId && isProviderEnabledForRole(prov, roleKey)) {
+      if (roleKey === 'sql' && !seenSqlPrim.set) { next[m.id] = 'primary'; seenSqlPrim.set = true; return; }
+      if (roleKey === 'text' && !seenTextPrim.set) { next[m.id] = 'primary'; seenTextPrim.set = true; return; }
+    }
+    if (prov && isProviderEnabledForRole(prov, roleKey)) {
+      next[m.id] = 'recommended';
+      return;
+    }
+    const j = getSetupJudgment(m, roleKey === 'sql' ? rec.sql_primary : rec.text_primary, gate.passed);
+    if (!Object.keys(customSetupSelection).length && j.label === 'Consigliato come principale') {
+      next[m.id] = 'primary';
+    } else if (!Object.keys(customSetupSelection).length && j.label === 'Consigliato') {
+      next[m.id] = 'recommended';
+    } else {
+      next[m.id] = 'none';
+    }
+  });
+  customSetupSelection = { ...next, ...customSetupSelection };
+}
+
+window.enterCustomSetupMode = function() {
+  setupCustomMode = true;
+  initCustomSetupSelection(hardwareInfo);
+  window.openAiSettings('ai');
+};
+
+window.exitCustomSetupMode = function() {
+  setupCustomMode = false;
+  window.openAiSettings('ai');
+};
+
+window.cycleCustomModelState = function(modelId, roleKey) {
+  const rec = (hardwareInfo && hardwareInfo.recommendation) || {};
+  const allAlts = Array.isArray(rec.alternatives) ? rec.alternatives : [];
+  const allModels = [rec.sql_primary, rec.sql_alternative, rec.text_primary, rec.text_alternative, ...allAlts].filter(Boolean);
+  const m = allModels.find(x => x.id === modelId);
+  if (!m) return;
+  const installed = isCatalogModelInstalled(m);
+  const cur = customSetupSelection[modelId] || 'none';
+  const nextState = cur === 'none' ? 'recommended' : (cur === 'recommended' ? 'primary' : 'none');
+
+  const applyChoice = (state) => {
+    if (state === 'primary') {
+      allModels.filter(x => (x.role === roleKey)).forEach(x => {
+        if (x.id !== modelId && customSetupSelection[x.id] === 'primary') {
+          customSetupSelection[x.id] = 'recommended';
+        }
+      });
+    }
+    customSetupSelection[modelId] = state;
+    window.openAiSettings('ai');
+  };
+
+  if (nextState !== 'none' && !installed) {
+    const st = document.getElementById('localInstallStatus');
+    if (!st) return;
+    const ollamaReachable = (localEnginesStatus || []).some(e => e.id === 'ollama' && e.reachable);
+    const canDownload = ollamaReachable || (m.gguf_repo && m.gguf_file);
+    if (!canDownload) {
+      st.innerHTML = `<div style="padding:8px 12px;border-radius:8px;background:#fee2e2;border:1px solid #fca5a5;color:#b91c1c;">Per usare <strong>${escHtml(m.label)}</strong> devi prima installarlo con Ollama o LM Studio.</div>`;
+      return;
+    }
+    st.innerHTML = `
+      <div style="padding:10px 12px;border-radius:8px;background:#fffbeb;border:1px solid #fcd34d;color:#78350f;">
+        <div style="font-weight:700;margin-bottom:4px;">Modello non installato</div>
+        <div style="font-size:0.84rem;margin-bottom:8px;">
+          Per usare <strong>${escHtml(m.label)}</strong> (~${escHtml(m.size_gb)} GB) devi prima installarlo. Vuoi scaricarlo e installarlo ora?
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn-ai" data-keep-enabled="1" id="customConfirmInstallBtn">Installa e usa</button>
+          <button type="button" class="btn-cancel" data-keep-enabled="1" id="customCancelInstallBtn">Annulla</button>
+        </div>
+      </div>
+    `;
+    const bOk = document.getElementById('customConfirmInstallBtn');
+    const bNo = document.getElementById('customCancelInstallBtn');
+    if (bNo) bNo.onclick = () => { st.innerHTML = ''; };
+    if (bOk) {
+      bOk.onclick = async () => {
+        applyChoice(nextState);
+        if (ollamaReachable) {
+          await window.installLocalModel('ollama', m.ollama_tag, m.role);
+        } else if (m.gguf_repo && m.gguf_file) {
+          const url = `https://huggingface.co/${m.gguf_repo}/resolve/main/${m.gguf_file}`;
+          await window.installLocalModel('llama_cpp', m.ollama_tag, m.role, url, m.gguf_file);
+        }
+      };
+    }
+    return;
+  }
+
+  applyChoice(nextState);
+};
+
+window.saveCustomSetup = async function() {
+  const rec = (hardwareInfo && hardwareInfo.recommendation) || {};
+  const allAlts = Array.isArray(rec.alternatives) ? rec.alternatives : [];
+  const allModels = [rec.sql_primary, rec.sql_alternative, rec.text_primary, rec.text_alternative, ...allAlts].filter(Boolean);
+
+  (appSettings.providers || []).forEach(p => {
+    if (p.kind === 'local') {
+      p.enabled = false;
+      p.enabled_sql = false;
+      p.enabled_text = false;
+    }
+  });
+
+  let newSqlPrimId = '';
+  let newTextPrimId = '';
+  const seenIds = new Set();
+  allModels.forEach(m => {
+    if (!m || !m.id || seenIds.has(m.id)) return;
+    seenIds.add(m.id);
+    const state = customSetupSelection[m.id] || 'none';
+    if (state === 'none') return;
+    const prov = findProviderForCatalogModel(m);
+    if (!prov) return;
+    prov.enabled = true;
+    if (m.role === 'sql') {
+      prov.enabled_sql = true;
+      if (state === 'primary') newSqlPrimId = prov.id;
+    } else if (m.role === 'text') {
+      prov.enabled_text = true;
+      if (state === 'primary') newTextPrimId = prov.id;
+    }
+  });
+
+  appSettings.setup_mode = 'custom';
+  if (newSqlPrimId) appSettings.sql_provider_id = newSqlPrimId;
+  else {
+    const firstSql = (appSettings.providers || []).find(p => isProviderEnabledForRole(p, 'sql'));
+    appSettings.sql_provider_id = firstSql ? firstSql.id : '';
+  }
+  if (newTextPrimId) appSettings.text_provider_id = newTextPrimId;
+  else {
+    const firstText = (appSettings.providers || []).find(p => isProviderEnabledForRole(p, 'text'));
+    appSettings.text_provider_id = firstText ? firstText.id : '';
+  }
+  appSettings.fallback_order = (appSettings.providers || []).map(p => p.id);
+  await persistAppSettings();
+  window.openAiSettings('ai');
+};
+
 function renderRecommendedSetupHtml(hwData, engines) {
   const gate = (hwData && hwData.gate) || { passed: true };
-  if (!gate.passed) {
+  if (!gate.passed && !setupCustomMode) {
     return `
       <div id="setupAssistantPanel" class="sub-panel">
-        <h3>Setup consigliato</h3>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+          <h3 style="margin:0;">Setup consigliato</h3>
+          <button type="button" class="btn-std" onclick="enterCustomSetupMode()">Setup personalizzato</button>
+        </div>
         <p style="font-size:0.88rem;color:#b91c1c;margin:0;">
           Il sistema non raggiunge i requisiti minimi per l'AI locale. Puoi comunque usare provider <strong>Cloud</strong> oppure la ricerca deterministica integrata.
         </p>
@@ -2012,6 +2577,7 @@ function renderRecommendedSetupHtml(hwData, engines) {
   const allAlts = Array.isArray(rec.alternatives) ? rec.alternatives : [];
   const ollamaReachable = (engines || []).some(e => e.id === 'ollama' && e.reachable);
   const busy = Boolean(activeInstallJob && !activeInstallJob.done);
+  if (setupCustomMode) initCustomSetupSelection(hwData);
 
   const renderRoleList = (roleKey, primary, alt) => {
     const seen = new Set();
@@ -2030,15 +2596,25 @@ function renderRecommendedSetupHtml(hwData, engines) {
       const j = getSetupJudgment(m, primary, gate.passed);
       const statusBadge = installed
         ? '<span class="role-badge role-installed">Già installato</span>'
-        : '<span class="role-badge">Non installato</span>';
-      const judgmentBadge = `<span class="role-badge ${j.cls}">${j.label}</span>`;
-      const installBtn = (!installed && j.label !== 'Non usare')
-        ? (ollamaReachable
-            ? `<button type="button" class="btn-ai" ${busy ? 'disabled' : ''} onclick="installLocalModel('ollama', '${escHtml(m.ollama_tag)}', '${escHtml(m.role)}')">Installa con Ollama</button>`
-            : (m.gguf_repo && m.gguf_file
-                ? `<button type="button" class="btn-std" ${busy ? 'disabled' : ''} onclick="installLocalModel('llama_cpp', '${escHtml(m.ollama_tag)}', '${escHtml(m.role)}', 'https://huggingface.co/${escHtml(m.gguf_repo)}/resolve/main/${escHtml(m.gguf_file)}', '${escHtml(m.gguf_file)}')">Scarica GGUF</button>`
-                : ''))
-        : '';
+        : (setupCustomMode ? '' : '<span class="role-badge">Non installato</span>');
+
+      let actionBadgeOrBtn = '';
+      let installBtn = '';
+      if (setupCustomMode) {
+        const cState = customSetupSelection[m.id] || 'none';
+        const btnCls = cState === 'primary' ? 'btn-save' : (cState === 'recommended' ? 'btn-ai' : 'btn-std');
+        const btnLabel = cState === 'primary' ? 'Usa: Principale' : (cState === 'recommended' ? 'Usa: Consigliato' : 'Usa: Non usare');
+        actionBadgeOrBtn = `<button type="button" class="${btnCls}" data-keep-enabled="1" onclick="cycleCustomModelState('${escHtml(m.id)}', '${escHtml(roleKey)}')">${btnLabel}</button>`;
+      } else {
+        actionBadgeOrBtn = `<span class="role-badge ${j.cls}">${j.label}</span>`;
+        installBtn = (!installed && j.label !== 'Non usare')
+          ? (ollamaReachable
+              ? `<button type="button" class="btn-ai" ${busy ? 'disabled' : ''} onclick="installLocalModel('ollama', '${escHtml(m.ollama_tag)}', '${escHtml(m.role)}')">Installa con Ollama</button>`
+              : (m.gguf_repo && m.gguf_file
+                  ? `<button type="button" class="btn-std" ${busy ? 'disabled' : ''} onclick="installLocalModel('llama_cpp', '${escHtml(m.ollama_tag)}', '${escHtml(m.role)}', 'https://huggingface.co/${escHtml(m.gguf_repo)}/resolve/main/${escHtml(m.gguf_file)}', '${escHtml(m.gguf_file)}')">Scarica GGUF</button>`
+                  : ''))
+          : '';
+      }
       return `
         <div class="provider-row">
           <div>
@@ -2048,7 +2624,7 @@ function renderRecommendedSetupHtml(hwData, engines) {
           </div>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
             ${statusBadge}
-            ${judgmentBadge}
+            ${actionBadgeOrBtn}
             ${installBtn}
           </div>
         </div>
@@ -2056,17 +2632,33 @@ function renderRecommendedSetupHtml(hwData, engines) {
     }).join('');
   };
 
+  const panelTitle = setupCustomMode ? 'Setup personalizzato' : 'Setup consigliato';
+  const footerControls = setupCustomMode
+    ? `
+      <span style="font-size:0.8rem;color:#475569;">Clicca su <strong>Usa</strong> per scegliere Principale (max 1 per categoria), Consigliato o Non usare. Puoi salvare anche mentre un modello sta scaricando.</span>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn-std" data-keep-enabled="1" onclick="exitCustomSetupMode()">Torna a Setup consigliato</button>
+        <button type="button" class="btn-save" data-keep-enabled="1" onclick="saveCustomSetup()">Salva setup personalizzato</button>
+      </div>
+    `
+    : `
+      <span style="font-size:0.8rem;color:#475569;">Attiva i modelli consigliati già installati per SQL e Analisi (chiede conferma prima di scaricare eventuali modelli mancanti).</span>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn-std" ${busy ? 'disabled' : ''} onclick="enterCustomSetupMode()">Setup personalizzato</button>
+        <button type="button" class="btn-ai" ${busy ? 'disabled' : ''} onclick="applyRecommendedSetup()">Applica setup consigliato</button>
+      </div>
+    `;
+
   return `
     <div id="setupAssistantPanel" class="sub-panel">
-      <h3>Setup consigliato</h3>
+      <h3>${panelTitle}</h3>
       <div id="localInstallStatus" style="margin:0 0 10px;font-size:0.84rem;color:#334155;">${renderInstallStatusBoxHtml()}</div>
       <h4 style="margin:6px 0;font-size:0.92rem;color:#1e293b;">SQL (riformulazione + generazione query)</h4>
       ${renderRoleList('sql', rec.sql_primary, rec.sql_alternative)}
       <h4 style="margin:12px 0 6px;font-size:0.92rem;color:#1e293b;">Analisi del testo (riassunto e risposta)</h4>
       ${renderRoleList('text', rec.text_primary, rec.text_alternative)}
       <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border-light);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-        <span style="font-size:0.8rem;color:#475569;">Attiva i modelli consigliati già installati per SQL e Analisi (chiede conferma prima di scaricare eventuali modelli mancanti).</span>
-        <button type="button" class="btn-ai" ${busy ? 'disabled' : ''} onclick="applyRecommendedSetup()">Applica setup consigliato automatico</button>
+        ${footerControls}
       </div>
     </div>
   `;
@@ -2222,97 +2814,49 @@ window.acceptNewLocalModels = async function() {
   closeModal();
 };
 
-function renderRoleProvidersSection(roleKey, title, activeIdKey) {
+function renderModelManagementHtml() {
   const allProviders = appSettings.providers || [];
-  const roleProviders = allProviders
-    .map((p, idx) => ({ p, idx }))
-    .filter(({ p }) => {
-      const r = (p.role || 'both').toLowerCase();
-      return r === roleKey || r === 'both';
-    });
-  const activeId = appSettings[activeIdKey] || '';
-  const enabledRoleProviders = roleProviders.filter(({ p }) => isProviderEnabledForRole(p, roleKey));
-  const primaryOpts = [
-    `<option value="" ${!activeId ? 'selected' : ''}>Non specificato (automatico)</option>`,
-    ...enabledRoleProviders.map(({ p }) =>
-      `<option value="${escHtml(p.id)}" ${p.id === activeId ? 'selected' : ''}>${escHtml(formatProviderLabel(p.name, p.model))}</option>`
-    ),
-  ].join('');
+  const ollamaReachable = (localEnginesStatus || []).some(e => e.id === 'ollama' && e.reachable);
+  const seen = new Set();
+  const uniqueProviders = [];
+  allProviders.forEach((p, idx) => {
+    const key = String(p.id || `${p.kind}:${p.model}`).toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    uniqueProviders.push({ p, idx });
+  });
 
-  let fbCounter = 0;
-  const rowsHtml = roleProviders.map(({ p, idx }) => {
-    const isEnabled = isProviderEnabledForRole(p, roleKey);
-    const isPrimary = Boolean(activeId && activeId === p.id && isEnabled);
-    const isFallback = Boolean(isEnabled && !isPrimary);
-    const fbNum = isFallback ? (++fbCounter) : 0;
+  const rowsHtml = uniqueProviders.map(({ p, idx }) => {
     const isLocal = p.kind === 'local';
-    const isOllama = isLocal && p.engine === 'ollama';
-    const inRam = isOllama && isOllamaModelInRam(p.model);
-
-    const stateBadge = isEnabled
-      ? '<span class="role-badge role-ok">Abilitato</span>'
-      : '<span class="role-badge">Disabilitato</span>';
-    const ramBadge = isOllama
-      ? (inRam ? '<span class="role-badge role-warn">⚡ IN RAM</span>' : '<span class="role-badge">💤 Spento (0 GB)</span>')
-      : '';
-    const roleBadge = isPrimary
-      ? '<span class="role-badge role-best">★ Principale</span>'
-      : (isFallback ? `<span class="role-badge role-fallback">Fallback #${fbNum}</span>` : '');
-    const ramBtn = isOllama
-      ? (inRam
-          ? `<button type="button" class="btn-danger" onclick="unloadRunningOllamaModels('${escHtml(p.model)}')">Sgancia dalla RAM</button>`
-          : `<button type="button" class="btn-std" onclick="loadOllamaModelsInRam('${escHtml(p.model)}', 'settings')">Carica in RAM</button>`)
-      : '';
+    const hasScan = Array.isArray(discoveredLocalModels) && discoveredLocalModels.length > 0;
+    const isInstalled = !isLocal || !hasScan || discoveredLocalModels.some(d => d.id === p.id || String(d.model || '').toLowerCase() === String(p.model || '').toLowerCase());
+    const statusOrInstallHtml = isInstalled
+      ? '<span class="role-badge role-installed">Installato</span>'
+      : (ollamaReachable
+          ? `<button type="button" class="btn-ai" onclick="installLocalModel('ollama', '${escHtml(p.model)}', '${escHtml(p.role || 'both')}')">Installa</button>`
+          : '');
+    const removeHtml = isLocal
+      ? (isInstalled ? `<button type="button" class="btn-danger" onclick="promptUninstallLocalProvider(${idx}, 'all')">Disinstalla dal PC</button>` : '')
+      : `<button type="button" class="btn-danger" onclick="removeProvider(${idx})">Rimuovi chiave</button>`;
 
     return `
-      <div class="provider-row" style="${isEnabled ? '' : 'opacity:0.68;'}">
-        <label style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;cursor:pointer;">
-          <input type="checkbox" ${isEnabled ? 'checked' : ''} onchange="toggleProvider(${idx}, this.checked, '${escHtml(roleKey)}')" />
-          <small style="color:#475569;font-weight:600;">Abilitato per chat AI</small>
+      <div class="provider-row">
+        <div>
           <strong>${escHtml(p.name)}</strong> <small>(${isLocal ? 'Locale' : 'Cloud'} &middot; ${escHtml(p.model)})</small>
-          ${stateBadge}
-          ${ramBadge}
-          ${roleBadge}
-        </label>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-          ${ramBtn}
-          ${isEnabled && !isPrimary ? `<button type="button" class="btn-std" onclick="activateRoleProvider('${activeIdKey}', '${escHtml(p.id)}')">★ Imposta principale</button>` : ''}
-          ${isPrimary ? `<button type="button" class="btn-std" onclick="activateRoleProvider('${activeIdKey}', '')">Rimuovi principale</button>` : ''}
-          ${isEnabled ? `<button type="button" class="btn-std" title="Sposta su" onclick="moveProvider(${idx}, -1)">▲</button><button type="button" class="btn-std" title="Sposta giù" onclick="moveProvider(${idx}, 1)">▼</button>` : ''}
-          ${isLocal
-            ? `<button type="button" class="btn-danger" onclick="promptUninstallLocalProvider(${idx}, '${escHtml(roleKey)}')">🗑 Disinstalla dal PC</button>`
-            : `<button type="button" class="btn-danger" onclick="removeProvider(${idx})">Rimuovi chiave</button>`}
         </div>
-        <div id="confirmUninstall_${escHtml(roleKey)}_${idx}" style="display:none;width:100%;margin-top:6px;padding:8px 10px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;"></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          ${statusOrInstallHtml}
+          ${removeHtml}
+        </div>
+        <div id="confirmUninstall_all_${idx}" style="display:none;width:100%;margin-top:6px;padding:8px 10px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;"></div>
       </div>
     `;
-  }).join('') || `<p style="font-size:0.86rem;color:#475569;">Nessun modello installato o cloud assegnato a questa categoria.</p>`;
+  }).join('') || `<p style="font-size:0.86rem;color:#475569;">Nessun modello installato o cloud configurato.</p>`;
 
-  return `
-    <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border-light);">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
-        <h4 style="margin:0;font-size:0.95rem;color:#1e293b;">${escHtml(title)}</h4>
-        <div style="display:flex;align-items:center;gap:6px;">
-          <label for="primarySel_${escHtml(roleKey)}" style="font-size:0.82rem;color:#475569;font-weight:600;">Modello principale:</label>
-          <select id="primarySel_${escHtml(roleKey)}" style="padding:4px 8px;border-radius:6px;border:1px solid var(--border-mid);font-size:0.84rem;" onchange="activateRoleProvider('${activeIdKey}', this.value)">
-            ${primaryOpts}
-          </select>
-        </div>
-      </div>
-      ${rowsHtml}
-    </div>
-  `;
-}
-
-function renderModelManagementHtml() {
   return `
     <div class="sub-panel">
       <h3>Gestione dei modelli</h3>
-      <p style="font-size:0.82rem;color:#475569;margin:0 0 6px;">
-        Spunta <strong>Usa nell'app</strong> per attivare o disattivare un modello (disattivarlo <strong>non cancella nulla dal PC</strong>). Scegli 1 solo modello principale per categoria e ordina gli altri attivi come fallback.
-      </p>
-      ${renderRoleProvidersSection('sql', 'Modelli per SQL', 'sql_provider_id')}
-      ${renderRoleProvidersSection('text', 'Modelli per Analisi del testo', 'text_provider_id')}
+      ${rowsHtml}
     </div>
   `;
 }
@@ -2396,6 +2940,9 @@ window.installLocalModel = async (mode, modelTag, role = 'both', ggufUrl = '', f
                 activeInstallJob.percent = 100;
                 renderProgress();
                 await window.rescanLocalModels();
+                if (appSettings.setup_mode === 'custom' && Object.keys(customSetupSelection).length > 0) {
+                  await window.saveCustomSetup();
+                }
                 resolve({ ok: true, cancelled: false });
               } else {
                 setBtnsDisabled(false);
@@ -2546,7 +3093,12 @@ window.applyRecommendedSetup = async function() {
     }
   }
 
-  // Disattiva prima tutti i modelli locali, poi attiva solo i consigliati idonei già installati
+  // Disattiva prima tutti i modelli locali, poi attiva solo principale + consigliati per ruolo (Cloud con API resta sempre)
+  const sqlP = (rec.sql_primary && rec.sql_primary.fits_hardware) ? findProviderForCatalogModel(rec.sql_primary) : null;
+  const sqlA = (rec.sql_alternative && rec.sql_alternative.fits_hardware) ? findProviderForCatalogModel(rec.sql_alternative) : null;
+  const txtP = (rec.text_primary && rec.text_primary.fits_hardware) ? findProviderForCatalogModel(rec.text_primary) : null;
+  const txtA = (rec.text_alternative && rec.text_alternative.fits_hardware) ? findProviderForCatalogModel(rec.text_alternative) : null;
+
   (appSettings.providers || []).forEach(p => {
     if (p.kind === 'local') {
       p.enabled = false;
@@ -2554,12 +3106,6 @@ window.applyRecommendedSetup = async function() {
       p.enabled_text = false;
     }
   });
-
-  const sqlP = (rec.sql_primary && rec.sql_primary.fits_hardware) ? findProviderForCatalogModel(rec.sql_primary) : null;
-  const sqlA = (rec.sql_alternative && rec.sql_alternative.fits_hardware) ? findProviderForCatalogModel(rec.sql_alternative) : null;
-  const txtP = (rec.text_primary && rec.text_primary.fits_hardware) ? findProviderForCatalogModel(rec.text_primary) : null;
-  const txtA = (rec.text_alternative && rec.text_alternative.fits_hardware) ? findProviderForCatalogModel(rec.text_alternative) : null;
-
   [sqlP, sqlA].forEach(p => { if (p) { p.enabled_sql = true; p.enabled = true; } });
   [txtP, txtA].forEach(p => { if (p) { p.enabled_text = true; p.enabled = true; } });
 
@@ -2570,6 +3116,8 @@ window.applyRecommendedSetup = async function() {
     const p = (appSettings.providers || []).find(x => x.id === id);
     return (p && p.kind !== 'local' && isProviderEnabledForRole(p, roleKey)) ? p.id : '';
   };
+  appSettings.setup_mode = 'recommended';
+  setupCustomMode = false;
   appSettings.sql_provider_id = chosenSql ? chosenSql.id : keepCloudIfValid(appSettings.sql_provider_id, 'sql');
   appSettings.text_provider_id = chosenText ? chosenText.id : keepCloudIfValid(appSettings.text_provider_id, 'text');
   appSettings.fallback_order = appSettings.providers.map(p => p.id);
@@ -2796,8 +3344,8 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
     tabBody = `
       ${renderHardwareSummaryHtml(hardwareInfo)}
       ${renderDetectedModelsHtml(enginesHtml, colibriUrl)}
-      ${renderCurrentSetupSummaryHtml()}
       ${renderRecommendedSetupHtml(hardwareInfo, localEnginesStatus)}
+      ${renderCurrentSetupSummaryHtml()}
       ${renderModelManagementHtml()}
       <div class="sub-panel">
         <h3>Aggiungi provider (Cloud o Locale)</h3>
