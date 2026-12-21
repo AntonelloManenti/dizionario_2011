@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from app import __version__
-from app.ai.discovery import discover_local_models, find_new_local_models
+from app.ai.discovery import discover_cloud_models, discover_local_models, find_new_local_models
 from app.ai.prompts import (
     build_chat_system_prompt,
     build_sql_answer_prompts,
@@ -155,6 +155,13 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self._send_json(check_for_updates())
                 return
 
+            if path == "/api/ai/discover-cloud":
+                preset = str(data.get("preset") or "gemini")
+                api_key = str(data.get("api_key") or "")
+                res = discover_cloud_models(preset, api_key)
+                self._send_json(res, 200 if res.get("ok") else 400)
+                return
+
             if path == "/api/app-update/install":
                 try:
                     installer_path = download_and_verify_update(
@@ -245,6 +252,13 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 data = self._read_json_body()
             except Exception as exc:
                 self._send_json({"ok": False, "error": f"JSON non valido: {exc}"}, 400)
+                return
+
+            if path == "/api/ai/discover-cloud":
+                preset = str(data.get("preset") or "gemini")
+                api_key = str(data.get("api_key") or "")
+                res = discover_cloud_models(preset, api_key)
+                self._send_json(res, 200 if res.get("ok") else 400)
                 return
 
             if path == "/api/app-update/install":

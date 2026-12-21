@@ -5,7 +5,7 @@ import unittest
 
 from unittest.mock import patch
 
-from app.ai.discovery import find_new_local_models
+from app.ai.discovery import discover_cloud_models, find_new_local_models
 from app.ai.prompts import build_chat_system_prompt, parse_and_sanitize_ai_proposals
 from app.ai.providers import ProviderError, call_single_provider_meta, call_with_fallback
 
@@ -114,6 +114,33 @@ class TestAI(unittest.TestCase):
             )
         self.assertEqual(captured["payload"]["tools"], [{"google_search": {}}])
         self.assertEqual(res["web_sources"], [{"title": "Notizia", "url": "https://example.com/news"}])
+
+    def test_discover_cloud_models_gemini_ranks_hydrogen_and_flash(self) -> None:
+        fake_payload = {
+            "models": [
+                {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-embedding-001", "supportedGenerationMethods": ["embedContent"]},
+                {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-4-hydrogen", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-4-tts", "supportedGenerationMethods": ["generateContent"]},
+            ]
+        }
+
+        class FakeResp:
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def read(self):
+                import json
+                return json.dumps(fake_payload).encode("utf-8")
+
+        with patch("urllib.request.urlopen", return_value=FakeResp()):
+            res = discover_cloud_models("gemini", "fake-gemini-key")
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["models"][0], "gemini-4-hydrogen")
+        self.assertEqual(res["models"][1], "gemini-3.8-flash")
+        self.assertNotIn("gemini-embedding-001", res["models"])
+        self.assertNotIn("gemini-4-tts", res["models"])
 
 
 if __name__ == "__main__":
