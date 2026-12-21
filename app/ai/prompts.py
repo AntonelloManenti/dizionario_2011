@@ -23,19 +23,28 @@ def _format_tmdb_context_block(tmdb_context: dict[str, Any] | None) -> list[str]
     return out
 
 
+def _format_web_context_block(web_results: list[dict[str, Any]] | None) -> list[str]:
+    if not web_results:
+        return []
+    return [
+        f"\n[DATI LIVE DAL WEB ({len(web_results)} risultati)]",
+        json.dumps(web_results, ensure_ascii=False),
+    ]
+
+
 def _source_hierarchy_rules(web_search_enabled: bool) -> list[str]:
     web_rule = (
-        "- Fonte 3 [Web]: la ricerca web nativa è ABILITATA per integrare informazioni recenti, mancanti o esterne ai due database, citando le fonti."
+        "- Fonte 3 [Web]: la ricerca web è ABILITATA per integrare informazioni recenti, mancanti o esterne ai database, citando il sito/URL."
         if web_search_enabled
-        else "- Fonte 3 [Web]: la ricerca web è DISABILITATA nelle Impostazioni; NON usare conoscenze web non fornite nel contesto e segnalalo se servono dati recenti non presenti in Mereghetti/TMDB."
+        else "- Fonte 3 [Web]: la ricerca web è DISABILITATA; NON usare conoscenze web non fornite nel contesto."
     )
     return [
-        "GERARCHIA DELLE FONTI E TRASPARENZA:",
+        "GERARCHIA DELLE FONTI E RACCONTO NATURALE:",
         "1. [Mereghetti] — Dati del database locale (priorità massima; cita sempre titolo, anno, regista e numero di stelle esattamente come riportati nel DB).",
-        "2. [TMDB] — Dati in tempo reale da The Movie Database (seconda priorità; includi voto medio /10, generi, cast, regista, paese e sinossi se presenti).",
+        "2. [TMDB] — Dati in tempo reale da The Movie Database (voto medio /10, generi, cast, regista, paese e sinossi se presenti).",
         web_rule,
-        "- DISTINGUI CHIARAMENTE nella risposta la provenienza di ogni informazione usando i tag `[Mereghetti]`, `[TMDB]`, `[Web]`.",
-        "- Se una fonte (es. TMDB per API Key mancante o rete assente) non è disponibile, rispondi con le fonti disponibili e segnala chiaramente cosa non è stato possibile consultare (rimandando alle Impostazioni).",
+        "- RACCONTA CHIARAMENTE DA DOVE HAI PRESO I DATI nella risposta usando frasi naturali in base alle fonti effettivamente consultate, ad esempio: «Nel Mereghetti 2011...», «In TMDB ho trovato che...», «Su OMDb...», «Mentre sul web (sul sito ...) ho trovato che...».",
+        "- Cita SOLO le fonti effettivamente presenti nei dati forniti; se una fonte consultata non ha restituito nulla, dillo esplicitamente.",
     ]
 
 
@@ -46,6 +55,7 @@ def build_chat_system_prompt(
     *,
     tmdb_context: dict[str, Any] | None = None,
     web_search_enabled: bool = False,
+    web_results: list[dict[str, Any]] | None = None,
 ) -> str:
     """Build multi-source grounding system prompt (Mereghetti + TMDB + optional Web)."""
     entities = (rag_context or {}).get("entities") or []
@@ -81,6 +91,7 @@ def build_chat_system_prompt(
     elif not current_film and not compact_list:
         parts.append("\n[ESTRATTI DAL DATABASE LOCALE: 0 schede trovate]")
     parts.extend(_format_tmdb_context_block(tmdb_context))
+    parts.extend(_format_web_context_block(web_results))
     return "\n".join(parts)
 
 
@@ -261,6 +272,7 @@ def build_sql_answer_prompts(
     web_search_enabled: bool = False,
     computed_metrics: dict[str, Any] | None = None,
     cerca_web_se_manca: bool = False,
+    web_results: list[dict[str, Any]] | None = None,
 ) -> tuple[str, str]:
     """Build Phase 3 Synthesizer prompt using SQLite result + optional Python calculations + TMDB + Web."""
     system_prompt = "\n".join(
@@ -290,6 +302,7 @@ def build_sql_answer_prompts(
     if computed_metrics:
         parts.append("Calcoli verificati:\n" + json.dumps(computed_metrics, ensure_ascii=False))
     parts.extend(_format_tmdb_context_block(tmdb_context))
+    parts.extend(_format_web_context_block(web_results))
     return system_prompt, "\n\n".join(parts)
 
 

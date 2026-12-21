@@ -615,3 +615,66 @@ def gather_online_sources_for_ai(
         "sources": sources_log,
         "collected": collected,
     }
+
+
+def search_web_for_ai(query: str, max_results: int = 4) -> list[dict[str, str]]:
+    """Lightweight web search fallback for local AI models without native web search tools."""
+    q = str(query or "").strip()
+    if not q:
+        return []
+    results: list[dict[str, str]] = []
+    # 1) DuckDuckGo HTML search
+    try:
+        ddg_url = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(q)
+        req = urllib.request.Request(
+            ddg_url,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+        )
+        with urllib.request.urlopen(req, timeout=6.0, context=get_ssl_context()) as resp:
+            html_txt = resp.read().decode("utf-8", errors="replace")
+        links = re.findall(
+            r'<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>(.*?)</a>',
+            html_txt,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        snippets = re.findall(
+            r'class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</(?:a|div|span)>',
+            html_txt,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        for idx, (href, raw_title) in enumerate(links[:max_results]):
+            title = re.sub(r"<[^>]+>", "", raw_title).strip()
+            snip = re.sub(r"<[^>]+>", "", snippets[idx]).strip() if idx < len(snippets) else ""
+            if "uddg=" in href:
+                parsed_qs = urllib.parse.parse_qs(urllib.parse.urlparse(href).query)
+                href = (parsed_qs.get("uddg") or [href])[0]
+            if href.startswith("http") and title:
+                results.append({"title": title, "url": href, "snippet": snip[:320]})
+    except Exception:
+        pass
+
+    # 2) Wikipedia IT opensearch fallback if DDG returned nothing
+    if not results:
+        try:
+            wiki_url = (
+                "https://it.wikipedia.org/w/api.php?action=query&list=search&format=json&utf8=1&srlimit="
+                + str(max_results)
+                + "&srsearch="
+                + urllib.parse.quote(q)
+            )
+            data = _http_get_json(wiki_url, timeout=5.0)
+            for item in (data.get("query", {}).get("search") or [])[:max_results]:
+                title = str(item.get("title") or "").strip()
+                snip = re.sub(r"<[^>]+>", "", str(item.get("snippet") or "")).strip()
+                if title:
+                    results.append(
+                        {
+                            "title": f"{title} — Wikipedia",
+                            "url": "https://it.wikipedia.org/wiki/" + urllib.parse.quote(title.replace(" ", "_")),
+                            "snippet": snip[:320],
+                        }
+                    )
+        except Exception:
+            pass
+
+    return results[:max_results]

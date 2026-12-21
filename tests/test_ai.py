@@ -330,6 +330,38 @@ class TestAI(unittest.TestCase):
         self.assertTrue(ok)
         self.assertGreater(free_gb, 0.0)
 
+    def test_deterministic_superlative_word_and_title_queries(self) -> None:
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+        from app.main import _try_deterministic_superlative_query
+
+        with tempfile.TemporaryDirectory() as td:
+            db_p = Path(td) / "test.db"
+            conn = sqlite3.connect(str(db_p))
+            conn.execute(
+                "CREATE TABLE films (id INTEGER PRIMARY KEY, titolo_it TEXT, titolo_orig TEXT, anno INTEGER, regista TEXT, recensione TEXT)"
+            )
+            conn.execute(
+                "INSERT INTO films (titolo_it, titolo_orig, anno, regista, recensione) VALUES (?, ?, ?, ?, ?)",
+                ("Gozu", "Gozu", 2003, "Takashi Miike", "Film surrealista straordinariamente inquietante."),
+            )
+            conn.execute(
+                "INSERT INTO films (titolo_it, titolo_orig, anno, regista, recensione) VALUES (?, ?, ?, ?, ?)",
+                ("Un titolo molto lungo davvero incredibile", "Long", 2000, "Regista", "Breve."),
+            )
+            conn.commit()
+            conn.close()
+
+            w_res = _try_deterministic_superlative_query(db_p, "cerca la recensione con la parola più lunga")
+            self.assertIsNotNone(w_res)
+            self.assertEqual(w_res["rows"][0]["parola_trovata"], "straordinariamente")
+            self.assertEqual(w_res["rows"][0]["titolo_it"], "Gozu")
+
+            t_res = _try_deterministic_superlative_query(db_p, "e il titolo più lungo?")
+            self.assertIsNotNone(t_res)
+            self.assertEqual(t_res["rows"][0]["titolo_it"], "Un titolo molto lungo davvero incredibile")
+
 
 if __name__ == "__main__":
     unittest.main()
