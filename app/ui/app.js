@@ -19,6 +19,9 @@ let lastUpdateCheck = null;
 let activeAiController = null;
 let activeAiRequestId = null;
 let activeSettingsTab = 'ai';
+let activeInstallJob = null;
+let ignoreBackdropClickUntil = 0;
+let modalBackdropMouseDown = false;
 let appSettings = {
   wizard_completed: false,
   providers: [],
@@ -260,8 +263,22 @@ function closeModal() {
   modal.classList.remove('open');
 }
 
+window.addEventListener('blur', () => {
+  ignoreBackdropClickUntil = Date.now() + 600;
+});
+window.addEventListener('focus', () => {
+  ignoreBackdropClickUntil = Date.now() + 350;
+});
+
 modalClose.addEventListener('click', closeModal);
-modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
+modal.addEventListener('mousedown', (e) => {
+  modalBackdropMouseDown = (e.target === modal);
+});
+modal.addEventListener('click', (e) => {
+  if (Date.now() < ignoreBackdropClickUntil) return;
+  if (e.target === modal && modalBackdropMouseDown) closeModal();
+  modalBackdropMouseDown = false;
+});
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
 
 function hasActiveTmdbFilters() {
@@ -1537,21 +1554,124 @@ function isCatalogModelInstalled(catalogModel) {
   });
 }
 
-function getModelJudgment(m, primary, alt, gatePassed, maxGb) {
-  if (!gatePassed) return { label: 'Non usare', cls: 'role-err' };
-  if (primary && m.id === primary.id) return { label: 'Il migliore', cls: 'role-best' };
-  if (alt && m.id === alt.id) return { label: 'Consigliato', cls: 'role-ok' };
-  if (m.fits_hardware) return { label: 'Consigliato', cls: 'role-ok' };
-  if (maxGb > 0 && Number(m.size_gb || 0) <= maxGb * 2.2) return { label: 'Sconsigliato', cls: 'role-warn' };
-  return { label: 'Non usare', cls: 'role-err' };
+function renderInstallStatusBoxHtml() {
+  if (!activeInstallJob) return '';
+  const j = activeInstallJob;
+  if (j.done && !j.ok) {
+    return `<div style="padding:8px 12px;border-radius:8px;background:#fee2e2;border:1px solid #fca5a5;color:#b91c1c;">${escHtml(j.error || j.message || 'Errore installazione')}</div>`;
+  }
+  const barHtml = (j.percent !== null && j.percent !== undefined)
+    ? `<div style="margin-top:6px;width:100%;height:8px;background:#e2e8f0;border-radius:999px;overflow:hidden;"><div style="width:${Math.max(0, Math.min(100, Number(j.percent)))}%;height:100%;background:var(--accent-primary);transition:width 0.2s ease;"></div></div>`
+    : '';
+  const bg = j.done && j.ok ? '#dcfce7' : '#f1f5f9';
+  const border = j.done && j.ok ? '#86efac' : '#cbd5e1';
+  const color = j.done && j.ok ? '#166534' : '#0f172a';
+  return `<div style="padding:8px 12px;border-radius:8px;background:${bg};border:1px solid ${border};color:${color};font-weight:600;">${escHtml(j.message)}${barHtml}</div>`;
 }
 
-function renderRecommendedLocalModelsHtml(hwData) {
+function renderDetectedModelsHtml(enginesHtml, colibriUrl) {
+  const allProviders = appSettings.providers || [];
+  const localModels = allProviders.filter(p => p.kind === 'local');
+  const cloudModels = allProviders.filter(p => p.kind !== 'local');
+
+  const localListHtml = localModels.length
+    ? localModels.map(p => `<span class="role-badge role-installed">${escHtml(formatProviderLabel(p.name, p.model))}</span>`).join(' ')
+    : '<span style="font-size:0.84rem;color:#64748b;">Nessun modello locale rilevato.</span>';
+  const cloudListHtml = cloudModels.length
+    ? cloudModels.map(p => `<span class="role-badge role-ok">${escHtml(formatProviderLabel(p.name, p.model))}</span>`).join(' ')
+    : '<span style="font-size:0.84rem;color:#64748b;">Nessun provider cloud configurato.</span>';
+
+  return `
+    <div class="sub-panel">
+      <h3>Modelli attualmente rilevati</h3>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">${enginesHtml || '<small>Premi Rilancia scansione per verificare.</small>'}</div>
+      <div style="margin-bottom:8px;">
+        <div style="font-size:0.82rem;font-weight:700;color:#334155;margin-bottom:4px;">Modelli locali installati sul PC:</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">${localListHtml}</div>
+      </div>
+      <div style="margin-bottom:10px;">
+        <div style="font-size:0.82rem;font-weight:700;color:#334155;margin-bottom:4px;">Provider Cloud con chiave configurata:</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">${cloudListHtml}</div>
+      </div>
+      <div class="edit-grid" style="margin-bottom:8px;">
+        <div class="edit-field">
+          <label for="setColibriUrl">Endpoint Colibri (opzionale)</label>
+          <input id="setColibriUrl" type="text" value="${escHtml(colibriUrl)}" placeholder="http://127.0.0.1:8000" />
+        </div>
+        <div class="edit-field">
+          <label for="setContextLen">Context Length (0 = auto hardware)</label>
+          <input id="setContextLen" type="number" min="0" step="512" value="${escHtml(appSettings.context_length || 0)}" />
+        </div>
+      </div>
+      <button type="button" class="btn-std" onclick="rescanLocalModels()">Rilancia scansione</button>
+    </div>
+  `;
+}
+
+function renderCurrentSetupSummaryHtml() {
+  const allProviders = appSettings.providers || [];
+  const buildRoleSummary = (roleKey, label, activeIdKey) => {
+    const enabled = allProviders.filter(p => {
+      if (p.enabled === false) return false;
+      const r = (p.role || 'both').toLowerCase();
+      return r === roleKey || r === 'both';
+    });
+    const configuredId = String(appSettings[activeIdKey] || '').trim();
+    const primary = (configuredId && enabled.find(p => p.id === configuredId)) || enabled[0] || null;
+    const fallbacks = primary ? enabled.filter(p => p.id !== primary.id) : [];
+
+    const primaryText = primary
+      ? `<strong>${escHtml(formatProviderLabel(primary.name, primary.model))}</strong> <small>(${primary.kind === 'local' ? 'Locale' : 'Cloud'})</small>${!configuredId ? ' <small style="color:#64748b;">(auto)</small>' : ''}`
+      : '<span style="color:#b91c1c;">Nessuno attivo</span>';
+    const fbHtml = fallbacks.length
+      ? fallbacks.map((p, i) => `<span class="role-badge role-fallback">Fallback #${i + 1}: ${escHtml(formatProviderLabel(p.name, p.model))}</span>`).join(' ')
+      : '<span style="font-size:0.82rem;color:#64748b;">Nessuno (opzionale)</span>';
+
+    return `
+      <div class="provider-row" style="flex-direction:column;align-items:flex-start;gap:4px;">
+        <div style="font-size:0.9rem;"><strong>${escHtml(label)}</strong></div>
+        <div style="font-size:0.84rem;color:#1e293b;">Modello principale attivo: ${primaryText}</div>
+        <div style="font-size:0.84rem;color:#334155;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <span>Fallback attivi:</span> ${fbHtml}
+        </div>
+      </div>
+    `;
+  };
+
+  return `
+    <div class="sub-panel">
+      <h3>Attuale configurazione di setup (riepilogo attivo)</h3>
+      ${buildRoleSummary('sql', 'SQL (riformulazione + generazione query)', 'sql_provider_id')}
+      ${buildRoleSummary('text', 'Analisi del testo (riassunto e risposta)', 'text_provider_id')}
+      <p style="font-size:0.8rem;color:#475569;margin:8px 0 0;">
+        Nota: i modelli di fallback/consigliati attivi <strong>non sono obbligatori</strong> — entrano in funzione automaticamente <strong>solo</strong> se il modello principale non risponde o va in errore.
+      </p>
+    </div>
+  `;
+}
+
+function getSetupJudgment(m, primary, gatePassed) {
+  if (!gatePassed || !m.fits_hardware) return { label: 'Non usare', cls: 'role-err' };
+  if (primary && m.id === primary.id) return { label: 'Consigliato come principale', cls: 'role-best' };
+  return { label: 'Consigliato', cls: 'role-ok' };
+}
+
+function renderRecommendedSetupHtml(hwData, engines) {
   const gate = (hwData && hwData.gate) || { passed: true };
+  if (!gate.passed) {
+    return `
+      <div id="setupAssistantPanel" class="sub-panel">
+        <h3>Setup consigliato</h3>
+        <p style="font-size:0.88rem;color:#b91c1c;margin:0;">
+          Il sistema non raggiunge i requisiti minimi per l'AI locale. Puoi comunque usare provider <strong>Cloud</strong> oppure la ricerca deterministica integrata.
+        </p>
+      </div>
+    `;
+  }
   const rec = (hwData && hwData.recommendation) || {};
-  const cons = rec.constraints || {};
-  const maxGb = Number(cons.max_model_size_gb || 0);
   const allAlts = Array.isArray(rec.alternatives) ? rec.alternatives : [];
+  const ollamaReachable = (engines || []).some(e => e.id === 'ollama' && e.reachable);
+  const busy = Boolean(activeInstallJob && !activeInstallJob.done);
 
   const renderRoleList = (roleKey, primary, alt) => {
     const seen = new Set();
@@ -1567,11 +1687,18 @@ function renderRecommendedLocalModelsHtml(hwData) {
     }
     return list.map(m => {
       const installed = isCatalogModelInstalled(m);
+      const j = getSetupJudgment(m, primary, gate.passed);
       const statusBadge = installed
         ? '<span class="role-badge role-installed">Già installato</span>'
-        : '<span class="role-badge">Da installare</span>';
-      const j = getModelJudgment(m, primary, alt, gate.passed, maxGb);
+        : '<span class="role-badge">Non installato</span>';
       const judgmentBadge = `<span class="role-badge ${j.cls}">${j.label}</span>`;
+      const installBtn = (!installed && j.label !== 'Non usare')
+        ? (ollamaReachable
+            ? `<button type="button" class="btn-ai" ${busy ? 'disabled' : ''} onclick="installLocalModel('ollama', '${escHtml(m.ollama_tag)}', '${escHtml(m.role)}')">Installa con Ollama</button>`
+            : (m.gguf_repo && m.gguf_file
+                ? `<button type="button" class="btn-std" ${busy ? 'disabled' : ''} onclick="installLocalModel('llama_cpp', '${escHtml(m.ollama_tag)}', '${escHtml(m.role)}', 'https://huggingface.co/${escHtml(m.gguf_repo)}/resolve/main/${escHtml(m.gguf_file)}', '${escHtml(m.gguf_file)}')">Scarica GGUF</button>`
+                : ''))
+        : '';
       return `
         <div class="provider-row">
           <div>
@@ -1582,6 +1709,7 @@ function renderRecommendedLocalModelsHtml(hwData) {
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
             ${statusBadge}
             ${judgmentBadge}
+            ${installBtn}
           </div>
         </div>
       `;
@@ -1589,95 +1717,23 @@ function renderRecommendedLocalModelsHtml(hwData) {
   };
 
   return `
-    <div class="sub-panel">
-      <h3>Modelli AI locali consigliati</h3>
-      <h4 style="margin:8px 0 6px;font-size:0.92rem;color:#1e293b;">Modelli per SQL (riformulazione + generazione query)</h4>
+    <div id="setupAssistantPanel" class="sub-panel">
+      <h3>Setup consigliato</h3>
+      <div id="localInstallStatus" style="margin:0 0 10px;font-size:0.84rem;color:#334155;">${renderInstallStatusBoxHtml()}</div>
+      <h4 style="margin:6px 0;font-size:0.92rem;color:#1e293b;">SQL (riformulazione + generazione query)</h4>
       ${renderRoleList('sql', rec.sql_primary, rec.sql_alternative)}
-      <h4 style="margin:12px 0 6px;font-size:0.92rem;color:#1e293b;">Modelli per Analisi del testo (riassunto e risposta)</h4>
+      <h4 style="margin:12px 0 6px;font-size:0.92rem;color:#1e293b;">Analisi del testo (riassunto e risposta)</h4>
       ${renderRoleList('text', rec.text_primary, rec.text_alternative)}
+      <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border-light);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <span style="font-size:0.8rem;color:#475569;">Installa gli eventuali modelli mancanti e imposta automaticamente principale + primo fallback per SQL e Analisi.</span>
+        <button type="button" class="btn-ai" ${busy ? 'disabled' : ''} onclick="applyRecommendedSetup()">Applica setup consigliato automatico</button>
+      </div>
     </div>
   `;
 }
 
 function renderSetupAssistantHtml(hwData, engines) {
-  const gate = (hwData && hwData.gate) || { passed: true };
-  if (!gate.passed) {
-    return `
-      <div class="sub-panel">
-        <h3>Assistente configurazione e download modelli locali</h3>
-        <p style="font-size:0.88rem;color:#b91c1c;margin:0;">
-          Il sistema non raggiunge i requisiti minimi per l'AI locale. Puoi comunque usare provider <strong>Cloud</strong> oppure la ricerca deterministica integrata.
-        </p>
-      </div>
-    `;
-  }
-  const rec = (hwData && hwData.recommendation) || {};
-  const sqlP = rec.sql_primary;
-  const sqlA = rec.sql_alternative;
-  const txtP = rec.text_primary;
-  const txtA = rec.text_alternative;
-  const ollamaReachable = (engines || []).some(e => e.id === 'ollama' && e.reachable);
-  const recRows = [
-    sqlP ? { ...sqlP, tag: 'Principale SQL' } : null,
-    sqlA ? { ...sqlA, tag: 'Alternativa SQL' } : null,
-    txtP ? { ...txtP, tag: 'Principale Analisi' } : null,
-    txtA ? { ...txtA, tag: 'Alternativa Analisi' } : null,
-  ].filter(m => m && !isCatalogModelInstalled(m));
-
-  const cardsHtml = recRows.map(m => `
-    <div class="provider-row" style="align-items:flex-start;flex-direction:column;gap:4px;">
-      <div style="display:flex;justify-content:space-between;width:100%;align-items:center;gap:8px;flex-wrap:wrap;">
-        <div>
-          <span class="role-badge">${escHtml(m.tag)}</span>
-          <strong>${escHtml(m.label)}</strong> <small>(${escHtml(m.quant)}, ~${escHtml(m.size_gb)} GB)</small>
-        </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          ${ollamaReachable ? `<button type="button" class="btn-ai" onclick="installLocalModel('ollama', '${escHtml(m.ollama_tag)}', '${escHtml(m.role)}')">Installa con Ollama</button>` : ''}
-        </div>
-      </div>
-      <div style="font-size:0.78rem;color:#475569;">
-        Ollama: <code>ollama pull ${escHtml(m.ollama_tag)}</code> &middot; LM Studio: <code>${escHtml(m.lmstudio_id)}</code>
-      </div>
-    </div>
-  `).join('');
-
-  const altModels = (rec.alternatives || [])
-    .filter(m => ['sqlcoder:7b', 'sqlcoder:15b', 'sqlcoder:34b', 'llama3.1:8b', 'gemma2:9b'].includes(m.id))
-    .filter(m => !isCatalogModelInstalled(m));
-  const altOpts = altModels.map(m =>
-    `<option value="${escHtml(m.ollama_tag)}" data-role="${escHtml(m.role)}" data-gguf-repo="${escHtml(m.gguf_repo || '')}" data-gguf-file="${escHtml(m.gguf_file || '')}">${escHtml(m.label)} (~${m.size_gb} GB)${m.fits_hardware ? '' : ' — oltre limite RAM'}</option>`
-  ).join('');
-
-  const bodyHtml = (!cardsHtml && !altOpts)
-    ? `<p style="font-size:0.86rem;color:#15803d;margin:0;">Tutti i modelli locali consigliati risultano già installati.</p>`
-    : `
-      <p style="font-size:0.84rem;color:#475569;margin:0 0 8px;">
-        Modelli locali consigliati non ancora installati. Scegli cosa installare via <strong>Ollama</strong>, <strong>LM Studio</strong> o <strong>Standalone GGUF (llama.cpp)</strong>.
-      </p>
-      ${cardsHtml}
-      ${altOpts ? `
-        <div class="edit-grid" style="margin-top:10px;">
-          <div class="edit-field">
-            <label for="installAltModelSel">Altri modelli supportati non installati</label>
-            <select id="installAltModelSel">${altOpts}</select>
-          </div>
-          <div class="edit-field" style="justify-content:flex-end;">
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button type="button" class="btn-std" onclick="installSelectedCatalogModel('ollama')">Pull Ollama</button>
-              <button type="button" class="btn-std" onclick="installSelectedCatalogModel('llama_cpp')">Scarica GGUF (llama.cpp)</button>
-            </div>
-          </div>
-        </div>
-      ` : ''}
-      <div id="localInstallStatus" style="margin-top:8px;font-size:0.84rem;color:#334155;"></div>
-    `;
-
-  return `
-    <div class="sub-panel">
-      <h3>Assistente configurazione e download modelli locali</h3>
-      ${bodyHtml}
-    </div>
-  `;
+  return renderRecommendedSetupHtml(hwData, engines);
 }
 
 function showStartupWizard(discoveredModels, hwData = hardwareInfo, engines = localEnginesStatus) {
@@ -1843,27 +1899,39 @@ function renderRoleProvidersSection(roleKey, title, activeIdKey) {
     ),
   ].join('');
 
+  let fbCounter = 0;
   const rowsHtml = roleProviders.map(({ p, idx }) => {
     const isEnabled = p.enabled !== false;
     const isPrimary = Boolean(activeId && activeId === p.id && isEnabled);
     const isFallback = Boolean(isEnabled && !isPrimary);
+    const fbNum = isFallback ? (++fbCounter) : 0;
     const isLocal = p.kind === 'local';
+
+    const stateBadge = isEnabled
+      ? '<span class="role-badge role-ok">Attivo</span>'
+      : '<span class="role-badge">Disattivo</span>';
+    const roleBadge = isPrimary
+      ? '<span class="role-badge role-best">★ Principale</span>'
+      : (isFallback ? `<span class="role-badge role-fallback">Fallback #${fbNum}</span>` : '');
+
     return `
-      <div class="provider-row">
-        <label style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <div class="provider-row" style="${isEnabled ? '' : 'opacity:0.68;'}">
+        <label style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;cursor:pointer;">
           <input type="checkbox" ${isEnabled ? 'checked' : ''} onchange="toggleProvider(${idx}, this.checked)" />
-          <strong>${escHtml(p.name)}</strong> <small>(${escHtml(p.kind)} &middot; ${escHtml(p.model)})</small>
-          ${isPrimary ? '<span class="role-badge role-ok">Principale</span>' : ''}
-          ${isFallback ? '<span class="role-badge role-fallback">Fallback</span>' : ''}
+          <small style="color:#475569;font-weight:600;">Usa nell'app</small>
+          <strong>${escHtml(p.name)}</strong> <small>(${isLocal ? 'Locale' : 'Cloud'} &middot; ${escHtml(p.model)})</small>
+          ${stateBadge}
+          ${roleBadge}
         </label>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          ${isEnabled && !isPrimary ? `<button type="button" class="btn-std" onclick="activateRoleProvider('${activeIdKey}', '${escHtml(p.id)}')">Imposta principale</button>` : ''}
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          ${isEnabled && !isPrimary ? `<button type="button" class="btn-std" onclick="activateRoleProvider('${activeIdKey}', '${escHtml(p.id)}')">★ Imposta principale</button>` : ''}
           ${isPrimary ? `<button type="button" class="btn-std" onclick="activateRoleProvider('${activeIdKey}', '')">Rimuovi principale</button>` : ''}
-          <button type="button" class="btn-std" onclick="moveProvider(${idx}, -1)">▲</button>
-          <button type="button" class="btn-std" onclick="moveProvider(${idx}, 1)">▼</button>
-          ${isLocal ? `<button type="button" class="btn-danger" onclick="uninstallLocalProvider(${idx})">Disinstalla</button>` : ''}
-          <button type="button" class="btn-danger" onclick="removeProvider(${idx})">Rimuovi</button>
+          ${isEnabled ? `<button type="button" class="btn-std" title="Sposta su" onclick="moveProvider(${idx}, -1)">▲</button><button type="button" class="btn-std" title="Sposta giù" onclick="moveProvider(${idx}, 1)">▼</button>` : ''}
+          ${isLocal
+            ? `<button type="button" class="btn-danger" onclick="promptUninstallLocalProvider(${idx}, '${escHtml(roleKey)}')">🗑 Disinstalla dal PC</button>`
+            : `<button type="button" class="btn-danger" onclick="removeProvider(${idx})">Rimuovi chiave</button>`}
         </div>
+        <div id="confirmUninstall_${escHtml(roleKey)}_${idx}" style="display:none;width:100%;margin-top:6px;padding:8px 10px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;"></div>
       </div>
     `;
   }).join('') || `<p style="font-size:0.86rem;color:#475569;">Nessun modello installato o cloud assegnato a questa categoria.</p>`;
@@ -1889,7 +1957,7 @@ function renderModelManagementHtml() {
     <div class="sub-panel">
       <h3>Gestione dei modelli</h3>
       <p style="font-size:0.82rem;color:#475569;margin:0 0 6px;">
-        Scegli al massimo 1 modello principale per categoria (opzionale); gli altri modelli attivi fungono automaticamente da fallback in caso di errore.
+        Spunta <strong>Usa nell'app</strong> per attivare o disattivare un modello (disattivarlo <strong>non cancella nulla dal PC</strong>). Scegli 1 solo modello principale per categoria e ordina gli altri attivi come fallback.
       </p>
       ${renderRoleProvidersSection('sql', 'Modelli per SQL', 'sql_provider_id')}
       ${renderRoleProvidersSection('text', 'Modelli per Analisi del testo', 'text_provider_id')}
@@ -1904,23 +1972,138 @@ window.activateRoleProvider = (activeIdKey, providerId) => {
 
 window.installLocalModel = async (mode, modelTag, role = 'both', ggufUrl = '', filename = '') => {
   const st = document.getElementById('localInstallStatus');
-  if (st) st.textContent = `Download di ${modelTag || filename} in corso...`;
+  const panel = document.getElementById('setupAssistantPanel');
+  const setBtnsDisabled = (disabled) => {
+    if (!panel) return;
+    panel.querySelectorAll('button').forEach(b => { b.disabled = disabled; });
+  };
+  const renderProgress = (msg, pct) => {
+    if (!st) return;
+    const barHtml = (pct !== null && pct !== undefined)
+      ? `<div style="margin-top:6px;width:100%;height:8px;background:#e2e8f0;border-radius:999px;overflow:hidden;"><div style="width:${Math.max(0, Math.min(100, Number(pct)))}%;height:100%;background:var(--accent-primary);transition:width 0.2s ease;"></div></div>`
+      : '';
+    st.innerHTML = `<div style="padding:8px 12px;border-radius:8px;background:#f1f5f9;border:1px solid #cbd5e1;color:#0f172a;font-weight:600;">${escHtml(msg)}${barHtml}</div>`;
+  };
+
+  const jobId = 'inst-' + Date.now();
+  activeInstallJob = { jobId, message: `Avvio download di ${modelTag || filename}...`, percent: 0, done: false, ok: true, error: '' };
+  setBtnsDisabled(true);
+  renderProgress(activeInstallJob.message, 0);
   try {
     const resp = await fetch('/api/ai/local-model/install', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode, model: modelTag, gguf_url: ggufUrl, filename, role }),
+      body: JSON.stringify({ mode, model: modelTag, gguf_url: ggufUrl, filename, role, job_id: jobId }),
     });
     const res = await resp.json();
     if (!resp.ok || !res.ok) {
-      if (st) st.innerHTML = `<span style="color:#b91c1c;">${escHtml(res.error || 'Errore installazione')}</span>`;
+      activeInstallJob = { jobId, message: res.error || 'Errore installazione', percent: null, done: true, ok: false, error: res.error || 'Errore installazione' };
+      setBtnsDisabled(false);
+      if (st) st.innerHTML = renderInstallStatusBoxHtml();
       return;
     }
-    if (st) st.innerHTML = `<span style="color:#15803d;">Installazione completata! Aggiornamento modelli locali...</span>`;
+
+    if (res.started) {
+      await new Promise((resolve) => {
+        const timer = setInterval(async () => {
+          try {
+            const pr = await fetch('/api/ai/local-model/progress?job_id=' + encodeURIComponent(jobId));
+            const pd = await pr.json();
+            activeInstallJob = { jobId, message: pd.message || '', percent: pd.percent, done: Boolean(pd.done), ok: Boolean(pd.ok), error: pd.error || '' };
+            if (pd.done) {
+              clearInterval(timer);
+              if (pd.ok) {
+                renderProgress(pd.message || 'Installazione completata! Aggiornamento modelli locali...', 100);
+                await window.rescanLocalModels();
+              } else {
+                setBtnsDisabled(false);
+                const curSt = document.getElementById('localInstallStatus');
+                if (curSt) curSt.innerHTML = renderInstallStatusBoxHtml();
+              }
+              resolve();
+              return;
+            }
+            if (pd.message) {
+              const curSt = document.getElementById('localInstallStatus');
+              if (curSt) curSt.innerHTML = renderInstallStatusBoxHtml();
+            }
+          } catch { /* ignore transient poll error */ }
+        }, 500);
+      });
+      return;
+    }
+
+    activeInstallJob = { jobId, message: 'Installazione completata!', percent: 100, done: true, ok: true, error: '' };
+    if (st) st.innerHTML = renderInstallStatusBoxHtml();
     await window.rescanLocalModels();
   } catch (err) {
-    if (st) st.innerHTML = `<span style="color:#b91c1c;">Errore: ${escHtml(err.message)}</span>`;
+    activeInstallJob = { jobId, message: err.message, percent: null, done: true, ok: false, error: err.message };
+    setBtnsDisabled(false);
+    if (st) st.innerHTML = renderInstallStatusBoxHtml();
   }
+};
+
+function findProviderForCatalogModel(catalogModel) {
+  if (!catalogModel) return null;
+  const cid = String(catalogModel.id || '').toLowerCase();
+  const ctag = String(catalogModel.ollama_tag || '').toLowerCase();
+  const cgguf = String(catalogModel.gguf_file || '').toLowerCase();
+  return (appSettings.providers || []).find(p => {
+    if (p.kind !== 'local') return false;
+    const pm = String(p.model || '').toLowerCase();
+    if (!pm) return false;
+    if (cid && (pm === cid || pm.startsWith(cid + '-'))) return true;
+    if (ctag && pm === ctag) return true;
+    if (cgguf && pm.includes(cgguf)) return true;
+    return false;
+  }) || null;
+}
+
+window.applyRecommendedSetup = async function() {
+  const rec = (hardwareInfo && hardwareInfo.recommendation) || {};
+  const gate = (hardwareInfo && hardwareInfo.gate) || { passed: true };
+  if (!gate.passed) return;
+  const ollamaReachable = (localEnginesStatus || []).some(e => e.id === 'ollama' && e.reachable);
+  const targets = [rec.sql_primary, rec.sql_alternative, rec.text_primary, rec.text_alternative].filter(Boolean);
+
+  for (const m of targets) {
+    if (!isCatalogModelInstalled(m)) {
+      if (ollamaReachable) {
+        await window.installLocalModel('ollama', m.ollama_tag, m.role);
+      } else if (m.gguf_repo && m.gguf_file) {
+        const url = `https://huggingface.co/${m.gguf_repo}/resolve/main/${m.gguf_file}`;
+        await window.installLocalModel('llama_cpp', m.ollama_tag, m.role, url, m.gguf_file);
+      }
+    }
+  }
+
+  const sqlP = findProviderForCatalogModel(rec.sql_primary);
+  const sqlA = findProviderForCatalogModel(rec.sql_alternative);
+  const txtP = findProviderForCatalogModel(rec.text_primary);
+  const txtA = findProviderForCatalogModel(rec.text_alternative);
+
+  [sqlP, sqlA, txtP, txtA].forEach(p => { if (p) p.enabled = true; });
+  if (sqlP) appSettings.sql_provider_id = sqlP.id;
+  if (txtP) appSettings.text_provider_id = txtP.id;
+  appSettings.fallback_order = appSettings.providers.map(p => p.id);
+  await persistAppSettings();
+  window.openAiSettings('ai');
+};
+
+window.promptUninstallLocalProvider = function(idx, roleKey) {
+  const p = appSettings.providers[idx];
+  const box = document.getElementById(`confirmUninstall_${roleKey}_${idx}`);
+  if (!p || !box) return;
+  box.style.display = 'block';
+  box.innerHTML = `
+    <div style="font-size:0.84rem;color:#991b1b;margin-bottom:6px;">
+      Eliminare definitivamente i file di <strong>${escHtml(p.model || p.name)}</strong> dal disco del PC?
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+      <button type="button" class="btn-cancel" onclick="document.getElementById('confirmUninstall_${escHtml(roleKey)}_${idx}').style.display='none'">Annulla</button>
+      <button type="button" class="btn-danger" onclick="uninstallLocalProvider(${idx})">Conferma eliminazione dal PC</button>
+    </div>
+  `;
 };
 
 window.installSelectedCatalogModel = (mode) => {
@@ -2091,24 +2274,10 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'ai') {
   if (activeSettingsTab === 'ai') {
     tabBody = `
       ${renderHardwareSummaryHtml(hardwareInfo)}
-      ${renderRecommendedLocalModelsHtml(hardwareInfo)}
-      ${renderSetupAssistantHtml(hardwareInfo, localEnginesStatus)}
+      ${renderDetectedModelsHtml(enginesHtml, colibriUrl)}
+      ${renderCurrentSetupSummaryHtml()}
+      ${renderRecommendedSetupHtml(hardwareInfo, localEnginesStatus)}
       ${renderModelManagementHtml()}
-      <div class="sub-panel">
-        <h3>Motori AI locali rilevati</h3>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">${enginesHtml || '<small>Premi scansione per verificare.</small>'}</div>
-        <div class="edit-grid" style="margin-bottom:8px;">
-          <div class="edit-field">
-            <label for="setColibriUrl">Endpoint Colibri (opzionale)</label>
-            <input id="setColibriUrl" type="text" value="${escHtml(colibriUrl)}" placeholder="http://127.0.0.1:8000" />
-          </div>
-          <div class="edit-field">
-            <label for="setContextLen">Context Length (0 = auto hardware)</label>
-            <input id="setContextLen" type="number" min="0" step="512" value="${escHtml(appSettings.context_length || 0)}" />
-          </div>
-        </div>
-        <button type="button" class="btn-std" onclick="rescanLocalModels()">Rilancia scansione motori locali</button>
-      </div>
       <div class="sub-panel">
         <h3>Aggiungi provider (Cloud o Locale)</h3>
         <div class="edit-grid">

@@ -51,7 +51,13 @@ def list_standalone_gguf_models() -> list[dict[str, Any]]:
     return out
 
 
-def download_gguf_model(url: str, filename: str, *, timeout: float = 300.0) -> Path:
+def download_gguf_model(
+    url: str,
+    filename: str,
+    *,
+    timeout: float = 300.0,
+    progress_cb: Any = None,
+) -> Path:
     """Download a GGUF model file into the local standalone models directory."""
     safe_name = Path(filename).name
     if not safe_name.endswith(".gguf"):
@@ -60,7 +66,24 @@ def download_gguf_model(url: str, filename: str, *, timeout: float = 300.0) -> P
     tmp_target = target.with_suffix(".gguf.part")
     req = urllib.request.Request(url, headers={"User-Agent": "dizionario_2011/1.0"})
     with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp, open(tmp_target, "wb") as out:
-        shutil.copyfileobj(resp, out, length=1024 * 1024)
+        total = int(resp.headers.get("Content-Length") or 0)
+        downloaded = 0
+        while True:
+            chunk = resp.read(1024 * 1024)
+            if not chunk:
+                break
+            out.write(chunk)
+            downloaded += len(chunk)
+            if progress_cb is not None:
+                pct = int((downloaded / total) * 100) if total > 0 else None
+                mb_done = downloaded / (1024 * 1024)
+                mb_tot = total / (1024 * 1024) if total > 0 else 0
+                msg = (
+                    f"Download {safe_name}: {pct}% ({mb_done:.0f} / {mb_tot:.0f} MB)"
+                    if total > 0
+                    else f"Download {safe_name}: {mb_done:.0f} MB"
+                )
+                progress_cb(msg, pct)
     tmp_target.replace(target)
     return target
 
@@ -128,10 +151,15 @@ def call_llama_cpp(
     return reply
 
 
-def pull_ollama_model(model_tag: str, base_url: str = "http://127.0.0.1:11434") -> dict[str, Any]:
-    """Trigger Ollama model download via /api/pull (non-streaming)."""
+def pull_ollama_model(
+    model_tag: str,
+    base_url: str = "http://127.0.0.1:11434",
+    *,
+    progress_cb: Any = None,
+) -> dict[str, Any]:
+    """Trigger Ollama model download via /api/pull with streaming progress."""
     url = f"{base_url.rstrip('/')}/api/pull"
-    body = json.dumps({"name": model_tag, "stream": False}).encode("utf-8")
+    body = json.dumps({"name": model_tag, "stream": True}).encode("utf-8")
     req = urllib.request.Request(
         url,
         data=body,
@@ -139,9 +167,32 @@ def pull_ollama_model(model_tag: str, base_url: str = "http://127.0.0.1:11434") 
         method="POST",
     )
     try:
+        last_status = "success"
         with urllib.request.urlopen(req, timeout=600.0, context=get_ssl_context()) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        return {"ok": True, "model": model_tag, "status": data.get("status", "success")}
+            for raw_line in resp:
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if ev.get("error"):
+                    return {"ok": False, "error": f"Ollama: {ev['error']}"}
+                st = str(ev.get("status") or "").strip()
+                if st:
+                    last_status = st
+                total = int(ev.get("total") or 0)
+                completed = int(ev.get("completed") or 0)
+                if progress_cb is not None:
+                    if total > 0:
+                        pct = min(100, int((completed / total) * 100))
+                        mb_done = completed / (1024 * 1024)
+                        mb_tot = total / (1024 * 1024)
+                        progress_cb(f"{model_tag}: {st} — {pct}% ({mb_done:.0f} / {mb_tot:.0f} MB)", pct)
+                    elif st:
+                        progress_cb(f"{model_tag}: {st}...", None)
+        return {"ok": True, "model": model_tag, "status": last_status}
     except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, json.JSONDecodeError) as exc:
         return {"ok": False, "error": f"Download Ollama fallito per {model_tag}: {exc}"}
 
