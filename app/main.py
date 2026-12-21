@@ -83,7 +83,22 @@ class AppContext:
         self.settings_path = settings_path
         self.active_ai_requests: dict[str, threading.Event] = {}
         self.ai_progress: dict[str, str] = {}
+        self.install_jobs: dict[str, dict[str, Any]] = {}
         self.ai_lock = threading.Lock()
+
+    def set_install_progress(self, job_id: str, message: str, percent: int | None = None, *, done: bool = False, ok: bool = True, error: str = "") -> None:
+        with self.ai_lock:
+            self.install_jobs[job_id] = {
+                "message": message,
+                "percent": percent,
+                "done": done,
+                "ok": ok,
+                "error": error,
+            }
+
+    def get_install_progress(self, job_id: str) -> dict[str, Any]:
+        with self.ai_lock:
+            return dict(self.install_jobs.get(job_id) or {"message": "", "percent": None, "done": False, "ok": True, "error": ""})
 
     def set_chat_progress(self, request_id: str, step: str) -> None:
         with self.ai_lock:
@@ -274,6 +289,12 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self._send_json({"step": ctx.get_chat_progress(req_id)})
                 return
 
+            if path == "/api/ai/local-model/progress":
+                qs = urllib.parse.parse_qs(parsed.query)
+                job_id = (qs.get("job_id") or [""])[0]
+                self._send_json({"ok": True, **ctx.get_install_progress(job_id)})
+                return
+
             if path == "/api/settings":
                 self._send_json({"settings": load_settings(ctx.settings_path)})
                 return
@@ -438,6 +459,12 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self._send_json({"step": ctx.get_chat_progress(req_id)})
                 return
 
+            if path == "/api/ai/local-model/progress":
+                qs = urllib.parse.parse_qs(parsed.query)
+                job_id = (qs.get("job_id") or [""])[0]
+                self._send_json({"ok": True, **ctx.get_install_progress(job_id)})
+                return
+
             if path == "/api/settings":
                 saved = save_settings(data, ctx.settings_path)
                 self._send_json({"ok": True, "settings": saved})
@@ -478,9 +505,27 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 mode = str(data.get("mode") or "ollama").lower()
                 model_tag = str(data.get("model") or "").strip()
                 endpoint = str(data.get("endpoint") or "http://127.0.0.1:11434").strip()
+                job_id = str(data.get("job_id") or "").strip()
                 if mode == "ollama":
                     if not model_tag:
                         self._send_json({"ok": False, "error": "Tag modello Ollama mancante."}, 400)
+                        return
+                    if job_id:
+                        ctx.set_install_progress(job_id, f"Connessione a Ollama per {model_tag}...", None)
+
+                        def _run_ollama_pull() -> None:
+                            res = pull_ollama_model(
+                                model_tag,
+                                base_url=endpoint,
+                                progress_cb=lambda msg, pct: ctx.set_install_progress(job_id, msg, pct),
+                            )
+                            if res.get("ok"):
+                                ctx.set_install_progress(job_id, f"{model_tag} installato!", 100, done=True, ok=True)
+                            else:
+                                ctx.set_install_progress(job_id, res.get("error") or "Errore download Ollama", None, done=True, ok=False, error=res.get("error") or "Errore download Ollama")
+
+                        threading.Thread(target=_run_ollama_pull, daemon=True).start()
+                        self._send_json({"ok": True, "started": True, "job_id": job_id})
                         return
                     res = pull_ollama_model(model_tag, base_url=endpoint)
                     self._send_json(res, 200 if res.get("ok") else 502)
@@ -490,6 +535,23 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     filename = str(data.get("filename") or "").strip()
                     if not gguf_url or not filename:
                         self._send_json({"ok": False, "error": "URL GGUF o nome file mancante."}, 400)
+                        return
+                    if job_id:
+                        ctx.set_install_progress(job_id, f"Avvio download {filename}...", 0)
+
+                        def _run_gguf_download() -> None:
+                            try:
+                                saved_path = download_gguf_model(
+                                    gguf_url,
+                                    filename,
+                                    progress_cb=lambda msg, pct: ctx.set_install_progress(job_id, msg, pct),
+                                )
+                                ctx.set_install_progress(job_id, f"{saved_path.name} scaricato!", 100, done=True, ok=True)
+                            except Exception as exc:
+                                ctx.set_install_progress(job_id, str(exc), None, done=True, ok=False, error=str(exc))
+
+                        threading.Thread(target=_run_gguf_download, daemon=True).start()
+                        self._send_json({"ok": True, "started": True, "job_id": job_id})
                         return
                     try:
                         saved_path = download_gguf_model(gguf_url, filename)
