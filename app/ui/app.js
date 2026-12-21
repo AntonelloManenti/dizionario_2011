@@ -942,6 +942,7 @@ window.openAiChat = function(itemKey = null) {
     ${ctxLabel}
     ${selectorHtml}
     <div id="chatMessages" class="chat-box" style="display:none;"></div>
+    <div id="chatStatusBar" class="chat-status-bar" style="display:none;"></div>
     <div class="edit-field" style="display:flex;flex-direction:row;gap:8px;">
       <input id="chatInput" type="text" placeholder="Fai una domanda sui film o chiedi un confronto..." />
       <button type="button" class="btn-ai" onclick="sendAiChat()">Invia</button>
@@ -955,6 +956,7 @@ mainAskAiBtn.addEventListener('click', () => window.openAiChat(null));
 window.sendAiChat = async function() {
   const inp = document.getElementById('chatInput');
   const box = document.getElementById('chatMessages');
+  const statusBar = document.getElementById('chatStatusBar');
   const sel = document.getElementById('chatProviderSel');
   const text = inp.value.trim();
   if (!text || !sel) return;
@@ -968,11 +970,34 @@ window.sendAiChat = async function() {
   box.style.display = 'flex';
   chatHistory.push({ role: 'user', content: text });
   box.innerHTML += `<div class="chat-msg user">${escHtml(text)}</div>`;
-  const waitEl = document.createElement('div');
-  waitEl.className = 'chat-msg ai';
-  waitEl.innerHTML = `<span>Elaborazione in corso...</span> <button type="button" class="btn-stop" style="margin-left:8px;" onclick="stopActiveAiRequest('chat')">Interrompi</button>`;
-  box.appendChild(waitEl);
   box.scrollTop = box.scrollHeight;
+
+  if (statusBar) {
+    statusBar.style.display = 'flex';
+    statusBar.innerHTML = `<span id="chatStatusText">Avvio elaborazione...</span><button type="button" class="btn-stop" onclick="stopActiveAiRequest('chat')">Interrompi</button>`;
+  }
+
+  let polling = true;
+  const pollTimer = setInterval(async () => {
+    if (!polling || !activeAiRequestId) return;
+    try {
+      const pr = await fetch('/api/ai/chat-progress?request_id=' + encodeURIComponent(activeAiRequestId));
+      const pd = await pr.json();
+      const stEl = document.getElementById('chatStatusText');
+      if (polling && stEl && pd && pd.step) {
+        stEl.textContent = pd.step;
+      }
+    } catch { /* ignore transient poll error */ }
+  }, 300);
+
+  const hideStatus = () => {
+    polling = false;
+    clearInterval(pollTimer);
+    if (statusBar) {
+      statusBar.style.display = 'none';
+      statusBar.innerHTML = '';
+    }
+  };
 
   try {
     const resp = await fetch('/api/ai/chat', {
@@ -991,13 +1016,21 @@ window.sendAiChat = async function() {
     const data = await resp.json();
     activeAiController = null;
     activeAiRequestId = null;
+    hideStatus();
+
+    const replyEl = document.createElement('div');
+    replyEl.className = 'chat-msg ai';
     if (data.cancelled) {
       chatHistory.pop();
-      waitEl.innerHTML = `<em>Richiesta interrotta dall'utente.</em>`;
+      replyEl.innerHTML = `<em>Richiesta interrotta dall'utente.</em>`;
+      box.appendChild(replyEl);
+      box.scrollTop = box.scrollHeight;
       return;
     }
     if (!data.ok) {
-      waitEl.textContent = 'Errore: ' + (data.error || 'Impossibile rispondere');
+      replyEl.textContent = 'Errore: ' + (data.error || 'Impossibile rispondere');
+      box.appendChild(replyEl);
+      box.scrollTop = box.scrollHeight;
       return;
     }
     chatHistory.push({ role: 'assistant', content: data.text });
@@ -1018,17 +1051,23 @@ window.sendAiChat = async function() {
     const sqlHtml = data.executed_sql
       ? `<details class="sql-details"><summary>Query eseguita (${dbCount} righe)</summary><code class="sql-code">${escHtml(data.executed_sql)}</code></details>`
       : '';
-    waitEl.innerHTML = `<div class="md-body">${renderSafeMarkdown(data.text)}</div><div class="chat-meta">${escHtml(dbNote)}${tmdbNote} &middot; ${escHtml(fb)}</div>${webHtml}${sqlHtml}`;
+    replyEl.innerHTML = `<div class="md-body">${renderSafeMarkdown(data.text)}</div><div class="chat-meta">${escHtml(dbNote)}${tmdbNote} &middot; ${escHtml(fb)}</div>${webHtml}${sqlHtml}`;
+    box.appendChild(replyEl);
     box.scrollTop = box.scrollHeight;
   } catch (err) {
     activeAiController = null;
     activeAiRequestId = null;
+    hideStatus();
+    const replyEl = document.createElement('div');
+    replyEl.className = 'chat-msg ai';
     if (err && err.name === 'AbortError') {
       chatHistory.pop();
-      waitEl.innerHTML = `<em>Richiesta interrotta dall'utente.</em>`;
-      return;
+      replyEl.innerHTML = `<em>Richiesta interrotta dall'utente.</em>`;
+    } else {
+      replyEl.textContent = 'Errore di rete: ' + err.message;
     }
-    waitEl.textContent = 'Errore di rete: ' + err.message;
+    box.appendChild(replyEl);
+    box.scrollTop = box.scrollHeight;
   }
 };
 

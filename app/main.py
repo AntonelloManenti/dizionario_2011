@@ -67,12 +67,22 @@ class AppContext:
         self.db_path = db_path
         self.settings_path = settings_path
         self.active_ai_requests: dict[str, threading.Event] = {}
+        self.ai_progress: dict[str, str] = {}
         self.ai_lock = threading.Lock()
+
+    def set_chat_progress(self, request_id: str, step: str) -> None:
+        with self.ai_lock:
+            self.ai_progress[request_id] = step
+
+    def get_chat_progress(self, request_id: str) -> str:
+        with self.ai_lock:
+            return self.ai_progress.get(request_id, "")
 
     def register_ai_request(self, request_id: str) -> threading.Event:
         ev = threading.Event()
         with self.ai_lock:
             self.active_ai_requests[request_id] = ev
+            self.ai_progress[request_id] = "Avvio elaborazione..."
         return ev
 
     def cancel_ai_request(self, request_id: str) -> bool:
@@ -86,6 +96,7 @@ class AppContext:
     def finish_ai_request(self, request_id: str) -> None:
         with self.ai_lock:
             self.active_ai_requests.pop(request_id, None)
+            self.ai_progress.pop(request_id, None)
 
 
 def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
@@ -193,6 +204,12 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self._send_json({"ok": True, "cancelled": cancelled})
                 return
 
+            if path == "/api/ai/chat-progress":
+                qs = urllib.parse.parse_qs(parsed.query)
+                req_id = (qs.get("request_id") or [""])[0]
+                self._send_json({"step": ctx.get_chat_progress(req_id)})
+                return
+
             if path == "/api/settings":
                 self._send_json({"settings": load_settings(ctx.settings_path)})
                 return
@@ -292,6 +309,12 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self._send_json({"ok": True, "cancelled": cancelled})
                 return
 
+            if path == "/api/ai/chat-progress":
+                qs = urllib.parse.parse_qs(parsed.query)
+                req_id = (qs.get("request_id") or [""])[0]
+                self._send_json({"step": ctx.get_chat_progress(req_id)})
+                return
+
             if path == "/api/settings":
                 saved = save_settings(data, ctx.settings_path)
                 self._send_json({"ok": True, "settings": saved})
@@ -366,6 +389,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         if cancel_ev.is_set():
                             self._send_json({"ok": False, "cancelled": True, "error": "Richiesta interrotta dall'utente."})
                             return
+                        ctx.set_chat_progress(req_id, "Analisi domanda e query sul database locale...")
                         sql_sys, sql_usr = build_text_to_sql_prompts(
                             last_user_msg,
                             schema_text,
@@ -387,6 +411,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                             break
                         candidate_sql = gen_res.get("text", "")
                         try:
+                            ctx.set_chat_progress(req_id, "Esecuzione ricerca su mereghetti_full.db...")
                             sql_res = execute_readonly_sql(
                                 ctx.db_path, candidate_sql, max_chars=max_sql_chars, review_chars=rev_chars
                             )
@@ -409,6 +434,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     bad_len_sql = asks_rev_len and ("length(recensione)" not in executed_sql.lower())
                     use_fallback_rag = sql_res is None or sql_res.get("row_count", 0) == 0 or bad_len_sql
                     if use_fallback_rag:
+                        ctx.set_chat_progress(req_id, "Ricerca schede pertinenti nel database locale...")
                         rag_ctx = retrieve_ai_rag_context(
                             ctx.db_path, last_user_msg, limit=ctx_limit, review_chars=rev_chars
                         )
@@ -416,7 +442,12 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                             # Both found 0 rows; keep valid Text-to-SQL result
                             use_fallback_rag = False
 
+                    model_label = (chosen_prov or {}).get("model") or (chosen_prov or {}).get("name") or "AI"
+                    web_note = " + ricerca Web" if allow_web_search else ""
+
                     if not use_fallback_rag and sql_res is not None:
+                        if settings.get("tmdb_api_key", "").strip() or active_source == "tmdb":
+                            ctx.set_chat_progress(req_id, "Controllo dati su TMDB...")
                         tmdb_ctx = gather_tmdb_context_for_ai(
                             last_user_msg,
                             settings.get("tmdb_api_key", ""),
@@ -424,6 +455,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                             active_source=active_source,
                             local_found_count=sql_res.get("row_count", 0) + (1 if current_film else 0),
                         )
+                        ctx.set_chat_progress(req_id, f"Generazione risposta con {model_label}{web_note}...")
                         ans_sys, ans_usr = build_sql_answer_prompts(
                             last_user_msg,
                             executed_sql,
@@ -454,6 +486,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     matched_ids = {m.get("id") for m in db_matches} | {c.get("id") for c in rag_ctx.get("compact_list", [])}
                     base_count = rag_ctx.get("total_cards", len(db_matches))
                     total_cards = base_count + (1 if current_film and current_film.get("id") not in matched_ids else 0)
+                    if settings.get("tmdb_api_key", "").strip() or active_source == "tmdb":
+                        ctx.set_chat_progress(req_id, "Controllo dati su TMDB...")
                     tmdb_ctx = gather_tmdb_context_for_ai(
                         last_user_msg,
                         settings.get("tmdb_api_key", ""),
@@ -461,6 +495,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         active_source=active_source,
                         local_found_count=total_cards,
                     )
+                    ctx.set_chat_progress(req_id, f"Generazione risposta con {model_label}{web_note}...")
                     sys_prompt = build_chat_system_prompt(
                         db_matches,
                         current_film,
