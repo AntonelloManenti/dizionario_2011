@@ -1211,7 +1211,8 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'ai') {
             <input id="addCloudKey" type="password" placeholder="Incolla qui la tua API Key..." />
           </div>
         </div>
-        <button type="button" class="btn-ai" style="margin-top:10px;" onclick="addProviderFromSettings()">Aggiungi provider</button>
+        <button type="button" id="addCloudBtn" class="btn-ai" style="margin-top:10px;" onclick="addProviderFromSettings()">Rileva modelli e aggiungi</button>
+        <div id="cloudAddStatus" style="margin-top:8px;font-size:0.86rem;color:#475569;"></div>
 
         <details id="advProviderDetails" class="adv-provider-details">
           <summary>Avanzate / Modello locale (es. Ollama)</summary>
@@ -1351,39 +1352,84 @@ const CLOUD_PROVIDER_PRESETS = {
     name: 'Gemini (Google)',
     engine: 'gemini',
     endpoint: 'https://generativelanguage.googleapis.com',
-    model: 'gemini-2.5-flash',
+    model: 'gemini-4-hydrogen',
   },
   openai: {
     name: 'ChatGPT (OpenAI)',
     engine: 'openai_compat',
     endpoint: 'https://api.openai.com',
-    model: 'gpt-4o-mini',
+    model: 'gpt-4.1',
   },
   anthropic: {
     name: 'Claude (Anthropic)',
     engine: 'anthropic',
     endpoint: 'https://api.anthropic.com',
-    model: 'claude-3-5-haiku-latest',
+    model: 'claude-sonnet-4-20250514',
   },
 };
 
-window.addProviderFromSettings = () => {
+window.addProviderFromSettings = async () => {
   const presetKey = document.getElementById('addCloudPreset')?.value || 'gemini';
   const apiKey = document.getElementById('addCloudKey')?.value.trim() || '';
-  if (!apiKey) return;
-  const preset = CLOUD_PROVIDER_PRESETS[presetKey] || CLOUD_PROVIDER_PRESETS.gemini;
-  const id = `cloud:${preset.engine}:${preset.model}:${Date.now()}`;
-  appSettings.providers.push({
-    id,
-    name: preset.name,
-    kind: 'cloud',
-    engine: preset.engine,
-    endpoint: preset.endpoint,
-    api_key: apiKey,
-    model: preset.model,
-    enabled: true,
+  const statusEl = document.getElementById('cloudAddStatus');
+  const btn = document.getElementById('addCloudBtn');
+  if (!apiKey) {
+    if (statusEl) statusEl.innerHTML = '<span style="color:#b91c1c;">Incolla prima la tua API Key.</span>';
+    return;
+  }
+
+  if (btn) btn.disabled = true;
+  if (statusEl) statusEl.textContent = 'Verifica API Key e rilevamento automatico modelli in corso...';
+
+  const fallbackPreset = CLOUD_PROVIDER_PRESETS[presetKey] || CLOUD_PROVIDER_PRESETS.gemini;
+  let modelsToAdd = [fallbackPreset.model];
+  let meta = fallbackPreset;
+
+  try {
+    const resp = await fetch('/api/ai/discover-cloud', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ preset: presetKey, api_key: apiKey }),
+    });
+    const res = await resp.json();
+    if (!resp.ok || !res.ok) {
+      if (btn) btn.disabled = false;
+      if (statusEl) statusEl.innerHTML = `<span style="color:#b91c1c;">${escHtml(res.error || 'API Key non valida.')}</span>`;
+      return;
+    }
+    meta = {
+      name: res.name || fallbackPreset.name,
+      engine: res.engine || fallbackPreset.engine,
+      endpoint: res.endpoint || fallbackPreset.endpoint,
+    };
+    const detected = Array.isArray(res.models) ? res.models : [];
+    if (detected.length > 0) {
+      const primary = detected[0];
+      const secondary = detected.find(m => m !== primary && /flash|mini|haiku/i.test(m));
+      modelsToAdd = secondary ? [primary, secondary] : [primary];
+    }
+  } catch {
+    // Offline fallback: use preset default
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+
+  const ts = Date.now();
+  modelsToAdd.forEach((modelName, idx) => {
+    const id = `cloud:${meta.engine}:${modelName}:${ts + idx}`;
+    appSettings.providers.push({
+      id,
+      name: `${meta.name}`,
+      kind: 'cloud',
+      engine: meta.engine,
+      endpoint: meta.endpoint,
+      api_key: apiKey,
+      model: modelName,
+      enabled: true,
+    });
+    appSettings.fallback_order.push(id);
   });
-  appSettings.fallback_order.push(id);
+
   window.openAiSettings();
 };
 
