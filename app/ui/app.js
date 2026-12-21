@@ -289,7 +289,7 @@ window.quickSearch = function(mode, value) {
 
 advToggle.addEventListener('click', () => {
   const open = advPanel.classList.toggle('open');
-  advToggle.textContent = open ? 'Ricerca avanzata ▴' : 'Ricerca avanzata ▾';
+  advToggle.textContent = open ? 'Filtri avanzati ▴' : 'Filtri avanzati ▾';
 });
 
 input.addEventListener('input', () => {
@@ -310,7 +310,7 @@ async function runSearch(keepScroll = false) {
   lastQuery = q;
 
   if (searchSource === 'tmdb' && !q && !hasActiveTmdbFilters()) {
-    resultsEl.innerHTML = '<div class="empty-msg">Inserisci un titolo, un regista o un attore, oppure usa la Ricerca avanzata per cercare su TMDB.</div>';
+    resultsEl.innerHTML = '<div class="empty-msg">Inserisci un titolo, un regista o un attore, oppure usa i Filtri avanzati per cercare su TMDB.</div>';
     return;
   }
 
@@ -1179,14 +1179,33 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'ai') {
       <div class="sub-panel">
         <h3>Aggiungi provider (Cloud o Locale)</h3>
         <div class="edit-grid">
-          <div class="edit-field"><label>Tipo</label><select id="addKind"><option value="cloud">Cloud</option><option value="local">Locale</option></select></div>
-          <div class="edit-field"><label>Motore</label><select id="addEngine"><option value="openai_compat">OpenAI / Compatibile</option><option value="ollama">Ollama</option><option value="gemini">Google Gemini</option><option value="anthropic">Anthropic</option></select></div>
-          <div class="edit-field"><label>Nome</label><input id="addName" type="text" placeholder="es. Ollama Llama3" /></div>
-          <div class="edit-field"><label>Modello</label><input id="addModel" type="text" placeholder="es. llama3.2 / gpt-4o-mini" /></div>
-          <div class="edit-field"><label>Endpoint URL</label><input id="addEndpoint" type="text" placeholder="http://127.0.0.1:11434" /></div>
-          <div class="edit-field"><label>API Key (opz. per locali)</label><input id="addKey" type="password" /></div>
+          <div class="edit-field">
+            <label for="addCloudPreset">Provider</label>
+            <select id="addCloudPreset">
+              <option value="gemini">Gemini (Google)</option>
+              <option value="openai">ChatGPT (OpenAI)</option>
+              <option value="anthropic">Claude (Anthropic)</option>
+            </select>
+          </div>
+          <div class="edit-field">
+            <label for="addCloudKey">API Key</label>
+            <input id="addCloudKey" type="password" placeholder="Incolla qui la tua API Key..." />
+          </div>
         </div>
-        <button type="button" class="btn-save" style="margin-top:10px;" onclick="addProviderFromSettings()">Aggiungi provider</button>
+        <button type="button" class="btn-ai" style="margin-top:10px;" onclick="addProviderFromSettings()">Aggiungi provider</button>
+
+        <details id="advProviderDetails" class="adv-provider-details">
+          <summary>Avanzate / Modello locale (es. Ollama)</summary>
+          <div class="edit-grid" style="margin-top:10px;">
+            <div class="edit-field"><label>Tipo</label><select id="addKind"><option value="local">Locale</option><option value="cloud">Cloud</option></select></div>
+            <div class="edit-field"><label>Motore</label><select id="addEngine"><option value="ollama">Ollama</option><option value="openai_compat">OpenAI / Compatibile</option><option value="gemini">Google Gemini</option><option value="anthropic">Anthropic</option></select></div>
+            <div class="edit-field"><label>Nome</label><input id="addName" type="text" placeholder="es. Ollama Llama3" /></div>
+            <div class="edit-field"><label>Modello</label><input id="addModel" type="text" placeholder="es. llama3.2 / gpt-4o-mini" /></div>
+            <div class="edit-field"><label>Endpoint URL</label><input id="addEndpoint" type="text" placeholder="http://127.0.0.1:11434" /></div>
+            <div class="edit-field"><label>API Key (opz. per locali)</label><input id="addKey" type="password" /></div>
+          </div>
+          <button type="button" class="btn-ai" style="margin-top:10px;" onclick="addAdvancedProviderFromSettings()">Aggiungi modello avanzato / locale</button>
+        </details>
       </div>
       <div class="sub-panel">
         <h3>Chiavi opzionali TMDB / OMDb</h3>
@@ -1308,7 +1327,48 @@ window.moveProvider = (idx, delta) => {
   appSettings.fallback_order = arr.map(p => p.id);
   window.openAiSettings();
 };
+const CLOUD_PROVIDER_PRESETS = {
+  gemini: {
+    name: 'Gemini (Google)',
+    engine: 'gemini',
+    endpoint: 'https://generativelanguage.googleapis.com',
+    model: 'gemini-2.5-flash',
+  },
+  openai: {
+    name: 'ChatGPT (OpenAI)',
+    engine: 'openai_compat',
+    endpoint: 'https://api.openai.com',
+    model: 'gpt-4o-mini',
+  },
+  anthropic: {
+    name: 'Claude (Anthropic)',
+    engine: 'anthropic',
+    endpoint: 'https://api.anthropic.com',
+    model: 'claude-3-5-haiku-latest',
+  },
+};
+
 window.addProviderFromSettings = () => {
+  const presetKey = document.getElementById('addCloudPreset')?.value || 'gemini';
+  const apiKey = document.getElementById('addCloudKey')?.value.trim() || '';
+  if (!apiKey) return;
+  const preset = CLOUD_PROVIDER_PRESETS[presetKey] || CLOUD_PROVIDER_PRESETS.gemini;
+  const id = `cloud:${preset.engine}:${preset.model}:${Date.now()}`;
+  appSettings.providers.push({
+    id,
+    name: preset.name,
+    kind: 'cloud',
+    engine: preset.engine,
+    endpoint: preset.endpoint,
+    api_key: apiKey,
+    model: preset.model,
+    enabled: true,
+  });
+  appSettings.fallback_order.push(id);
+  window.openAiSettings();
+};
+
+window.addAdvancedProviderFromSettings = () => {
   const model = document.getElementById('addModel').value.trim();
   if (!model) return;
   const kind = document.getElementById('addKind').value;
