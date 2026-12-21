@@ -375,22 +375,21 @@ def get_recommended_profile(hw: dict[str, Any], gate: dict[str, Any]) -> dict[st
         }
 
     max_gb = constraints["max_model_size_gb"]
-    alternatives = []
-    for item in MODEL_CATALOG:
-        alternatives.append(
-            {
-                **item,
-                "fits_hardware": item["size_gb"] <= max_gb,
-            }
-        )
+
+    def _with_fit(item: dict[str, Any] | None) -> dict[str, Any] | None:
+        if item is None:
+            return None
+        return {**item, "fits_hardware": item["size_gb"] <= max_gb}
+
+    alternatives = [_with_fit(item) for item in MODEL_CATALOG]
 
     return {
         "profile_key": profile_key,
         "profile_label": profile_label,
-        "sql_primary": sql_primary,
-        "sql_alternative": sql_alt,
-        "text_primary": text_primary,
-        "text_alternative": text_alt,
+        "sql_primary": _with_fit(sql_primary),
+        "sql_alternative": _with_fit(sql_alt),
+        "text_primary": _with_fit(text_primary),
+        "text_alternative": _with_fit(text_alt),
         "constraints": constraints,
         "alternatives": alternatives,
     }

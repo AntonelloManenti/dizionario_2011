@@ -37,7 +37,13 @@ let appSettings = {
 };
 let hardwareInfo = null;
 let localEnginesStatus = [];
+let discoveredLocalModels = [];
 let runningOllamaModels = [];
+let liveRamInfo = null;
+let ramMonitorTimer = null;
+let isAiChatOpen = false;
+let isLoadingModelsInRam = false;
+let loadingRamModelNames = [];
 let pendingChatConfirm = null;
 let chatHistory = [];
 let chatFilmContext = null;
@@ -260,8 +266,93 @@ function buildClickableChips(rawStr, mode, q) {
   }).join(' ');
 }
 
+function showRamToast(message, tone = 'info', autoHideMs = 0) {
+  let banner = document.getElementById('ramToastBanner');
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'ramToastBanner';
+    banner.style.cssText = 'position:fixed;top:14px;right:14px;z-index:9999;max-width:420px;padding:10px 14px;border-radius:10px;font-size:0.86rem;font-weight:600;box-shadow:0 8px 24px rgba(15,23,42,0.18);transition:opacity 0.2s ease;';
+    document.body.appendChild(banner);
+  }
+  if (tone === 'warn') {
+    banner.style.background = '#fffbeb';
+    banner.style.border = '1px solid #fcd34d';
+    banner.style.color = '#92400e';
+  } else if (tone === 'ok') {
+    banner.style.background = '#dcfce7';
+    banner.style.border = '1px solid #86efac';
+    banner.style.color = '#166534';
+  } else {
+    banner.style.background = '#eff6ff';
+    banner.style.border = '1px solid #93c5fd';
+    banner.style.color = '#1e3a8a';
+  }
+  banner.textContent = message;
+  banner.style.display = 'block';
+  if (window._ramToastTimer) clearTimeout(window._ramToastTimer);
+  if (autoHideMs > 0) {
+    window._ramToastTimer = setTimeout(() => {
+      if (banner) banner.style.display = 'none';
+    }, autoHideMs);
+  }
+}
+
+function stopRamMonitor() {
+  if (ramMonitorTimer) {
+    clearInterval(ramMonitorTimer);
+    ramMonitorTimer = null;
+  }
+}
+
+async function refreshLiveRamInfo() {
+  try {
+    const resp = await fetch('/api/system/ram');
+    if (!resp.ok) return;
+    const data = await resp.json();
+    liveRamInfo = data;
+    if (Array.isArray(data.running_ollama_models)) {
+      runningOllamaModels = data.running_ollama_models;
+    }
+    const hwPanel = document.getElementById('liveRamPanel');
+    if (hwPanel) hwPanel.innerHTML = renderLiveRamInnerHtml();
+    const chatMonitor = document.getElementById('chatRamMonitor');
+    if (chatMonitor) chatMonitor.innerHTML = renderChatRamMonitorInnerHtml();
+  } catch { /* ignore transient poll error */ }
+}
+
+function startRamMonitor() {
+  stopRamMonitor();
+  refreshLiveRamInfo();
+  ramMonitorTimer = setInterval(refreshLiveRamInfo, 3000);
+}
+
 function closeModal() {
+  stopRamMonitor();
+  const wasAiChat = isAiChatOpen;
+  isAiChatOpen = false;
   modal.classList.remove('open');
+  if (wasAiChat && (runningOllamaModels.length > 0 || isLoadingModelsInRam)) {
+    const names = runningOllamaModels.map(m => m.name).join(', ');
+    showRamToast(
+      `Uscita dalla chat AI: spegnimento dei modelli locali in RAM${names ? ` (${names})` : ''} in corso...`,
+      'warn',
+      0,
+    );
+    fetch('/api/ai/local-model/unload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: '' }),
+    })
+      .then(r => r.json())
+      .then(res => {
+        if (Array.isArray(res.running_ollama_models)) runningOllamaModels = res.running_ollama_models;
+        if (res.hardware) hardwareInfo = res.hardware;
+        showRamToast('Tutti i modelli AI locali sono stati spenti e rimossi dalla RAM.', 'ok', 4500);
+      })
+      .catch(() => {
+        showRamToast('Impossibile verificare lo spegnimento dei modelli locali in RAM.', 'warn', 4500);
+      });
+  }
 }
 
 window.addEventListener('blur', () => {
@@ -633,10 +724,6 @@ async function runSearch(keepScroll = false) {
     resultsEl.innerHTML = '<div class="empty-msg">Ricerca su OMDb in corso...</div>';
   }
 
-  const queryHeaderHtml = q
-    ? `<div class="results-query-header">Stai cercando: "${escHtml(q)}"</div>`
-    : `<div class="results-query-header">Stai cercando: (solo filtri avanzati)</div>`;
-
   try {
     const endpoint = searchSource === 'tmdb'
       ? '/api/tmdb/search?'
@@ -648,12 +735,12 @@ async function runSearch(keepScroll = false) {
         renderMissingApiKeyPrompt(searchSource, data.error);
         return;
       }
-      resultsEl.innerHTML = `${queryHeaderHtml}<div class="error-msg">${escHtml(data.error || 'Errore ricerca')}</div>`;
+      resultsEl.innerHTML = `<div class="error-msg">${escHtml(data.error || 'Errore ricerca')}</div>`;
       return;
     }
     if (!data.groups || data.groups.length === 0) {
       lastSearchGroups = [];
-      resultsEl.innerHTML = `${queryHeaderHtml}<div class="empty-msg">Nessun risultato trovato.</div>`;
+      resultsEl.innerHTML = `<div class="empty-msg">Nessun risultato trovato.</div>`;
       return;
     }
 
@@ -672,7 +759,7 @@ async function runSearch(keepScroll = false) {
       </div>
     `;
 
-    let html = queryHeaderHtml + exportBarHtml;
+    let html = exportBarHtml;
     const counterObj = { count: 0 };
     for (const g of data.groups) {
       const isTruncated = Boolean(g.truncated);
@@ -781,13 +868,16 @@ function renderModalView(itemKey) {
 
   html += `
     <div id="wikiPanel"></div>
-    <div class="modal-footer">
-      <button type="button" class="btn-std" onclick="verifyWikipedia('${itemKey}')">Verifica su Wikipedia</button>
-      <button type="button" class="btn-std" onclick="renderModalEdit('${itemKey}')">Edit</button>
+    <div class="modal-export-bar">
+      <span style="font-size:0.8rem;font-weight:600;color:#475569;margin-right:2px;">Esporta scheda:</span>
       <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'xlsx')">Excel (.xlsx)</button>
       <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'pdf')">PDF (.pdf)</button>
       <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'docx')">Word (.docx)</button>
-      <span id="exportSingleStatus" style="font-size:0.82rem;color:#475569;margin-left:auto;"></span>
+      <span id="exportSingleStatus" style="font-size:0.8rem;color:#475569;margin-left:auto;"></span>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn-wiki" onclick="verifyWikipedia('${itemKey}')">Verifica su Wikipedia</button>
+      <button type="button" class="btn-std" onclick="renderModalEdit('${itemKey}')">Edit</button>
     </div>
   `;
   modalBody.innerHTML = html;
@@ -1223,6 +1313,130 @@ function getProvidersForRole(role) {
   return matching.length > 0 ? matching : getEnabledProviders();
 }
 
+function isOllamaModelInRam(modelTag) {
+  const tag = String(modelTag || '').trim().toLowerCase();
+  if (!tag) return false;
+  return (runningOllamaModels || []).some(m => String(m.name || '').trim().toLowerCase() === tag);
+}
+
+function getEffectiveRamStats() {
+  if (liveRamInfo && liveRamInfo.total_ram_gb) return liveRamInfo;
+  const hw = (hardwareInfo && hardwareInfo.hardware) || {};
+  const total = Number(hw.total_ram_gb || 0);
+  const avail = Number(hw.available_ram_gb || 0);
+  const used = Math.max(0, Number((total - avail).toFixed(2)));
+  const pct = total > 0 ? Number(((used / total) * 100).toFixed(1)) : 0;
+  return { total_ram_gb: total, available_ram_gb: avail, used_ram_gb: used, used_ram_percent: pct };
+}
+
+function renderLiveRamInnerHtml() {
+  const ram = getEffectiveRamStats();
+  const total = Number(ram.total_ram_gb || 0);
+  const used = Number(ram.used_ram_gb || 0);
+  const avail = Number(ram.available_ram_gb || 0);
+  const pct = Number(ram.used_ram_percent || 0);
+  const barColor = pct >= 90 ? '#dc2626' : (pct >= 75 ? '#d97706' : 'var(--accent-primary)');
+  const ollamaReachable = (localEnginesStatus || []).some(e => e.id === 'ollama' && e.reachable);
+  const runningChips = runningOllamaModels.length > 0
+    ? runningOllamaModels.map(m => `
+        <span style="display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:999px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;font-size:0.8rem;font-weight:700;">
+          ⚡ ${escHtml(m.name)}${m.size_gb ? ` (~${m.size_gb} GB)` : ''}
+          <button type="button" class="btn-danger" style="padding:1px 6px;font-size:0.74rem;" title="Sgancia dalla RAM" onclick="unloadRunningOllamaModels('${escHtml(m.name)}')">✕ Sgancia</button>
+        </span>
+      `).join(' ')
+    : '<span style="font-size:0.82rem;color:#166534;font-weight:600;">💤 Nessun modello locale caricato in RAM (0 GB occupati)</span>';
+  const loadingHtml = isLoadingModelsInRam
+    ? `<div style="margin-top:6px;padding:6px 10px;border-radius:6px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;font-size:0.82rem;font-weight:600;">⏳ Caricamento in RAM in corso: ${escHtml(loadingRamModelNames.join(', ') || 'modello locale')}...</div>`
+    : '';
+  const modelsCtrl = (ollamaReachable || runningOllamaModels.length > 0) ? `
+    <div style="margin-top:8px;padding:10px 12px;border-radius:8px;background:${runningOllamaModels.length > 0 ? '#fffbeb' : '#f0fdf4'};border:1px solid ${runningOllamaModels.length > 0 ? '#fcd34d' : '#bbf7d0'};display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <div style="font-size:0.82rem;color:#334155;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <strong>Stato modelli locali in RAM:</strong> ${runningChips}
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        ${runningOllamaModels.length > 0 ? `<button type="button" class="btn-danger" onclick="unloadRunningOllamaModels()">Sgancia tutti dalla RAM</button>` : ''}
+      </div>
+    </div>
+    ${loadingHtml}
+    <div id="ramUnloadStatus" style="margin-top:4px;font-size:0.8rem;"></div>
+  ` : '';
+  const ramUsageBar = total > 0 ? `
+    <div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:#f8fafc;border:1px solid var(--border-light);">
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.82rem;color:#1e293b;margin-bottom:4px;">
+        <strong>Utilizzo RAM PC (live)</strong>
+        <span><strong>${used.toFixed(2)} / ${total.toFixed(2)} GB (${pct.toFixed(1)}%)</strong> &middot; Libera: ${avail.toFixed(2)} GB</span>
+      </div>
+      <div style="width:100%;height:8px;background:#e2e8f0;border-radius:999px;overflow:hidden;">
+        <div style="width:${Math.max(0, Math.min(100, pct))}%;height:100%;background:${barColor};transition:width 0.3s ease;"></div>
+      </div>
+    </div>
+  ` : '';
+  return `${modelsCtrl}${ramUsageBar}`;
+}
+
+function renderChatRamMonitorInnerHtml() {
+  const ram = getEffectiveRamStats();
+  const total = Number(ram.total_ram_gb || 0);
+  const used = Number(ram.used_ram_gb || 0);
+  const pct = Number(ram.used_ram_percent || 0);
+  const runningText = runningOllamaModels.length > 0
+    ? runningOllamaModels.map(m => `${escHtml(m.name)}${m.size_gb ? ` (~${m.size_gb} GB)` : ''}`).join(', ')
+    : 'Nessuno (spenti)';
+  const loadingNotice = isLoadingModelsInRam
+    ? `<span style="color:#b45309;font-weight:700;margin-left:8px;">⏳ Caricamento in RAM: ${escHtml(loadingRamModelNames.join(', '))}...</span>`
+    : '';
+  return `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:0.8rem;color:#334155;">
+      <span><strong>RAM PC:</strong> ${total > 0 ? `${used.toFixed(2)} / ${total.toFixed(2)} GB (${pct.toFixed(1)}%)` : 'n/d'}</span>
+      <span><strong>Modelli in RAM:</strong> ${runningText}${loadingNotice}</span>
+    </div>
+  `;
+}
+
+window.loadOllamaModelsInRam = async function(modelTags, context = 'settings') {
+  const tags = (Array.isArray(modelTags) ? modelTags : [modelTags]).map(t => String(t || '').trim()).filter(Boolean);
+  if (!tags.length) return { ok: true, loaded: [] };
+  isLoadingModelsInRam = true;
+  loadingRamModelNames = tags;
+  const hwPanel = document.getElementById('liveRamPanel');
+  if (hwPanel) hwPanel.innerHTML = renderLiveRamInnerHtml();
+  const chatMonitor = document.getElementById('chatRamMonitor');
+  if (chatMonitor) chatMonitor.innerHTML = renderChatRamMonitorInnerHtml();
+  const st = document.getElementById('ramUnloadStatus');
+  if (st) st.innerHTML = `<span style="color:#b45309;font-weight:600;">⏳ Caricamento in RAM in corso: ${escHtml(tags.join(', '))}...</span>`;
+
+  try {
+    const resp = await fetch('/api/ai/local-model/load', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ models: tags }),
+    });
+    const res = await resp.json();
+    if (Array.isArray(res.running_ollama_models)) runningOllamaModels = res.running_ollama_models;
+    if (res.ram) liveRamInfo = { ...res.ram, running_ollama_models: runningOllamaModels };
+    isLoadingModelsInRam = false;
+    loadingRamModelNames = [];
+    if (context === 'settings') {
+      window.openAiSettings('ai');
+      const st2 = document.getElementById('ramUnloadStatus');
+      if (st2) {
+        st2.innerHTML = res.ok
+          ? `<span style="color:#15803d;font-weight:600;">Modelli caricati in RAM: ${escHtml((res.loaded || tags).join(', '))}</span>`
+          : `<span style="color:#b91c1c;">${escHtml((res.errors || []).join(', ') || 'Errore caricamento')}</span>`;
+      }
+    } else {
+      const chatMonitor2 = document.getElementById('chatRamMonitor');
+      if (chatMonitor2) chatMonitor2.innerHTML = renderChatRamMonitorInnerHtml();
+    }
+    return res;
+  } catch (err) {
+    isLoadingModelsInRam = false;
+    loadingRamModelNames = [];
+    if (st) st.innerHTML = `<span style="color:#b91c1c;">Errore: ${escHtml(err.message)}</span>`;
+    return { ok: false, error: err.message };
+  }
+};
+
 window.unloadRunningOllamaModels = async function(modelName = '') {
   const st = document.getElementById('ramUnloadStatus');
   if (st) st.textContent = 'Scaricamento modelli dalla RAM in corso...';
@@ -1235,6 +1449,7 @@ window.unloadRunningOllamaModels = async function(modelName = '') {
     const res = await resp.json();
     if (Array.isArray(res.running_ollama_models)) runningOllamaModels = res.running_ollama_models;
     if (res.hardware) hardwareInfo = res.hardware;
+    await refreshLiveRamInfo();
     window.openAiSettings('ai');
     const st2 = document.getElementById('ramUnloadStatus');
     if (st2) {
@@ -1264,20 +1479,6 @@ function renderHardwareSummaryHtml(hwData) {
     ? `<p style="font-size:0.8rem;color:#475569;margin:4px 0 0;">Vincoli automatici CPU/8 GB: max ${cons.max_model_size_gb} GB/modello · Context ${cons.context_length} token · Schema compatto (2 tabelle).</p>`
     : (gate.passed ? `<p style="font-size:0.8rem;color:#475569;margin:4px 0 0;">Context consigliato: ${cons.context_length || 4096} token.</p>` : '');
 
-  const ollamaReachable = (localEnginesStatus || []).some(e => e.id === 'ollama' && e.reachable);
-  const runningHtml = runningOllamaModels.length > 0
-    ? runningOllamaModels.map(m => `<span class="role-badge role-warn">${escHtml(m.name)}${m.size_gb ? ` (~${m.size_gb} GB)` : ''}</span>`).join(' ')
-    : '<span style="font-size:0.8rem;color:#64748b;">Nessuno</span>';
-  const ramBarHtml = (ollamaReachable || runningOllamaModels.length > 0) ? `
-    <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border-light);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-      <div style="font-size:0.82rem;color:#334155;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-        <strong>Modelli caricati in RAM (Ollama):</strong> ${runningHtml}
-      </div>
-      <button type="button" class="btn-std" onclick="unloadRunningOllamaModels()">Ferma modelli in RAM</button>
-    </div>
-    <div id="ramUnloadStatus" style="margin-top:4px;font-size:0.8rem;"></div>
-  ` : '';
-
   return `
     <div class="sub-panel">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -1291,12 +1492,70 @@ function renderHardwareSummaryHtml(hwData) {
       </p>
       ${consNote}
       ${gateMsg}
-      ${ramBarHtml}
+      <div id="liveRamPanel">${renderLiveRamInnerHtml()}</div>
     </div>
   `;
 }
 
+function getSelectedChatLocalOllamaModels() {
+  const sqlSel = document.getElementById('chatSqlProviderSel');
+  const textSel = document.getElementById('chatTextProviderSel');
+  const ids = [sqlSel ? sqlSel.value : '', textSel ? textSel.value : ''].filter(Boolean);
+  const tags = [];
+  const seen = new Set();
+  ids.forEach(id => {
+    const p = (appSettings.providers || []).find(x => x.id === id);
+    if (p && p.kind === 'local' && p.engine === 'ollama' && p.model && !seen.has(p.model)) {
+      seen.add(p.model);
+      tags.push(p.model);
+    }
+  });
+  return tags;
+}
+
+window.activateChatLocalModels = async function() {
+  const promptEl = document.getElementById('chatActivationPrompt');
+  const tags = getSelectedChatLocalOllamaModels().filter(t => !isOllamaModelInRam(t));
+  if (!tags.length) {
+    if (promptEl) promptEl.style.display = 'none';
+    return;
+  }
+  if (promptEl) {
+    promptEl.innerHTML = `<div style="font-weight:600;color:#92400e;">⏳ Caricamento in RAM in corso: <strong>${escHtml(tags.join(', '))}</strong>... Attendere.</div>`;
+  }
+  const res = await window.loadOllamaModelsInRam(tags, 'chat');
+  if (!promptEl) return;
+  if (res && res.ok) {
+    promptEl.innerHTML = `<div style="font-weight:600;color:#166534;">✅ Modelli attivati in RAM: ${escHtml(tags.join(', '))}</div>`;
+    setTimeout(() => { if (promptEl) promptEl.style.display = 'none'; }, 2500);
+  } else {
+    promptEl.innerHTML = `<div style="color:#b91c1c;">Errore attivazione: ${escHtml((res && res.errors && res.errors.join(', ')) || (res && res.error) || 'errore')}</div>`;
+  }
+};
+
+window.updateChatActivationPrompt = function() {
+  const promptEl = document.getElementById('chatActivationPrompt');
+  if (!promptEl) return;
+  const missingInRam = getSelectedChatLocalOllamaModels().filter(t => !isOllamaModelInRam(t));
+  if (!missingInRam.length) {
+    promptEl.style.display = 'none';
+    promptEl.innerHTML = '';
+    return;
+  }
+  promptEl.style.display = 'block';
+  promptEl.innerHTML = `
+    <div style="font-size:0.86rem;color:#78350f;margin-bottom:8px;">
+      I modelli locali selezionati (<strong>${escHtml(missingInRam.join(', '))}</strong>) sono attualmente <strong>spenti (0 GB in RAM)</strong>. Vuoi caricarli in RAM per usarli nella chat AI?
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button type="button" class="btn-ai" onclick="activateChatLocalModels()">Attiva e carica in RAM</button>
+      <button type="button" class="btn-std" onclick="document.getElementById('chatActivationPrompt').style.display='none'">Continua senza caricare</button>
+    </div>
+  `;
+};
+
 window.openAiChat = function(itemKey = null) {
+  isAiChatOpen = true;
   chatFilmContext = itemKey ? currentItemsMap[itemKey] : null;
   chatHistory = [];
   pendingChatConfirm = null;
@@ -1315,11 +1574,11 @@ window.openAiChat = function(itemKey = null) {
       <div class="edit-grid" style="margin-bottom:10px;">
         <div class="edit-field">
           <label for="chatSqlProviderSel">Modello SQL (riformulazione + query)</label>
-          <select id="chatSqlProviderSel">${sqlOpts}</select>
+          <select id="chatSqlProviderSel" onchange="updateChatActivationPrompt()">${sqlOpts}</select>
         </div>
         <div class="edit-field">
           <label for="chatTextProviderSel">Modello Analisi del testo (risposta)</label>
-          <select id="chatTextProviderSel">${textOpts}</select>
+          <select id="chatTextProviderSel" onchange="updateChatActivationPrompt()">${textOpts}</select>
         </div>
       </div>
     `;
@@ -1332,7 +1591,9 @@ window.openAiChat = function(itemKey = null) {
   modalBody.innerHTML = `
     <h2 class="modal-title">Chiedi a AI</h2>
     ${ctxLabel}
+    <div id="chatRamMonitor" style="margin-bottom:10px;padding:8px 10px;border-radius:8px;background:#f8fafc;border:1px solid var(--border-light);">${renderChatRamMonitorInnerHtml()}</div>
     ${selectorHtml}
+    <div id="chatActivationPrompt" style="display:none;margin-bottom:10px;padding:10px 12px;border-radius:8px;background:#fffbeb;border:1px solid #fcd34d;"></div>
     <div id="chatMessages" class="chat-box" style="display:none;"></div>
     <div id="chatStatusBar" class="chat-status-bar" style="display:none;"></div>
     <div class="edit-field" style="display:flex;flex-direction:row;gap:8px;">
@@ -1341,6 +1602,8 @@ window.openAiChat = function(itemKey = null) {
     </div>
   `;
   modal.classList.add('open');
+  window.updateChatActivationPrompt();
+  startRamMonitor();
 };
 
 mainAskAiBtn.addEventListener('click', () => window.openAiChat(null));
@@ -1592,30 +1855,45 @@ function isCatalogModelInstalled(catalogModel) {
   const cid = String(catalogModel.id || '').toLowerCase();
   const ctag = String(catalogModel.ollama_tag || '').toLowerCase();
   const cgguf = String(catalogModel.gguf_file || '').toLowerCase();
-  return (appSettings.providers || []).some(p => {
-    if (p.kind !== 'local') return false;
+  const matchesModel = (p) => {
+    if (!p || p.kind !== 'local') return false;
     const pm = String(p.model || '').toLowerCase();
     if (!pm) return false;
     if (cid && (pm === cid || pm.startsWith(cid + '-'))) return true;
     if (ctag && pm === ctag) return true;
     if (cgguf && pm.includes(cgguf)) return true;
     return false;
-  });
+  };
+  return (discoveredLocalModels || []).some(matchesModel) || (appSettings.providers || []).some(matchesModel);
 }
 
 function renderInstallStatusBoxHtml() {
   if (!activeInstallJob) return '';
   const j = activeInstallJob;
   if (j.done && !j.ok) {
+    if (j.cancelled) {
+      return `<div style="padding:8px 12px;border-radius:8px;background:#fef3c7;border:1px solid #fcd34d;color:#92400e;font-weight:600;">${escHtml(j.error || j.message || 'Download interrotto.')}</div>`;
+    }
     return `<div style="padding:8px 12px;border-radius:8px;background:#fee2e2;border:1px solid #fca5a5;color:#b91c1c;">${escHtml(j.error || j.message || 'Errore installazione')}</div>`;
   }
   const barHtml = (j.percent !== null && j.percent !== undefined)
     ? `<div style="margin-top:6px;width:100%;height:8px;background:#e2e8f0;border-radius:999px;overflow:hidden;"><div style="width:${Math.max(0, Math.min(100, Number(j.percent)))}%;height:100%;background:var(--accent-primary);transition:width 0.2s ease;"></div></div>`
     : '';
+  const stopBtnHtml = (!j.done && j.jobId)
+    ? `<button type="button" class="btn-danger" data-keep-enabled="1" style="padding:4px 10px;font-size:0.78rem;white-space:nowrap;" onclick="cancelLocalModelInstall()">Ferma download</button>`
+    : '';
   const bg = j.done && j.ok ? '#dcfce7' : '#f1f5f9';
   const border = j.done && j.ok ? '#86efac' : '#cbd5e1';
   const color = j.done && j.ok ? '#166534' : '#0f172a';
-  return `<div style="padding:8px 12px;border-radius:8px;background:${bg};border:1px solid ${border};color:${color};font-weight:600;">${escHtml(j.message)}${barHtml}</div>`;
+  return `
+    <div style="padding:8px 12px;border-radius:8px;background:${bg};border:1px solid ${border};color:${color};font-weight:600;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span>${escHtml(j.message)}</span>
+        ${stopBtnHtml}
+      </div>
+      ${barHtml}
+    </div>
+  `;
 }
 
 function renderDetectedModelsHtml(enginesHtml, colibriUrl) {
@@ -1652,7 +1930,10 @@ function renderDetectedModelsHtml(enginesHtml, colibriUrl) {
           <input id="setContextLen" type="number" min="0" step="512" value="${escHtml(appSettings.context_length || 0)}" />
         </div>
       </div>
-      <button type="button" class="btn-std" onclick="rescanLocalModels()">Rilancia scansione</button>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <button type="button" id="rescanBtn" class="btn-std" onclick="rescanLocalModels()">Rilancia scansione</button>
+        <span id="rescanStatus" style="font-size:0.84rem;color:#475569;"></span>
+      </div>
     </div>
   `;
 }
@@ -1669,9 +1950,16 @@ function renderCurrentSetupSummaryHtml() {
     const primary = (configuredId && enabled.find(p => p.id === configuredId)) || enabled[0] || null;
     const fallbacks = primary ? enabled.filter(p => p.id !== primary.id) : [];
 
+    let primaryRamBadge = '';
+    if (primary && primary.kind === 'local' && primary.engine === 'ollama') {
+      const pInRam = isOllamaModelInRam(primary.model);
+      primaryRamBadge = pInRam
+        ? ` <span class="role-badge role-warn">⚡ IN RAM</span> <button type="button" class="btn-danger" style="padding:1px 7px;font-size:0.74rem;" onclick="unloadRunningOllamaModels('${escHtml(primary.model)}')">Sgancia</button>`
+        : ' <span class="role-badge">💤 Spento (0 GB RAM)</span>';
+    }
     const primaryText = primary
-      ? `<strong>${escHtml(formatProviderLabel(primary.name, primary.model))}</strong> <small>(${primary.kind === 'local' ? 'Locale' : 'Cloud'})</small>${!configuredId ? ' <small style="color:#64748b;">(auto)</small>' : ''}`
-      : '<span style="color:#b91c1c;">Nessuno attivo</span>';
+      ? `<strong>${escHtml(formatProviderLabel(primary.name, primary.model))}</strong> <small>(${primary.kind === 'local' ? 'Locale' : 'Cloud'})</small>${!configuredId ? ' <small style="color:#64748b;">(auto)</small>' : ''}${primaryRamBadge}`
+      : '<span style="color:#b91c1c;">Nessuno configurato</span>';
     const fbHtml = fallbacks.length
       ? fallbacks.map((p, i) => `<span class="role-badge role-fallback">Fallback #${i + 1}: ${escHtml(formatProviderLabel(p.name, p.model))}</span>`).join(' ')
       : '<span style="font-size:0.82rem;color:#64748b;">Nessuno (opzionale)</span>';
@@ -1679,9 +1967,9 @@ function renderCurrentSetupSummaryHtml() {
     return `
       <div class="provider-row" style="flex-direction:column;align-items:flex-start;gap:4px;">
         <div style="font-size:0.9rem;"><strong>${escHtml(label)}</strong></div>
-        <div style="font-size:0.84rem;color:#1e293b;">Modello principale attivo: ${primaryText}</div>
+        <div style="font-size:0.84rem;color:#1e293b;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">Modello principale: ${primaryText}</div>
         <div style="font-size:0.84rem;color:#334155;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-          <span>Fallback attivi:</span> ${fbHtml}
+          <span>Fallback configurati:</span> ${fbHtml}
         </div>
       </div>
     `;
@@ -1689,11 +1977,14 @@ function renderCurrentSetupSummaryHtml() {
 
   return `
     <div class="sub-panel">
-      <h3>Attuale configurazione di setup (riepilogo attivo)</h3>
+      <h3>Configurazione chat AI (modelli scelti)</h3>
+      <p style="font-size:0.8rem;color:#475569;margin:0 0 8px;">
+        Indica quali modelli userà la chat AI. I modelli locali restano <strong>spenti (0 GB RAM)</strong> finché non li carichi in RAM o avvii la chat.
+      </p>
       ${buildRoleSummary('sql', 'SQL (riformulazione + generazione query)', 'sql_provider_id')}
       ${buildRoleSummary('text', 'Analisi del testo (riassunto e risposta)', 'text_provider_id')}
       <p style="font-size:0.8rem;color:#475569;margin:8px 0 0;">
-        Nota: i modelli di fallback/consigliati attivi <strong>non sono obbligatori</strong> — entrano in funzione automaticamente <strong>solo</strong> se il modello principale non risponde o va in errore.
+        Nota: i modelli di fallback <strong>non sono obbligatori</strong> — entrano in funzione automaticamente <strong>solo</strong> se il modello principale non risponde o va in errore.
       </p>
     </div>
   `;
@@ -1774,7 +2065,7 @@ function renderRecommendedSetupHtml(hwData, engines) {
       <h4 style="margin:12px 0 6px;font-size:0.92rem;color:#1e293b;">Analisi del testo (riassunto e risposta)</h4>
       ${renderRoleList('text', rec.text_primary, rec.text_alternative)}
       <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border-light);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-        <span style="font-size:0.8rem;color:#475569;">Installa gli eventuali modelli mancanti e imposta automaticamente principale + primo fallback per SQL e Analisi.</span>
+        <span style="font-size:0.8rem;color:#475569;">Attiva i modelli consigliati già installati per SQL e Analisi (chiede conferma prima di scaricare eventuali modelli mancanti).</span>
         <button type="button" class="btn-ai" ${busy ? 'disabled' : ''} onclick="applyRecommendedSetup()">Applica setup consigliato automatico</button>
       </div>
     </div>
@@ -1955,24 +2246,36 @@ function renderRoleProvidersSection(roleKey, title, activeIdKey) {
     const isFallback = Boolean(isEnabled && !isPrimary);
     const fbNum = isFallback ? (++fbCounter) : 0;
     const isLocal = p.kind === 'local';
+    const isOllama = isLocal && p.engine === 'ollama';
+    const inRam = isOllama && isOllamaModelInRam(p.model);
 
     const stateBadge = isEnabled
-      ? '<span class="role-badge role-ok">Attivo</span>'
-      : '<span class="role-badge">Disattivo</span>';
+      ? '<span class="role-badge role-ok">Abilitato</span>'
+      : '<span class="role-badge">Disabilitato</span>';
+    const ramBadge = isOllama
+      ? (inRam ? '<span class="role-badge role-warn">⚡ IN RAM</span>' : '<span class="role-badge">💤 Spento (0 GB)</span>')
+      : '';
     const roleBadge = isPrimary
       ? '<span class="role-badge role-best">★ Principale</span>'
       : (isFallback ? `<span class="role-badge role-fallback">Fallback #${fbNum}</span>` : '');
+    const ramBtn = isOllama
+      ? (inRam
+          ? `<button type="button" class="btn-danger" onclick="unloadRunningOllamaModels('${escHtml(p.model)}')">Sgancia dalla RAM</button>`
+          : `<button type="button" class="btn-std" onclick="loadOllamaModelsInRam('${escHtml(p.model)}', 'settings')">Carica in RAM</button>`)
+      : '';
 
     return `
       <div class="provider-row" style="${isEnabled ? '' : 'opacity:0.68;'}">
         <label style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;cursor:pointer;">
           <input type="checkbox" ${isEnabled ? 'checked' : ''} onchange="toggleProvider(${idx}, this.checked, '${escHtml(roleKey)}')" />
-          <small style="color:#475569;font-weight:600;">Usa nell'app</small>
+          <small style="color:#475569;font-weight:600;">Abilitato per chat AI</small>
           <strong>${escHtml(p.name)}</strong> <small>(${isLocal ? 'Locale' : 'Cloud'} &middot; ${escHtml(p.model)})</small>
           ${stateBadge}
+          ${ramBadge}
           ${roleBadge}
         </label>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          ${ramBtn}
           ${isEnabled && !isPrimary ? `<button type="button" class="btn-std" onclick="activateRoleProvider('${activeIdKey}', '${escHtml(p.id)}')">★ Imposta principale</button>` : ''}
           ${isPrimary ? `<button type="button" class="btn-std" onclick="activateRoleProvider('${activeIdKey}', '')">Rimuovi principale</button>` : ''}
           ${isEnabled ? `<button type="button" class="btn-std" title="Sposta su" onclick="moveProvider(${idx}, -1)">▲</button><button type="button" class="btn-std" title="Sposta giù" onclick="moveProvider(${idx}, 1)">▼</button>` : ''}
@@ -2019,25 +2322,44 @@ window.activateRoleProvider = (activeIdKey, providerId) => {
   window.openAiSettings('ai');
 };
 
+let installCancelRequested = false;
+
+window.cancelLocalModelInstall = async () => {
+  installCancelRequested = true;
+  if (!activeInstallJob || activeInstallJob.done || !activeInstallJob.jobId) return;
+  const jobId = activeInstallJob.jobId;
+  activeInstallJob = { ...activeInstallJob, message: 'Interruzione download in corso...' };
+  const st = document.getElementById('localInstallStatus');
+  if (st) st.innerHTML = renderInstallStatusBoxHtml();
+  try {
+    await fetch('/api/ai/local-model/install/cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ job_id: jobId }),
+    });
+  } catch { /* ignore */ }
+};
+
 window.installLocalModel = async (mode, modelTag, role = 'both', ggufUrl = '', filename = '') => {
+  installCancelRequested = false;
   const st = document.getElementById('localInstallStatus');
   const panel = document.getElementById('setupAssistantPanel');
   const setBtnsDisabled = (disabled) => {
     if (!panel) return;
-    panel.querySelectorAll('button').forEach(b => { b.disabled = disabled; });
+    panel.querySelectorAll('button').forEach(b => {
+      if (b.hasAttribute('data-keep-enabled') || b.closest('#localInstallStatus')) return;
+      b.disabled = disabled;
+    });
   };
-  const renderProgress = (msg, pct) => {
-    if (!st) return;
-    const barHtml = (pct !== null && pct !== undefined)
-      ? `<div style="margin-top:6px;width:100%;height:8px;background:#e2e8f0;border-radius:999px;overflow:hidden;"><div style="width:${Math.max(0, Math.min(100, Number(pct)))}%;height:100%;background:var(--accent-primary);transition:width 0.2s ease;"></div></div>`
-      : '';
-    st.innerHTML = `<div style="padding:8px 12px;border-radius:8px;background:#f1f5f9;border:1px solid #cbd5e1;color:#0f172a;font-weight:600;">${escHtml(msg)}${barHtml}</div>`;
+  const renderProgress = () => {
+    const curSt = document.getElementById('localInstallStatus');
+    if (curSt) curSt.innerHTML = renderInstallStatusBoxHtml();
   };
 
   const jobId = 'inst-' + Date.now();
-  activeInstallJob = { jobId, message: `Avvio download di ${modelTag || filename}...`, percent: 0, done: false, ok: true, error: '' };
+  activeInstallJob = { jobId, message: `Avvio download di ${modelTag || filename}...`, percent: 0, done: false, ok: true, cancelled: false, error: '' };
   setBtnsDisabled(true);
-  renderProgress(activeInstallJob.message, 0);
+  renderProgress();
   try {
     const resp = await fetch('/api/ai/local-model/install', {
       method: 'POST',
@@ -2046,51 +2368,95 @@ window.installLocalModel = async (mode, modelTag, role = 'both', ggufUrl = '', f
     });
     const res = await resp.json();
     if (!resp.ok || !res.ok) {
-      activeInstallJob = { jobId, message: res.error || 'Errore installazione', percent: null, done: true, ok: false, error: res.error || 'Errore installazione' };
+      activeInstallJob = { jobId, message: res.error || 'Errore installazione', percent: null, done: true, ok: false, cancelled: false, error: res.error || 'Errore installazione' };
       setBtnsDisabled(false);
-      if (st) st.innerHTML = renderInstallStatusBoxHtml();
-      return;
+      renderProgress();
+      return { ok: false, cancelled: false };
     }
 
     if (res.started) {
-      await new Promise((resolve) => {
+      return await new Promise((resolve) => {
         const timer = setInterval(async () => {
           try {
             const pr = await fetch('/api/ai/local-model/progress?job_id=' + encodeURIComponent(jobId));
             const pd = await pr.json();
-            activeInstallJob = { jobId, message: pd.message || '', percent: pd.percent, done: Boolean(pd.done), ok: Boolean(pd.ok), error: pd.error || '' };
+            activeInstallJob = {
+              jobId,
+              message: pd.message || '',
+              percent: pd.percent,
+              done: Boolean(pd.done),
+              ok: Boolean(pd.ok),
+              cancelled: Boolean(pd.cancelled),
+              error: pd.error || '',
+            };
             if (pd.done) {
               clearInterval(timer);
               if (pd.ok) {
-                renderProgress(pd.message || 'Installazione completata! Aggiornamento modelli locali...', 100);
+                activeInstallJob.message = pd.message || 'Installazione completata! Aggiornamento modelli locali...';
+                activeInstallJob.percent = 100;
+                renderProgress();
                 await window.rescanLocalModels();
+                resolve({ ok: true, cancelled: false });
               } else {
                 setBtnsDisabled(false);
-                const curSt = document.getElementById('localInstallStatus');
-                if (curSt) curSt.innerHTML = renderInstallStatusBoxHtml();
+                renderProgress();
+                resolve({ ok: false, cancelled: Boolean(pd.cancelled) });
               }
-              resolve();
               return;
             }
             if (pd.message) {
-              const curSt = document.getElementById('localInstallStatus');
-              if (curSt) curSt.innerHTML = renderInstallStatusBoxHtml();
+              renderProgress();
             }
           } catch { /* ignore transient poll error */ }
         }, 500);
       });
-      return;
     }
 
-    activeInstallJob = { jobId, message: 'Installazione completata!', percent: 100, done: true, ok: true, error: '' };
-    if (st) st.innerHTML = renderInstallStatusBoxHtml();
+    activeInstallJob = { jobId, message: 'Installazione completata!', percent: 100, done: true, ok: true, cancelled: false, error: '' };
+    renderProgress();
     await window.rescanLocalModels();
+    return { ok: true, cancelled: false };
   } catch (err) {
-    activeInstallJob = { jobId, message: err.message, percent: null, done: true, ok: false, error: err.message };
+    activeInstallJob = { jobId, message: err.message, percent: null, done: true, ok: false, cancelled: false, error: err.message };
     setBtnsDisabled(false);
-    if (st) st.innerHTML = renderInstallStatusBoxHtml();
+    renderProgress();
+    return { ok: false, cancelled: false };
   }
 };
+
+function promptModelInstallConfirmation(m) {
+  return new Promise((resolve) => {
+    const st = document.getElementById('localInstallStatus');
+    if (!st) {
+      resolve('skip');
+      return;
+    }
+    const roleLabel = m.role === 'sql' ? 'SQL' : (m.role === 'text' ? 'Analisi del testo' : 'SQL + Analisi');
+    st.innerHTML = `
+      <div style="padding:10px 12px;border-radius:8px;background:#fffbeb;border:1px solid #fcd34d;color:#78350f;">
+        <div style="font-weight:700;margin-bottom:4px;">Conferma download modello consigliato</div>
+        <div style="font-size:0.84rem;margin-bottom:8px;">
+          Il modello <strong>${escHtml(m.label)}</strong> (${escHtml(roleLabel)}, ~${escHtml(m.size_gb)} GB) non è installato sul PC. Vuoi scaricarlo e installarlo ora?
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn-ai" data-keep-enabled="1" id="confirmSetupInstallBtn">Scarica e installa</button>
+          <button type="button" class="btn-std" data-keep-enabled="1" id="confirmSetupSkipBtn">Salta questo modello</button>
+          <button type="button" class="btn-cancel" data-keep-enabled="1" id="confirmSetupCancelBtn">Annulla setup</button>
+        </div>
+      </div>
+    `;
+    const cleanup = (choice) => {
+      st.innerHTML = '';
+      resolve(choice);
+    };
+    const bInstall = document.getElementById('confirmSetupInstallBtn');
+    const bSkip = document.getElementById('confirmSetupSkipBtn');
+    const bCancel = document.getElementById('confirmSetupCancelBtn');
+    if (bInstall) bInstall.onclick = () => cleanup('install');
+    if (bSkip) bSkip.onclick = () => cleanup('skip');
+    if (bCancel) bCancel.onclick = () => cleanup('cancel');
+  });
+}
 
 function findProviderForCatalogModel(catalogModel) {
   if (!catalogModel) return null;
@@ -2111,30 +2477,101 @@ function findProviderForCatalogModel(catalogModel) {
 window.applyRecommendedSetup = async function() {
   const rec = (hardwareInfo && hardwareInfo.recommendation) || {};
   const gate = (hardwareInfo && hardwareInfo.gate) || { passed: true };
-  if (!gate.passed) return;
-  const ollamaReachable = (localEnginesStatus || []).some(e => e.id === 'ollama' && e.reachable);
-  const targets = [rec.sql_primary, rec.sql_alternative, rec.text_primary, rec.text_alternative].filter(Boolean);
+  const candidates = [rec.sql_primary, rec.sql_alternative, rec.text_primary, rec.text_alternative].filter(Boolean);
+  const eligible = gate.passed ? candidates.filter(m => Boolean(m.fits_hardware)) : [];
 
-  for (const m of targets) {
+  // Se tutto è "Non usare" (o gate non superato), non attiva nulla: disattiva i modelli locali.
+  if (!eligible.length) {
+    (appSettings.providers || []).forEach(p => {
+      if (p.kind === 'local') {
+        p.enabled = false;
+        p.enabled_sql = false;
+        p.enabled_text = false;
+      }
+    });
+    const isLocalOrDisabled = (id) => {
+      if (!id) return false;
+      const p = (appSettings.providers || []).find(x => x.id === id);
+      return !p || p.kind === 'local' || !p.enabled;
+    };
+    if (isLocalOrDisabled(appSettings.sql_provider_id)) appSettings.sql_provider_id = '';
+    if (isLocalOrDisabled(appSettings.text_provider_id)) appSettings.text_provider_id = '';
+    await persistAppSettings();
+    activeInstallJob = {
+      jobId: 'setup-none-' + Date.now(),
+      message: 'Tutti i modelli consigliati risultano "Non usare" per questo hardware: nessun modello attivato e modelli locali disattivati.',
+      percent: null,
+      done: true,
+      ok: false,
+      cancelled: true,
+      error: 'Tutti i modelli consigliati risultano "Non usare" per questo hardware: nessun modello attivato e modelli locali disattivati.',
+    };
+    window.openAiSettings('ai');
+    return;
+  }
+
+  const ollamaReachable = (localEnginesStatus || []).some(e => e.id === 'ollama' && e.reachable);
+  installCancelRequested = false;
+
+  for (const m of eligible) {
     if (!isCatalogModelInstalled(m)) {
+      const canDownload = ollamaReachable || (m.gguf_repo && m.gguf_file);
+      if (!canDownload) continue;
+      const choice = await promptModelInstallConfirmation(m);
+      if (choice === 'cancel') {
+        activeInstallJob = {
+          jobId: 'setup-cancel-' + Date.now(),
+          message: 'Setup consigliato annullato dall\'utente.',
+          percent: null,
+          done: true,
+          ok: false,
+          cancelled: true,
+          error: 'Setup consigliato annullato dall\'utente.',
+        };
+        const st = document.getElementById('localInstallStatus');
+        if (st) st.innerHTML = renderInstallStatusBoxHtml();
+        return;
+      }
+      if (choice === 'skip') continue;
+      let dlRes = null;
       if (ollamaReachable) {
-        await window.installLocalModel('ollama', m.ollama_tag, m.role);
+        dlRes = await window.installLocalModel('ollama', m.ollama_tag, m.role);
       } else if (m.gguf_repo && m.gguf_file) {
         const url = `https://huggingface.co/${m.gguf_repo}/resolve/main/${m.gguf_file}`;
-        await window.installLocalModel('llama_cpp', m.ollama_tag, m.role, url, m.gguf_file);
+        dlRes = await window.installLocalModel('llama_cpp', m.ollama_tag, m.role, url, m.gguf_file);
+      }
+      if ((dlRes && dlRes.cancelled) || installCancelRequested) {
+        return;
       }
     }
   }
 
-  const sqlP = findProviderForCatalogModel(rec.sql_primary);
-  const sqlA = findProviderForCatalogModel(rec.sql_alternative);
-  const txtP = findProviderForCatalogModel(rec.text_primary);
-  const txtA = findProviderForCatalogModel(rec.text_alternative);
+  // Disattiva prima tutti i modelli locali, poi attiva solo i consigliati idonei già installati
+  (appSettings.providers || []).forEach(p => {
+    if (p.kind === 'local') {
+      p.enabled = false;
+      p.enabled_sql = false;
+      p.enabled_text = false;
+    }
+  });
+
+  const sqlP = (rec.sql_primary && rec.sql_primary.fits_hardware) ? findProviderForCatalogModel(rec.sql_primary) : null;
+  const sqlA = (rec.sql_alternative && rec.sql_alternative.fits_hardware) ? findProviderForCatalogModel(rec.sql_alternative) : null;
+  const txtP = (rec.text_primary && rec.text_primary.fits_hardware) ? findProviderForCatalogModel(rec.text_primary) : null;
+  const txtA = (rec.text_alternative && rec.text_alternative.fits_hardware) ? findProviderForCatalogModel(rec.text_alternative) : null;
 
   [sqlP, sqlA].forEach(p => { if (p) { p.enabled_sql = true; p.enabled = true; } });
   [txtP, txtA].forEach(p => { if (p) { p.enabled_text = true; p.enabled = true; } });
-  if (sqlP) appSettings.sql_provider_id = sqlP.id;
-  if (txtP) appSettings.text_provider_id = txtP.id;
+
+  const chosenSql = sqlP || sqlA;
+  const chosenText = txtP || txtA;
+  const keepCloudIfValid = (id, roleKey) => {
+    if (!id) return '';
+    const p = (appSettings.providers || []).find(x => x.id === id);
+    return (p && p.kind !== 'local' && isProviderEnabledForRole(p, roleKey)) ? p.id : '';
+  };
+  appSettings.sql_provider_id = chosenSql ? chosenSql.id : keepCloudIfValid(appSettings.sql_provider_id, 'sql');
+  appSettings.text_provider_id = chosenText ? chosenText.id : keepCloudIfValid(appSettings.text_provider_id, 'text');
   appSettings.fallback_order = appSettings.providers.map(p => p.id);
   await persistAppSettings();
   window.openAiSettings('ai');
@@ -2237,6 +2674,20 @@ function renderApiKeyCardHtml(kind, context = 'settings') {
       </div>
     `;
 
+  const guideBlockHtml = currentKey
+    ? `
+      <div style="margin-top:8px;">
+        <button type="button" class="btn-link" style="font-size:0.84rem;padding:0;" onclick="toggleApiKeyGuide('${context}', '${kind}')">Info: come ottenere la chiave ${title}</button>
+        <div id="apiKeyGuide_${context}_${kind}" style="display:none;">${guideHtml}</div>
+      </div>
+    `
+    : guideHtml;
+
+  const saveBtnId = `saveKeyBtn_${context}_${kind}`;
+  const saveBtnHtml = currentKey
+    ? `<button type="button" id="${saveBtnId}" class="btn-save" style="display:none;" onclick="saveApiKeyFromCard('${kind}', '${inputId}', '${context}')">Aggiorna chiave ${title}</button>`
+    : `<button type="button" id="${saveBtnId}" class="btn-save" onclick="saveApiKeyFromCard('${kind}', '${inputId}', '${context}')">Salva chiave ${title}</button>`;
+
   return `
     <div class="sub-panel">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
@@ -2245,17 +2696,36 @@ function renderApiKeyCardHtml(kind, context = 'settings') {
       </div>
       <div class="edit-field">
         <label for="${inputId}">${labelText}</label>
-        <input id="${inputId}" type="password" value="${escHtml(appSettings[keyField] || '')}" placeholder="${placeholderText}" />
+        <input id="${inputId}" type="password" value="${escHtml(appSettings[keyField] || '')}" placeholder="${placeholderText}" oninput="onApiKeyInputChange('${kind}', '${context}', this.value)" />
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center;">
-        <button type="button" class="btn-save" onclick="saveApiKeyFromCard('${kind}', '${inputId}', '${context}')">Salva chiave ${title}</button>
+        ${saveBtnHtml}
         ${currentKey ? `<button type="button" class="btn-danger" onclick="removeApiKeyFromCard('${kind}', '${context}')">Rimuovi chiave</button>` : ''}
       </div>
       <div id="${statusId}" style="margin-top:8px;font-size:0.84rem;color:#334155;"></div>
-      ${guideHtml}
+      ${guideBlockHtml}
     </div>
   `;
 }
+
+window.toggleApiKeyGuide = function(context, kind) {
+  const el = document.getElementById(`apiKeyGuide_${context}_${kind}`);
+  if (!el) return;
+  el.style.display = (el.style.display === 'none' || !el.style.display) ? 'block' : 'none';
+};
+
+window.onApiKeyInputChange = function(kind, context, val) {
+  const keyField = kind === 'tmdb' ? 'tmdb_api_key' : 'omdb_api_key';
+  const saved = String(appSettings[keyField] || '').trim();
+  const btn = document.getElementById(`saveKeyBtn_${context}_${kind}`);
+  if (!btn) return;
+  if (!saved) {
+    btn.style.display = 'inline-block';
+    return;
+  }
+  const trimmed = String(val || '').trim();
+  btn.style.display = (trimmed && trimmed !== saved) ? 'inline-block' : 'none';
+};
 
 window.saveApiKeyFromCard = async function(kind, inputId, context = 'settings') {
   const keyField = kind === 'tmdb' ? 'tmdb_api_key' : 'omdb_api_key';
@@ -2305,6 +2775,7 @@ function renderMissingApiKeyPrompt(kind, customError = '') {
 }
 
 window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
+  isAiChatOpen = false;
   activeSettingsTab = tabName;
   const enginesHtml = (localEnginesStatus || []).map(e =>
     `<span class="role-badge ${e.reachable ? 'role-ok' : ''}">${escHtml(e.label)}: ${e.reachable ? `${e.model_count} modelli` : 'non rilevato'}</span>`
@@ -2361,6 +2832,12 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
           <button type="button" class="btn-ai" style="margin-top:10px;" onclick="addAdvancedProviderFromSettings()">Aggiungi modello avanzato / locale</button>
         </details>
       </div>
+      <div class="sub-panel">
+        <label style="display:flex;gap:8px;align-items:center;font-size:0.9rem;color:#1e293b;cursor:pointer;">
+          <input type="checkbox" id="setAllowWebSearch" ${appSettings.allow_ai_web_search ? 'checked' : ''} />
+          Consenti all'AI di cercare su internet (Google Search / Web Search nativo)
+        </label>
+      </div>
       <div class="modal-footer">
         <button type="button" class="btn-save" onclick="saveSettingsModal()">Salva impostazioni</button>
       </div>
@@ -2399,12 +2876,6 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
       </div>
       ${renderApiKeyCardHtml('tmdb', 'settings')}
       ${renderApiKeyCardHtml('omdb', 'settings')}
-      <div class="sub-panel">
-        <label style="display:flex;gap:8px;align-items:center;font-size:0.9rem;color:#1e293b;cursor:pointer;">
-          <input type="checkbox" id="setAllowWebSearch" ${appSettings.allow_ai_web_search ? 'checked' : ''} />
-          Consenti all'AI di cercare su internet (Google Search / Web Search nativo)
-        </label>
-      </div>
       <div class="modal-footer">
         <button type="button" class="btn-save" onclick="saveSettingsModal()">Salva impostazioni</button>
       </div>
@@ -2451,6 +2922,11 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
     ${tabBody}
   `;
   modal.classList.add('open');
+  if (activeSettingsTab === 'ai') {
+    startRamMonitor();
+  } else {
+    stopRamMonitor();
+  }
 };
 window.toggleTmdbGuide = function() {
   const box = document.getElementById('tmdbGuideBox');
@@ -2632,24 +3108,53 @@ window.addAdvancedProviderFromSettings = () => {
   window.openAiSettings();
 };
 window.rescanLocalModels = async () => {
-  const colUrl = document.getElementById('setColibriUrl')?.value.trim();
-  if (colUrl !== undefined) {
-    appSettings.local_engines = { ...(appSettings.local_engines || {}), colibri_url: colUrl };
-    await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(appSettings) });
+  const btn = document.getElementById('rescanBtn');
+  const st = document.getElementById('rescanStatus');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Scansione in corso...';
   }
-  const r = await fetch('/api/ai/discover');
-  const d = await r.json();
-  if (d.engines) localEnginesStatus = d.engines;
-  if (Array.isArray(d.running_ollama_models)) runningOllamaModels = d.running_ollama_models;
-  if (d.hardware) hardwareInfo = d.hardware;
-  const existingIds = new Set(appSettings.providers.map(p => p.id));
-  for (const m of (d.discovered || [])) {
-    if (!existingIds.has(m.id)) {
-      appSettings.providers.push({ ...m, enabled: true });
-      appSettings.fallback_order.push(m.id);
+  if (st) {
+    st.innerHTML = '<span style="color:#b45309;font-weight:600;">⏳ Scansione motori locali (Ollama, LM Studio, Colibri, GGUF) e hardware in corso...</span>';
+  }
+  try {
+    const colUrl = document.getElementById('setColibriUrl')?.value.trim();
+    if (colUrl !== undefined) {
+      appSettings.local_engines = { ...(appSettings.local_engines || {}), colibri_url: colUrl };
+      await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(appSettings) });
+    }
+    const r = await fetch('/api/ai/discover');
+    const d = await r.json();
+    if (d.engines) localEnginesStatus = d.engines;
+    if (Array.isArray(d.discovered)) discoveredLocalModels = d.discovered;
+    if (Array.isArray(d.running_ollama_models)) runningOllamaModels = d.running_ollama_models;
+    if (d.hardware) hardwareInfo = d.hardware;
+    const existingIds = new Set(appSettings.providers.map(p => p.id));
+    let addedCount = 0;
+    for (const m of (d.discovered || [])) {
+      if (!existingIds.has(m.id)) {
+        appSettings.providers.push({ ...m, enabled: true });
+        appSettings.fallback_order.push(m.id);
+        addedCount++;
+      }
+    }
+    window.openAiSettings('ai');
+    const stAfter = document.getElementById('rescanStatus');
+    if (stAfter) {
+      const nowStr = new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      const totalLocal = (d.discovered || []).length;
+      const activeEngines = (d.engines || []).filter(e => e.reachable).map(e => `${e.label} (${e.model_count})`).join(', ') || 'nessuno';
+      stAfter.innerHTML = `<span style="color:#15803d;font-weight:600;">✅ Scansione completata (${nowStr}): ${totalLocal} modelli locali rilevati${addedCount ? `, ${addedCount} nuovi aggiunti` : ''} · Motori attivi: ${escHtml(activeEngines)}.</span>`;
+    }
+  } catch (err) {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Rilancia scansione';
+    }
+    if (st) {
+      st.innerHTML = `<span style="color:#b91c1c;font-weight:600;">Errore scansione: ${escHtml(err.message)}</span>`;
     }
   }
-  window.openAiSettings();
 };
 window.saveSettingsModal = async () => {
   const tmdbEl = document.getElementById('setTmdb');
@@ -2861,6 +3366,7 @@ function runBackgroundUpdateCheck() {
     appSettings = data.settings || appSettings;
     hardwareInfo = data.hardware || null;
     localEnginesStatus = data.local_engines_status || [];
+    discoveredLocalModels = data.discovered_local_models || [];
     runningOllamaModels = data.running_ollama_models || [];
     if (!data.wizard_completed) {
       showStartupWizard(data.discovered_local_models || [], hardwareInfo, localEnginesStatus);
