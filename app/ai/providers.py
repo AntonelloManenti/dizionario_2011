@@ -207,13 +207,22 @@ def call_single_provider(
     return call_single_provider_meta(provider, messages, system_prompt)["text"]
 
 
+def is_provider_enabled_for_role(provider: dict[str, Any], role: str | None = None) -> bool:
+    """Check whether a provider is enabled for the requested role ('sql' or 'text')."""
+    if role == "sql" and "enabled_sql" in provider:
+        return bool(provider.get("enabled_sql"))
+    if role == "text" and "enabled_text" in provider:
+        return bool(provider.get("enabled_text"))
+    return bool(provider.get("enabled", True))
+
+
 def resolve_role_provider_id(
     settings: dict[str, Any],
     role: str,
     explicit_id: str | None = None,
 ) -> str | None:
     """Resolve the active provider ID for a specific role ('sql' or 'text')."""
-    enabled = [p for p in settings.get("providers", []) if p.get("enabled", True)]
+    enabled = [p for p in settings.get("providers", []) if is_provider_enabled_for_role(p, role)]
     if not enabled:
         return None
     enabled_ids = {p["id"] for p in enabled}
@@ -246,7 +255,7 @@ def call_with_fallback(
     context_length: int | None = None,
 ) -> dict[str, Any]:
     """Call primary provider and automatically fall back along configured fallback_order."""
-    enabled = {p["id"]: p for p in settings.get("providers", []) if p.get("enabled", True)}
+    enabled = {p["id"]: p for p in settings.get("providers", []) if is_provider_enabled_for_role(p, role)}
     if not enabled:
         return {"ok": False, "error": "Nessun provider AI abilitato.", "attempts": []}
 

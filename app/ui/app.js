@@ -37,6 +37,7 @@ let appSettings = {
 };
 let hardwareInfo = null;
 let localEnginesStatus = [];
+let runningOllamaModels = [];
 let pendingChatConfirm = null;
 let chatHistory = [];
 let chatFilmContext = null;
@@ -1205,14 +1206,46 @@ window.applyAiProposalsToForm = function() {
 };
 
 // ======================== AI CHAT (LAZY-START + 2 RUOLI + CONFERMA) ========================
+function isProviderEnabledForRole(p, roleKey) {
+  if (!p) return false;
+  if (roleKey === 'sql' && p.enabled_sql !== undefined) return Boolean(p.enabled_sql);
+  if (roleKey === 'text' && p.enabled_text !== undefined) return Boolean(p.enabled_text);
+  return p.enabled !== false;
+}
+
 function getProvidersForRole(role) {
-  const enabled = getEnabledProviders();
-  const matching = enabled.filter(p => {
+  const all = appSettings.providers || [];
+  const matching = all.filter(p => {
+    if (!isProviderEnabledForRole(p, role)) return false;
     const r = (p.role || 'both').toLowerCase();
     return r === role || r === 'both';
   });
-  return matching.length > 0 ? matching : enabled;
+  return matching.length > 0 ? matching : getEnabledProviders();
 }
+
+window.unloadRunningOllamaModels = async function(modelName = '') {
+  const st = document.getElementById('ramUnloadStatus');
+  if (st) st.textContent = 'Scaricamento modelli dalla RAM in corso...';
+  try {
+    const resp = await fetch('/api/ai/local-model/unload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: modelName }),
+    });
+    const res = await resp.json();
+    if (Array.isArray(res.running_ollama_models)) runningOllamaModels = res.running_ollama_models;
+    if (res.hardware) hardwareInfo = res.hardware;
+    window.openAiSettings('ai');
+    const st2 = document.getElementById('ramUnloadStatus');
+    if (st2) {
+      st2.innerHTML = res.ok
+        ? '<span style="color:#15803d;font-weight:600;">Modelli scaricati dalla RAM!</span>'
+        : `<span style="color:#b91c1c;">${escHtml((res.errors || []).join(', ') || 'Errore')}</span>`;
+    }
+  } catch (err) {
+    if (st) st.innerHTML = `<span style="color:#b91c1c;">Errore: ${escHtml(err.message)}</span>`;
+  }
+};
 
 function renderHardwareSummaryHtml(hwData) {
   if (!hwData || !hwData.hardware) return '';
@@ -1230,6 +1263,21 @@ function renderHardwareSummaryHtml(hwData) {
   const consNote = gate.passed && cons.compact_schema
     ? `<p style="font-size:0.8rem;color:#475569;margin:4px 0 0;">Vincoli automatici CPU/8 GB: max ${cons.max_model_size_gb} GB/modello · Context ${cons.context_length} token · Schema compatto (2 tabelle).</p>`
     : (gate.passed ? `<p style="font-size:0.8rem;color:#475569;margin:4px 0 0;">Context consigliato: ${cons.context_length || 4096} token.</p>` : '');
+
+  const ollamaReachable = (localEnginesStatus || []).some(e => e.id === 'ollama' && e.reachable);
+  const runningHtml = runningOllamaModels.length > 0
+    ? runningOllamaModels.map(m => `<span class="role-badge role-warn">${escHtml(m.name)}${m.size_gb ? ` (~${m.size_gb} GB)` : ''}</span>`).join(' ')
+    : '<span style="font-size:0.8rem;color:#64748b;">Nessuno</span>';
+  const ramBarHtml = (ollamaReachable || runningOllamaModels.length > 0) ? `
+    <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border-light);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <div style="font-size:0.82rem;color:#334155;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <strong>Modelli caricati in RAM (Ollama):</strong> ${runningHtml}
+      </div>
+      <button type="button" class="btn-std" onclick="unloadRunningOllamaModels()">Ferma modelli in RAM</button>
+    </div>
+    <div id="ramUnloadStatus" style="margin-top:4px;font-size:0.8rem;"></div>
+  ` : '';
+
   return `
     <div class="sub-panel">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -1243,6 +1291,7 @@ function renderHardwareSummaryHtml(hwData) {
       </p>
       ${consNote}
       ${gateMsg}
+      ${ramBarHtml}
     </div>
   `;
 }
@@ -1612,7 +1661,7 @@ function renderCurrentSetupSummaryHtml() {
   const allProviders = appSettings.providers || [];
   const buildRoleSummary = (roleKey, label, activeIdKey) => {
     const enabled = allProviders.filter(p => {
-      if (p.enabled === false) return false;
+      if (!isProviderEnabledForRole(p, roleKey)) return false;
       const r = (p.role || 'both').toLowerCase();
       return r === roleKey || r === 'both';
     });
@@ -1891,7 +1940,7 @@ function renderRoleProvidersSection(roleKey, title, activeIdKey) {
       return r === roleKey || r === 'both';
     });
   const activeId = appSettings[activeIdKey] || '';
-  const enabledRoleProviders = roleProviders.filter(({ p }) => p.enabled !== false);
+  const enabledRoleProviders = roleProviders.filter(({ p }) => isProviderEnabledForRole(p, roleKey));
   const primaryOpts = [
     `<option value="" ${!activeId ? 'selected' : ''}>Non specificato (automatico)</option>`,
     ...enabledRoleProviders.map(({ p }) =>
@@ -1901,7 +1950,7 @@ function renderRoleProvidersSection(roleKey, title, activeIdKey) {
 
   let fbCounter = 0;
   const rowsHtml = roleProviders.map(({ p, idx }) => {
-    const isEnabled = p.enabled !== false;
+    const isEnabled = isProviderEnabledForRole(p, roleKey);
     const isPrimary = Boolean(activeId && activeId === p.id && isEnabled);
     const isFallback = Boolean(isEnabled && !isPrimary);
     const fbNum = isFallback ? (++fbCounter) : 0;
@@ -1917,7 +1966,7 @@ function renderRoleProvidersSection(roleKey, title, activeIdKey) {
     return `
       <div class="provider-row" style="${isEnabled ? '' : 'opacity:0.68;'}">
         <label style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;cursor:pointer;">
-          <input type="checkbox" ${isEnabled ? 'checked' : ''} onchange="toggleProvider(${idx}, this.checked)" />
+          <input type="checkbox" ${isEnabled ? 'checked' : ''} onchange="toggleProvider(${idx}, this.checked, '${escHtml(roleKey)}')" />
           <small style="color:#475569;font-weight:600;">Usa nell'app</small>
           <strong>${escHtml(p.name)}</strong> <small>(${isLocal ? 'Locale' : 'Cloud'} &middot; ${escHtml(p.model)})</small>
           ${stateBadge}
@@ -2082,7 +2131,8 @@ window.applyRecommendedSetup = async function() {
   const txtP = findProviderForCatalogModel(rec.text_primary);
   const txtA = findProviderForCatalogModel(rec.text_alternative);
 
-  [sqlP, sqlA, txtP, txtA].forEach(p => { if (p) p.enabled = true; });
+  [sqlP, sqlA].forEach(p => { if (p) { p.enabled_sql = true; p.enabled = true; } });
+  [txtP, txtA].forEach(p => { if (p) { p.enabled_text = true; p.enabled = true; } });
   if (sqlP) appSettings.sql_provider_id = sqlP.id;
   if (txtP) appSettings.text_provider_id = txtP.id;
   appSettings.fallback_order = appSettings.providers.map(p => p.id);
@@ -2439,13 +2489,25 @@ window.executeUninstall = async function(keepDb) {
   }
 };
 
-window.toggleProvider = (idx, val) => {
+window.toggleProvider = (idx, val, roleKey = '') => {
   const p = appSettings.providers[idx];
   if (!p) return;
-  p.enabled = val;
-  if (!val) {
-    if (appSettings.sql_provider_id === p.id) appSettings.sql_provider_id = '';
-    if (appSettings.text_provider_id === p.id) appSettings.text_provider_id = '';
+  if (roleKey === 'sql') {
+    if (p.enabled_text === undefined) p.enabled_text = (p.enabled !== false);
+    p.enabled_sql = val;
+    p.enabled = Boolean(p.enabled_sql || p.enabled_text);
+    if (!val && appSettings.sql_provider_id === p.id) appSettings.sql_provider_id = '';
+  } else if (roleKey === 'text') {
+    if (p.enabled_sql === undefined) p.enabled_sql = (p.enabled !== false);
+    p.enabled_text = val;
+    p.enabled = Boolean(p.enabled_sql || p.enabled_text);
+    if (!val && appSettings.text_provider_id === p.id) appSettings.text_provider_id = '';
+  } else {
+    p.enabled = val;
+    if (!val) {
+      if (appSettings.sql_provider_id === p.id) appSettings.sql_provider_id = '';
+      if (appSettings.text_provider_id === p.id) appSettings.text_provider_id = '';
+    }
   }
   window.openAiSettings('ai');
 };
@@ -2578,6 +2640,7 @@ window.rescanLocalModels = async () => {
   const r = await fetch('/api/ai/discover');
   const d = await r.json();
   if (d.engines) localEnginesStatus = d.engines;
+  if (Array.isArray(d.running_ollama_models)) runningOllamaModels = d.running_ollama_models;
   if (d.hardware) hardwareInfo = d.hardware;
   const existingIds = new Set(appSettings.providers.map(p => p.id));
   for (const m of (d.discovered || [])) {
@@ -2744,6 +2807,7 @@ function runBackgroundUpdateCheck() {
     appSettings = data.settings || appSettings;
     hardwareInfo = data.hardware || null;
     localEnginesStatus = data.local_engines_status || [];
+    runningOllamaModels = data.running_ollama_models || [];
     if (!data.wizard_completed) {
       showStartupWizard(data.discovered_local_models || [], hardwareInfo, localEnginesStatus);
     } else if (data.new_local_models && data.new_local_models.length > 0) {

@@ -213,3 +213,57 @@ def remove_ollama_model(model_tag: str, base_url: str = "http://127.0.0.1:11434"
         return {"ok": True, "model": model_tag, "detail": raw}
     except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
         return {"ok": False, "error": f"Rimozione Ollama fallita per {model_tag}: {exc}"}
+
+
+def list_running_ollama_models(base_url: str = "http://127.0.0.1:11434") -> list[dict[str, Any]]:
+    """Return models currently loaded in RAM/VRAM by Ollama via GET /api/ps."""
+    url = f"{base_url.rstrip('/')}/api/ps"
+    req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=1.5, context=get_ssl_context()) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        out: list[dict[str, Any]] = []
+        for m in data.get("models") or []:
+            name = str(m.get("name") or m.get("model") or "").strip()
+            if not name:
+                continue
+            size_bytes = int(m.get("size") or 0)
+            out.append({
+                "name": name,
+                "size_gb": round(size_bytes / (1024 ** 3), 2) if size_bytes > 0 else 0.0,
+            })
+        return out
+    except Exception:
+        return []
+
+
+def unload_ollama_model(model_tag: str, base_url: str = "http://127.0.0.1:11434") -> dict[str, Any]:
+    """Immediately unload an Ollama model from RAM/VRAM using keep_alive=0."""
+    url = f"{base_url.rstrip('/')}/api/generate"
+    body = json.dumps({"model": model_tag, "keep_alive": 0}).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10.0, context=get_ssl_context()) as resp:
+            resp.read()
+        return {"ok": True, "model": model_tag}
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
+        return {"ok": False, "model": model_tag, "error": str(exc)}
+
+
+def unload_all_ollama_models(base_url: str = "http://127.0.0.1:11434") -> dict[str, Any]:
+    """Unload all currently running Ollama models from RAM/VRAM."""
+    running = list_running_ollama_models(base_url=base_url)
+    unloaded: list[str] = []
+    errors: list[str] = []
+    for m in running:
+        res = unload_ollama_model(m["name"], base_url=base_url)
+        if res.get("ok"):
+            unloaded.append(m["name"])
+        else:
+            errors.append(f"{m['name']}: {res.get('error', 'errore')}")
+    return {"ok": len(errors) == 0, "unloaded": unloaded, "errors": errors}

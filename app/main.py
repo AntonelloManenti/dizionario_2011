@@ -32,9 +32,12 @@ from app.ai.prompts import (
 from app.ai.providers import call_with_fallback, resolve_role_provider_id
 from app.ai.standalone import (
     download_gguf_model,
+    list_running_ollama_models,
     pull_ollama_model,
     remove_ollama_model,
     remove_standalone_gguf_model,
+    unload_all_ollama_models,
+    unload_ollama_model,
 )
 from app.config import configure_ssl_environment, get_resource_root, load_settings, save_settings
 from app.tmdb import gather_tmdb_context_for_ai, get_tmdb_genres, get_tmdb_movie_detail, search_tmdb
@@ -192,6 +195,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         "discovered_local_models": discovered,
                         "new_local_models": new_models,
                         "local_engines_status": env["engines"],
+                        "running_ollama_models": list_running_ollama_models(),
                         "hardware": hw_info,
                     }
                 )
@@ -248,6 +252,18 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(content)
+                return
+
+            if path == "/api/ai/local-model/unload":
+                model_name = str(data.get("model") or "").strip()
+                endpoint = str(data.get("endpoint") or "http://127.0.0.1:11434").strip()
+                if model_name:
+                    res = unload_ollama_model(model_name, base_url=endpoint)
+                else:
+                    res = unload_all_ollama_models(base_url=endpoint)
+                res["running_ollama_models"] = list_running_ollama_models(base_url=endpoint)
+                res["hardware"] = analyze_hardware()
+                self._send_json(res)
                 return
 
             if path == "/api/ai/discover-cloud":
@@ -309,6 +325,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         "discovered": discovered,
                         "new_models": new_models,
                         "engines": env["engines"],
+                        "running_ollama_models": list_running_ollama_models(),
                         "hardware": analyze_hardware(),
                     }
                 )
@@ -418,6 +435,18 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(content)
+                return
+
+            if path == "/api/ai/local-model/unload":
+                model_name = str(data.get("model") or "").strip()
+                endpoint = str(data.get("endpoint") or "http://127.0.0.1:11434").strip()
+                if model_name:
+                    res = unload_ollama_model(model_name, base_url=endpoint)
+                else:
+                    res = unload_all_ollama_models(base_url=endpoint)
+                res["running_ollama_models"] = list_running_ollama_models(base_url=endpoint)
+                res["hardware"] = analyze_hardware()
+                self._send_json(res)
                 return
 
             if path == "/api/ai/discover-cloud":

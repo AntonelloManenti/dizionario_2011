@@ -207,6 +207,34 @@ class TestAI(unittest.TestCase):
         ref_sys, _ = build_query_reformulation_prompts("film di Kubrick", schema)
         self.assertIn("Riformula", ref_sys)
 
+    def test_per_role_enablement_is_independent(self) -> None:
+        from app.ai.providers import is_provider_enabled_for_role, resolve_role_provider_id
+
+        settings = {
+            "providers": [
+                {"id": "p_llama", "role": "both", "enabled": True, "enabled_sql": False, "enabled_text": True},
+                {"id": "p_coder", "role": "both", "enabled": True, "enabled_sql": True, "enabled_text": False},
+            ],
+            "sql_provider_id": "",
+            "text_provider_id": "",
+        }
+        self.assertFalse(is_provider_enabled_for_role(settings["providers"][0], "sql"))
+        self.assertTrue(is_provider_enabled_for_role(settings["providers"][0], "text"))
+        self.assertEqual(resolve_role_provider_id(settings, "sql"), "p_coder")
+        self.assertEqual(resolve_role_provider_id(settings, "text"), "p_llama")
+
+    def test_unload_all_ollama_models(self) -> None:
+        from app.ai.standalone import unload_all_ollama_models
+
+        with (
+            patch("app.ai.standalone.list_running_ollama_models", return_value=[{"name": "llama3.2:3b", "size_gb": 2.0}]),
+            patch("app.ai.standalone.unload_ollama_model", return_value={"ok": True, "model": "llama3.2:3b"}) as mock_unload,
+        ):
+            res = unload_all_ollama_models()
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["unloaded"], ["llama3.2:3b"])
+        mock_unload.assert_called_once_with("llama3.2:3b", base_url="http://127.0.0.1:11434")
+
 
 if __name__ == "__main__":
     unittest.main()
