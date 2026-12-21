@@ -512,12 +512,13 @@ function renderGroupCardsHtml(g, itemCounterObj) {
 }
 
 function buildSectionInnerHtml(g, itemCounterObj) {
-  const isTruncated = Boolean(g.truncated);
+  const isTruncated = Boolean(g.truncated) || Boolean(g.total_count && g.total_count > g.items.length);
   let inner = '';
   if (isTruncated) {
-    const limitText = (g.total_count && g.total_count > g.items.length)
-      ? `Trovati ${g.total_count} risultati totali: visualizzabili i primi ${g.items.length}.`
-      : `Trovati più risultati: visualizzabili i primi ${g.items.length}.`;
+    const totalLabel = (g.total_count && g.total_count > g.items.length)
+      ? `${g.total_count}`
+      : `${g.items.length}+`;
+    const limitText = `Visualizzati i primi ${g.items.length} di ${totalLabel} risultati. I risultati completi si possono scaricare dai pulsanti di esportazione qui sopra.`;
     inner += `<div class="section-limit-note"><span>${escHtml(limitText)}</span><button type="button" class="btn-std section-show-all-btn" onclick="showAllCategoryResults(this, '${escHtml(g.field)}')">Mostra tutti</button></div>`;
   }
   inner += renderGroupCardsHtml(g, itemCounterObj);
@@ -609,23 +610,20 @@ async function performExportRequest(payload, statusElId) {
 
 window.exportResults = async function(fmt) {
   if (!lastSearchGroups || lastSearchGroups.length === 0) return;
-  let groupsToExport = lastSearchGroups;
-  const hasTruncated = lastSearchGroups.some(g => Boolean(g.truncated));
-  if (hasTruncated) {
-    const st = document.getElementById('exportListStatus');
-    if (st) st.textContent = 'Caricamento risultati completi...';
-    try {
-      const p = new URLSearchParams(lastSearchParamsStr);
-      p.set('show_all', '1');
-      const resp = await fetch(lastSearchEndpoint + p.toString());
-      const data = await resp.json();
-      if (resp.ok && data.groups && data.groups.length > 0) {
-        groupsToExport = data.groups;
-      }
-    } catch { /* fallback to current groups */ }
-  }
+  const st = document.getElementById('exportListStatus');
+  if (st) st.textContent = 'Preparazione esportazione completa...';
+  const filters = {};
+  new URLSearchParams(lastSearchParamsStr).forEach((v, k) => { filters[k] = v; });
   await performExportRequest(
-    { format: fmt, mode: 'list', query: lastQuery, groups: groupsToExport },
+    {
+      format: fmt,
+      mode: 'list',
+      query: lastQuery,
+      source: lastSearchSource,
+      filters,
+      export_all: true,
+      groups: lastSearchGroups,
+    },
     'exportListStatus',
   );
 };

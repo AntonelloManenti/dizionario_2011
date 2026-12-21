@@ -99,6 +99,7 @@ def search_omdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
 
     flt = filters or {}
     show_all = str(flt.get("show_all") or "").strip().lower() in ("1", "true", "yes")
+    export_all = str(flt.get("export_all") or "").strip().lower() in ("1", "true", "yes")
     allowed_fields = _parse_allowed_fields(flt.get("fields"))
     fields_restricted = allowed_fields != VALID_TMDB_SEARCH_FIELDS
 
@@ -140,25 +141,30 @@ def search_omdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
     except ValueError:
         total_api = len(raw_items)
 
-    if show_all and total_api > 10:
-        max_pages = min((total_api + 9) // 10, 5)
-        for pg in range(2, max_pages + 1):
+    max_pages = 10 if export_all else 5
+    if (show_all or export_all) and total_api > 10:
+        limit_pages = min((total_api + 9) // 10, max_pages)
+        for pg in range(2, limit_pages + 1):
             try:
                 more = _omdb_get({**search_params, "page": pg}, key)
                 if more.get("Response") == "True":
                     raw_items.extend(more.get("Search") or [])
             except Exception:
                 break
-        raw_items = raw_items[:50]
+        if not export_all:
+            raw_items = raw_items[:50]
 
     if not raw_items:
         return {"groups": []}
 
     items: list[dict[str, Any]] = []
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        futs = [pool.submit(_safe_omdb_detail, stub, key) for stub in raw_items]
-        for fut in futs:
-            items.append(fut.result())
+    if len(raw_items) <= 50:
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futs = [pool.submit(_safe_omdb_detail, stub, key) for stub in raw_items]
+            for fut in futs:
+                items.append(fut.result())
+    else:
+        items = [_normalize_omdb_movie(stub) for stub in raw_items]
 
     if fields_restricted:
         q_low = q.lower()
@@ -168,15 +174,19 @@ def search_omdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
         return {"groups": []}
 
     truncated = (not fields_restricted) and (total_api > len(items))
+    api_limit_note = ""
+    if export_all and total_api > len(items):
+        api_limit_note = f"Nota API OMDb: recuperati {len(items)} risultati su {total_api} totali (limite paginazione esportazione: {max_pages} pagine da 10 risultati)."
 
     return {
+        "api_limit_note": api_limit_note,
         "groups": [
             {
                 "field": "titolo_it",
                 "label": "Risultati (OMDb)",
                 "color": "#0284c7",
                 "items": items,
-                "limit": 50 if show_all else 10,
+                "limit": len(items) if export_all else (50 if show_all else 10),
                 "total_count": total_api if truncated else len(items),
                 "truncated": truncated,
             }

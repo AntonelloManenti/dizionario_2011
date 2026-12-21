@@ -361,9 +361,49 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     fmt = str(data.get("format") or "").strip().lower()
                     mode = str(data.get("mode") or "list").strip().lower()
                     query = str(data.get("query") or "")
+                    source = str(data.get("source") or "local").strip().lower()
+                    export_all = bool(data.get("export_all", False))
+                    filters = data.get("filters") if isinstance(data.get("filters"), dict) else None
                     groups = data.get("groups") if isinstance(data.get("groups"), list) else None
                     film = data.get("film") if isinstance(data.get("film"), dict) else None
-                    content, mime, filename = generate_export_bytes(fmt, mode, query=query, groups=groups, film=film)
+                    api_limit_note = ""
+
+                    if mode == "list" and export_all and filters is not None:
+                        if source == "tmdb":
+                            settings = load_settings(ctx.settings_path)
+                            tmdb_res = search_tmdb(
+                                query or str(filters.get("q") or ""),
+                                settings.get("tmdb_api_key", ""),
+                                filters={**filters, "show_all": "1", "export_all": "1"},
+                            )
+                            if tmdb_res.get("groups"):
+                                groups = tmdb_res["groups"]
+                            api_limit_note = str(tmdb_res.get("api_limit_note") or "")
+                        elif source == "omdb":
+                            settings = load_settings(ctx.settings_path)
+                            omdb_res = search_omdb(
+                                query or str(filters.get("q") or ""),
+                                settings.get("omdb_api_key", ""),
+                                filters={**filters, "show_all": "1", "export_all": "1"},
+                            )
+                            if omdb_res.get("groups"):
+                                groups = omdb_res["groups"]
+                            api_limit_note = str(omdb_res.get("api_limit_note") or "")
+                        else:
+                            full_params = {**filters, "show_all": "1"}
+                            if query and not full_params.get("q"):
+                                full_params["q"] = query
+                            groups = search_films(ctx.db_path, full_params, readonly=True)
+
+                    content, mime, filename = generate_export_bytes(
+                        fmt,
+                        mode,
+                        query=query,
+                        groups=groups,
+                        film=film,
+                        source=source,
+                        api_limit_note=api_limit_note,
+                    )
                 except Exception as exc:
                     self._send_json({"ok": False, "error": str(exc)}, 400)
                     return
@@ -595,9 +635,49 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     fmt = str(data.get("format") or "").strip().lower()
                     mode = str(data.get("mode") or "list").strip().lower()
                     query = str(data.get("query") or "")
+                    source = str(data.get("source") or "local").strip().lower()
+                    export_all = bool(data.get("export_all", False))
+                    filters = data.get("filters") if isinstance(data.get("filters"), dict) else None
                     groups = data.get("groups") if isinstance(data.get("groups"), list) else None
                     film = data.get("film") if isinstance(data.get("film"), dict) else None
-                    content, mime, filename = generate_export_bytes(fmt, mode, query=query, groups=groups, film=film)
+                    api_limit_note = ""
+
+                    if mode == "list" and export_all and filters is not None:
+                        if source == "tmdb":
+                            settings = load_settings(ctx.settings_path)
+                            tmdb_res = search_tmdb(
+                                query or str(filters.get("q") or ""),
+                                settings.get("tmdb_api_key", ""),
+                                filters={**filters, "show_all": "1", "export_all": "1"},
+                            )
+                            if tmdb_res.get("groups"):
+                                groups = tmdb_res["groups"]
+                            api_limit_note = str(tmdb_res.get("api_limit_note") or "")
+                        elif source == "omdb":
+                            settings = load_settings(ctx.settings_path)
+                            omdb_res = search_omdb(
+                                query or str(filters.get("q") or ""),
+                                settings.get("omdb_api_key", ""),
+                                filters={**filters, "show_all": "1", "export_all": "1"},
+                            )
+                            if omdb_res.get("groups"):
+                                groups = omdb_res["groups"]
+                            api_limit_note = str(omdb_res.get("api_limit_note") or "")
+                        else:
+                            full_params = {**filters, "show_all": "1"}
+                            if query and not full_params.get("q"):
+                                full_params["q"] = query
+                            groups = search_films(ctx.db_path, full_params, readonly=True)
+
+                    content, mime, filename = generate_export_bytes(
+                        fmt,
+                        mode,
+                        query=query,
+                        groups=groups,
+                        film=film,
+                        source=source,
+                        api_limit_note=api_limit_note,
+                    )
                 except Exception as exc:
                     self._send_json({"ok": False, "error": str(exc)}, 400)
                     return

@@ -37,7 +37,11 @@ class TestExporter(unittest.TestCase):
         wb = load_workbook(io.BytesIO(xlsx_bytes))
         ws = wb.active
         self.assertIn('Stai cercando: "dolce"', str(ws.cell(row=1, column=1).value))
-        self.assertEqual(ws.cell(row=5, column=1).value, "La dolce vita")
+        self.assertEqual(ws.cell(row=3, column=1).value, "Categoria")
+        self.assertEqual(ws.cell(row=4, column=1).value, "Titolo")
+        self.assertEqual(ws.cell(row=4, column=2).value, "La dolce vita")
+        self.assertEqual(ws.freeze_panes, "A4")
+        self.assertTrue(ws.auto_filter.ref)
 
         pdf_bytes, pdf_mime, pdf_name = generate_export_bytes("pdf", "list", query="dolce", groups=groups)
         self.assertEqual(pdf_mime, "application/pdf")
@@ -48,7 +52,12 @@ class TestExporter(unittest.TestCase):
         self.assertTrue(docx_name.endswith(".docx"))
         self.assertIn("wordprocessingml", docx_mime)
         doc = Document(io.BytesIO(docx_bytes))
-        full_text = "\n".join(p.text for p in doc.paragraphs)
+        table_text = "\n".join(
+            cell.text for tbl in doc.tables for row in tbl.rows for cell in row.cells
+        )
+        full_text = "\n".join(p.text for p in doc.paragraphs) + "\n" + table_text
+        self.assertIn("IL MESTOLO 2011", full_text)
+        self.assertIn("Trovato nel titolo (1)", full_text)
         self.assertIn("Federico Fellini", full_text)
 
     def test_export_single_film_all_formats(self) -> None:

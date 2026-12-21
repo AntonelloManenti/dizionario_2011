@@ -205,25 +205,30 @@ def _discover_tmdb(query: str, api_key: str, filters: dict[str, Any]) -> dict[st
             params["with_people"] = str(pid)
 
     show_all = str(filters.get("show_all") or "").strip().lower() in ("1", "true", "yes")
+    export_all = str(filters.get("export_all") or "").strip().lower() in ("1", "true", "yes")
     disc_res = _tmdb_get("/discover/movie", api_key, params)
     all_raw = list(disc_res.get("results") or [])
     total_pages = int(disc_res.get("total_pages") or 1)
-    if show_all and total_pages > 1:
-        for pg in range(2, min(total_pages, 3) + 1):
+    max_pages = 10 if export_all else (3 if show_all else 1)
+    if (show_all or export_all) and total_pages > 1:
+        for pg in range(2, min(total_pages, max_pages) + 1):
             try:
                 more = _tmdb_get("/discover/movie", api_key, {**params, "page": pg})
                 all_raw.extend(more.get("results") or [])
             except Exception:
                 break
-    raw_movies = all_raw[:60] if show_all else all_raw[:20]
+    raw_movies = all_raw if export_all else (all_raw[:60] if show_all else all_raw[:20])
     if not raw_movies:
         return {"groups": []}
 
     enriched: list[dict[str, Any]] = []
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        futs = [pool.submit(_safe_movie_detail, m, api_key) for m in raw_movies if m.get("id")]
-        for fut in futs:
-            enriched.append(fut.result())
+    if len(raw_movies) <= 60:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            futs = [pool.submit(_safe_movie_detail, m, api_key) for m in raw_movies if m.get("id")]
+            for fut in futs:
+                enriched.append(fut.result())
+    else:
+        enriched = [_normalize_tmdb_movie(m) for m in raw_movies]
 
     q_low = (query or "").strip().lower()
     allowed_fields = _parse_allowed_fields(filters.get("fields"))
@@ -235,14 +240,18 @@ def _discover_tmdb(query: str, api_key: str, filters: dict[str, Any]) -> dict[st
 
     total_api = int(disc_res.get("total_results") or len(all_raw))
     truncated = (not q_low) and (total_api > len(enriched))
+    api_limit_note = ""
+    if export_all and total_api > len(enriched):
+        api_limit_note = f"Nota API TMDB: recuperati {len(enriched)} risultati su {total_api} totali (limite massimo di paginazione TMDB per esportazione: {max_pages} pagine)."
     return {
+        "api_limit_note": api_limit_note,
         "groups": [
             {
                 "field": "discover",
                 "label": "Risultati (TMDB)",
                 "color": "#2563eb",
                 "items": enriched,
-                "limit": 60 if show_all else 20,
+                "limit": len(enriched) if export_all else (60 if show_all else 20),
                 "total_count": total_api if truncated else len(enriched),
                 "truncated": truncated,
             }
@@ -311,6 +320,7 @@ def search_tmdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
 
     flt = filters or {}
     show_all = str(flt.get("show_all") or "").strip().lower() in ("1", "true", "yes")
+    export_all = str(flt.get("export_all") or "").strip().lower() in ("1", "true", "yes")
     allowed_fields = _parse_allowed_fields(flt.get("fields"))
     fields_restricted = allowed_fields != VALID_TMDB_SEARCH_FIELDS
     has_filters = any(
@@ -352,14 +362,15 @@ def search_tmdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
 
     all_raw_movies = list(movie_res.get("results") or [])
     movie_total_pages = int(movie_res.get("total_pages") or 1)
-    if show_all and movie_total_pages > 1:
-        for pg in range(2, min(movie_total_pages, 3) + 1):
+    max_pages = 10 if export_all else (3 if show_all else 1)
+    if (show_all or export_all) and movie_total_pages > 1:
+        for pg in range(2, min(movie_total_pages, max_pages) + 1):
             try:
                 more = _tmdb_get("/search/movie", key, {"query": q, "include_adult": "false", "page": pg})
                 all_raw_movies.extend(more.get("results") or [])
             except Exception:
                 break
-    raw_movies = all_raw_movies[:60] if show_all else all_raw_movies[:15]
+    raw_movies = all_raw_movies if export_all else (all_raw_movies[:60] if show_all else all_raw_movies[:15])
     raw_people = (person_res.get("results") or [])[:3]
 
     person_movie_stubs: list[dict[str, Any]] = []
@@ -390,9 +401,9 @@ def search_tmdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
             reverse=True,
         )
         total_person_movies = len(person_movie_stubs)
-        person_movie_stubs = person_movie_stubs[:60] if show_all else person_movie_stubs[:15]
+        person_movie_stubs = person_movie_stubs if export_all else (person_movie_stubs[:60] if show_all else person_movie_stubs[:15])
 
-    # Enrich all unique stubs in parallel to include runtime, director, cast, and overview
+    # Enrich unique stubs in parallel (skip slow per-movie fetch on very large exports)
     all_stubs_by_id: dict[int, dict[str, Any]] = {}
     for m in raw_movies + person_movie_stubs:
         mid = m.get("id")
@@ -401,10 +412,14 @@ def search_tmdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
 
     enriched_by_id: dict[int, dict[str, Any]] = {}
     if all_stubs_by_id:
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            futs = {mid: pool.submit(_safe_movie_detail, stub, key) for mid, stub in all_stubs_by_id.items()}
-            for mid, fut in futs.items():
-                enriched_by_id[mid] = fut.result()
+        if len(all_stubs_by_id) <= 60:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                futs = {mid: pool.submit(_safe_movie_detail, stub, key) for mid, stub in all_stubs_by_id.items()}
+                for mid, fut in futs.items():
+                    enriched_by_id[mid] = fut.result()
+        else:
+            for mid, stub in all_stubs_by_id.items():
+                enriched_by_id[mid] = _normalize_tmdb_movie(stub)
 
     movie_items = [enriched_by_id[int(m["id"])] for m in raw_movies if m.get("id") and int(m["id"]) in enriched_by_id]
     person_items = [
@@ -447,7 +462,13 @@ def search_tmdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
             "truncated": person_truncated,
         })
 
-    return {"groups": groups}
+    api_limit_note = ""
+    if export_all:
+        total_movies_api = int(movie_res.get("total_results") or len(all_raw_movies))
+        if movie_items and total_movies_api > len(movie_items):
+            api_limit_note = f"Nota API TMDB: recuperati {len(movie_items)} titoli su {total_movies_api} totali (limite paginazione esportazione: {max_pages} pagine)."
+
+    return {"groups": groups, "api_limit_note": api_limit_note}
 
 
 def gather_tmdb_context_for_ai(
