@@ -904,35 +904,46 @@ def validate_readonly_sql(raw_sql: str) -> str:
     return cleaned
 
 
-def get_schema_for_text_to_sql(db_path: Path) -> str:
-    """Return exact SQLite schema and 2 sample rows (read-only) for Text-to-SQL."""
-    schema_lines = [
-        "Tabella `films`: id (INTEGER), titolo_it (TEXT), stelle (REAL), titolo_orig (TEXT), "
-        "paese (TEXT), anno (INTEGER), colore (TEXT), durata_min (INTEGER), regista (TEXT), "
-        '"cast" (TEXT), recensione (TEXT), editato (INTEGER), verificato (INTEGER), verificato_fonte (TEXT).',
-        "Indice virtuale FTS5 `films_fts` (content='films', content_rowid='id'): "
-        'titolo_it, titolo_orig, regista, "cast", recensione, paese, anno.',
-    ]
+def get_schema_for_text_to_sql(db_path: Path, *, compact: bool = False) -> str:
+    """Return exact SQLite CREATE TABLE statements (max 2-3 tables) for Text-to-SQL."""
+    schema_lines: list[str] = []
     if db_path.is_file():
         conn = sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True)
         conn.row_factory = sqlite3.Row
         try:
             cur = conn.cursor()
             cur.execute(
-                'SELECT id, titolo_it, stelle, titolo_orig, paese, anno, colore, durata_min, regista, "cast", recensione '
-                "FROM films WHERE titolo_it IS NOT NULL AND regista IS NOT NULL LIMIT 2"
+                "SELECT name, sql FROM sqlite_master "
+                "WHERE type='table' AND name IN ('films', 'films_fts') AND sql IS NOT NULL "
+                "ORDER BY CASE name WHEN 'films' THEN 0 ELSE 1 END"
             )
-            samples = []
-            for r in cur.fetchall():
-                d = dict(r)
-                d["recensione"] = _truncate_clean(d.get("recensione"), 120)
-                samples.append(d)
-            if samples:
-                import json
+            for row in cur.fetchall():
+                schema_lines.append(f"{row['sql'].strip()};")
 
-                schema_lines.append("Esempi di righe:\n" + json.dumps(samples, ensure_ascii=False))
+            if not compact:
+                cur.execute(
+                    'SELECT id, titolo_it, stelle, titolo_orig, paese, anno, colore, durata_min, regista, "cast", recensione '
+                    "FROM films WHERE titolo_it IS NOT NULL AND regista IS NOT NULL LIMIT 2"
+                )
+                samples = []
+                for r in cur.fetchall():
+                    d = dict(r)
+                    d["recensione"] = _truncate_clean(d.get("recensione"), 120)
+                    samples.append(d)
+                if samples:
+                    import json
+
+                    schema_lines.append("Esempi di righe:\n" + json.dumps(samples, ensure_ascii=False))
         finally:
             conn.close()
+
+    if not schema_lines:
+        schema_lines = [
+            "CREATE TABLE films (id INTEGER PRIMARY KEY, titolo_it TEXT, stelle REAL, titolo_orig TEXT, "
+            'paese TEXT, anno INTEGER, colore TEXT, durata_min INTEGER, regista TEXT, "cast" TEXT, '
+            "recensione TEXT, editato INTEGER DEFAULT 0, verificato INTEGER DEFAULT 0, verificato_fonte TEXT);",
+            "CREATE VIRTUAL TABLE films_fts USING fts5(titolo_it, titolo_orig, regista, \"cast\", recensione, paese, anno);",
+        ]
     return "\n".join(schema_lines)
 
 

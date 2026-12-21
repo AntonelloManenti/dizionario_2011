@@ -8,9 +8,11 @@
 - `app/wiki.py` — verifica diretta Wikipedia IT / Wikidata e fonti opzionali OMDb/TMDB.
 - `app/tmdb.py` — ricerca live e dettagli film/persone tramite API TMDB v3.
 - `app/updater.py` — auto-update da GitHub Releases (`latest.json`, SHA-256, preserva DB).
-- `app/ai/discovery.py` — discovery modelli locali (Ollama/LM Studio) senza avvio in RAM.
-- `app/ai/providers.py` — chiamate multi-provider cloud/locali con catena di fallback.
-- `app/ai/prompts.py` — prompt chat read-only DB e diff assistito in Edit (blocca `stelle`).
+- `app/ai/discovery.py` — discovery modelli locali (Ollama/LM Studio/Colibri) senza avvio in RAM.
+- `app/ai/hardware.py` — analisi hardware OS/RAM/CPU, gate di sistema e profili consigliati.
+- `app/ai/standalone.py` — wrapper `llama.cpp` (GGUF) e gestione installazione/rimozione locale.
+- `app/ai/providers.py` — chiamate multi-provider cloud/locali con ruoli SQL/Testo e fallback.
+- `app/ai/prompts.py` — prompt riformulazione, DBA Text-to-SQL, analisi testo e diff Edit.
 - `app/ui/index.html`, `app/ui/styles.css`, `app/ui/app.js` — UI unificata (ricerca, scheda, Edit, Wizard, Impostazioni, Chat, Diff).
 - `assets/icon.png`, `assets/icon.ico`, `assets/icon.icns` — icona dell'app (`Mereghetti 2011`).
 - `tests/test_db.py`, `tests/test_wiki.py`, `tests/test_ai.py`, `tests/test_updater.py`, `tests/test_tmdb.py` — test unitari leggeri.

@@ -9,12 +9,20 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+from app.ai.standalone import find_llama_cpp_binary, list_standalone_gguf_models
 from app.config import get_ssl_context
 
 DEFAULT_LOCAL_ENDPOINTS = [
-    {"engine": "ollama", "label": "Ollama", "url": "http://127.0.0.1:11434"},
-    {"engine": "openai_compat", "label": "LM Studio / Local OpenAI", "url": "http://127.0.0.1:1234"},
+    {"id": "ollama", "engine": "ollama", "label": "Ollama", "url": "http://127.0.0.1:11434"},
+    {"id": "lmstudio", "engine": "openai_compat", "label": "LM Studio", "url": "http://127.0.0.1:1234"},
 ]
+
+
+def _infer_model_role(model_name: str) -> str:
+    low = (model_name or "").lower()
+    if any(k in low for k in ("coder", "sqlcoder", "codellama", "deepseek-coder", "starcoder")):
+        return "sql"
+    return "both"
 
 
 def _fetch_json(url: str, timeout: float = 1.5) -> dict[str, Any]:
@@ -23,51 +31,128 @@ def _fetch_json(url: str, timeout: float = 1.5) -> dict[str, Any]:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def discover_local_models(endpoints: list[dict[str, str]] | None = None) -> list[dict[str, Any]]:
-    """Query local AI runtimes for available models without loading them into RAM."""
-    targets = endpoints or DEFAULT_LOCAL_ENDPOINTS
+def _build_local_targets(
+    endpoints: list[dict[str, str]] | None = None,
+    settings: dict[str, Any] | None = None,
+) -> list[dict[str, str]]:
+    if endpoints is not None:
+        return list(endpoints)
+    targets = [dict(t) for t in DEFAULT_LOCAL_ENDPOINTS]
+    colibri_url = ((settings or {}).get("local_engines") or {}).get("colibri_url", "").strip()
+    if colibri_url:
+        targets.append({"id": "colibri", "engine": "openai_compat", "label": "Colibri", "url": colibri_url})
+    return targets
+
+
+def discover_local_environment(
+    endpoints: list[dict[str, str]] | None = None,
+    settings: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Query local AI runtimes (Ollama, LM Studio, Colibri, standalone GGUF) without loading models."""
+    targets = _build_local_targets(endpoints, settings)
     discovered: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    engines_status: list[dict[str, Any]] = []
 
     for target in targets:
         engine = target["engine"]
         base_url = target["url"].rstrip("/")
+        label = target.get("label", engine)
+        tid = target.get("id", engine)
+        reachable = False
+        count_for_engine = 0
         try:
             if engine == "ollama":
                 data = _fetch_json(f"{base_url}/api/tags")
+                reachable = True
                 for item in data.get("models", []):
                     name = item.get("name") or item.get("model")
-                    if name:
-                        discovered.append(
-                            {
-                                "id": f"local:ollama:{name}",
-                                "name": f"Ollama ({name})",
-                                "kind": "local",
-                                "engine": "ollama",
-                                "endpoint": base_url,
-                                "model": name,
-                                "size_bytes": item.get("size", 0),
-                            }
-                        )
+                    if not name:
+                        continue
+                    mid = f"local:ollama:{name}"
+                    if mid in seen_ids:
+                        continue
+                    seen_ids.add(mid)
+                    count_for_engine += 1
+                    discovered.append(
+                        {
+                            "id": mid,
+                            "name": f"Ollama ({name})",
+                            "kind": "local",
+                            "engine": "ollama",
+                            "endpoint": base_url,
+                            "model": name,
+                            "role": _infer_model_role(name),
+                            "size_bytes": item.get("size", 0),
+                        }
+                    )
             elif engine == "openai_compat":
                 data = _fetch_json(f"{base_url}/v1/models")
+                reachable = True
                 for item in data.get("data", []):
-                    mid = item.get("id")
-                    if mid:
-                        discovered.append(
-                            {
-                                "id": f"local:openai_compat:{mid}",
-                                "name": f"{target.get('label', 'Local')} ({mid})",
-                                "kind": "local",
-                                "engine": "openai_compat",
-                                "endpoint": base_url,
-                                "model": mid,
-                                "size_bytes": 0,
-                            }
-                        )
+                    raw_id = item.get("id")
+                    if not raw_id:
+                        continue
+                    prefix = "colibri" if tid == "colibri" else "openai_compat"
+                    mid = f"local:{prefix}:{raw_id}"
+                    if mid in seen_ids:
+                        continue
+                    seen_ids.add(mid)
+                    count_for_engine += 1
+                    discovered.append(
+                        {
+                            "id": mid,
+                            "name": f"{label} ({raw_id})",
+                            "kind": "local",
+                            "engine": "openai_compat",
+                            "endpoint": base_url,
+                            "model": raw_id,
+                            "role": _infer_model_role(raw_id),
+                            "size_bytes": 0,
+                        }
+                    )
         except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
-            continue
+            reachable = False
 
-    return discovered
+        engines_status.append(
+            {
+                "id": tid,
+                "label": label,
+                "engine": engine,
+                "url": base_url,
+                "reachable": reachable,
+                "model_count": count_for_engine,
+            }
+        )
+
+    # Also include standalone GGUF models on disk
+    llama_bin = find_llama_cpp_binary()
+    standalone_models = list_standalone_gguf_models()
+    for sm in standalone_models:
+        if sm["id"] not in seen_ids:
+            seen_ids.add(sm["id"])
+            sm["role"] = _infer_model_role(sm["model"])
+            discovered.append(sm)
+    engines_status.append(
+        {
+            "id": "llama_cpp",
+            "label": "Standalone llama.cpp (GGUF)",
+            "engine": "llama_cpp",
+            "url": llama_bin or "",
+            "reachable": bool(llama_bin),
+            "model_count": len(standalone_models),
+        }
+    )
+
+    return {"models": discovered, "engines": engines_status}
+
+
+def discover_local_models(
+    endpoints: list[dict[str, str]] | None = None,
+    settings: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Query local AI runtimes for available models without loading them into RAM."""
+    return discover_local_environment(endpoints=endpoints, settings=settings)["models"]
 
 
 def find_new_local_models(
@@ -76,8 +161,18 @@ def find_new_local_models(
 ) -> list[dict[str, Any]]:
     """Return local models not yet present in saved providers or ignored list."""
     known_ids = {p.get("id") for p in settings.get("providers", [])}
+    known_pairs = {
+        (p.get("engine"), (p.get("endpoint") or "").rstrip("/"), p.get("model"))
+        for p in settings.get("providers", [])
+        if p.get("kind") == "local"
+    }
     ignored_ids = set(settings.get("ignored_local_models", []))
-    return [m for m in discovered if m["id"] not in known_ids and m["id"] not in ignored_ids]
+    out: list[dict[str, Any]] = []
+    for m in discovered:
+        pair = (m.get("engine"), (m.get("endpoint") or "").rstrip("/"), m.get("model"))
+        if m["id"] not in known_ids and m["id"] not in ignored_ids and pair not in known_pairs:
+            out.append(m)
+    return out
 
 
 _CLOUD_FALLBACK_DEFAULTS: dict[str, dict[str, Any]] = {

@@ -230,7 +230,7 @@ class TestDatabase(unittest.TestCase):
             db = Path(tmp) / "ro.db"
             _create_sample_db(db)
             schema = get_schema_for_text_to_sql(db)
-            self.assertIn("Tabella `films`", schema)
+            self.assertIn("CREATE TABLE films", schema)
             res = execute_readonly_sql(db, "SELECT anno, titolo_it, stelle FROM films WHERE regista LIKE '%Fellini%'")
             self.assertEqual(res["row_count"], 1)
             self.assertEqual(res["rows"][0]["titolo_it"], "La dolce vita")

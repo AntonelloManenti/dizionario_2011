@@ -9,6 +9,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+from app.ai.standalone import call_llama_cpp
 from app.config import get_ssl_context
 
 
@@ -98,15 +99,32 @@ def call_single_provider_meta(
     if engine == "ollama":
         base = endpoint or "http://127.0.0.1:11434"
         msgs = ([{"role": "system", "content": system_prompt}] if system_prompt else []) + messages
+        payload_ollama: dict[str, Any] = {"model": model, "messages": msgs, "stream": False}
+        ctx_len = int(provider.get("context_length") or 0)
+        if ctx_len > 0:
+            payload_ollama["options"] = {"num_ctx": ctx_len}
         data = _post_json(
             f"{base}/api/chat",
-            {"model": model, "messages": msgs, "stream": False},
+            payload_ollama,
             headers={},
             timeout=90.0,
         )
         content = data.get("message", {}).get("content", "")
         if not content:
             raise ProviderError("Risposta vuota da Ollama.")
+        return {"text": content, "web_sources": []}
+
+    if engine == "llama_cpp":
+        ctx_len = int(provider.get("context_length") or 2048)
+        try:
+            content = call_llama_cpp(
+                endpoint or model,
+                messages,
+                system_prompt=system_prompt,
+                context_length=ctx_len,
+            )
+        except Exception as exc:
+            raise ProviderError(str(exc)) from exc
         return {"text": content, "web_sources": []}
 
     if engine == "gemini":
@@ -189,6 +207,32 @@ def call_single_provider(
     return call_single_provider_meta(provider, messages, system_prompt)["text"]
 
 
+def resolve_role_provider_id(
+    settings: dict[str, Any],
+    role: str,
+    explicit_id: str | None = None,
+) -> str | None:
+    """Resolve the active provider ID for a specific role ('sql' or 'text')."""
+    enabled = [p for p in settings.get("providers", []) if p.get("enabled", True)]
+    if not enabled:
+        return None
+    enabled_ids = {p["id"] for p in enabled}
+
+    if explicit_id and explicit_id in enabled_ids:
+        return explicit_id
+
+    role_key = "sql_provider_id" if role == "sql" else "text_provider_id"
+    configured = str(settings.get(role_key) or "").strip()
+    if configured and configured in enabled_ids:
+        return configured
+
+    for p in enabled:
+        p_role = (p.get("role") or "both").lower()
+        if p_role in (role, "both"):
+            return p["id"]
+    return enabled[0]["id"]
+
+
 def call_with_fallback(
     settings: dict[str, Any],
     primary_provider_id: str | None,
@@ -197,18 +241,31 @@ def call_with_fallback(
     caller: Any = call_single_provider,
     cancel_event: threading.Event | None = None,
     enable_web_search: bool = False,
+    *,
+    role: str | None = None,
+    context_length: int | None = None,
 ) -> dict[str, Any]:
     """Call primary provider and automatically fall back along configured fallback_order."""
     enabled = {p["id"]: p for p in settings.get("providers", []) if p.get("enabled", True)}
     if not enabled:
         return {"ok": False, "error": "Nessun provider AI abilitato.", "attempts": []}
 
+    effective_primary = (
+        resolve_role_provider_id(settings, role, primary_provider_id)
+        if role
+        else primary_provider_id
+    )
+
     ordered_ids: list[str] = []
-    if primary_provider_id and primary_provider_id in enabled:
-        ordered_ids.append(primary_provider_id)
+    if effective_primary and effective_primary in enabled:
+        ordered_ids.append(effective_primary)
 
     for pid in settings.get("fallback_order", []):
         if pid in enabled and pid not in ordered_ids:
+            if role:
+                p_role = (enabled[pid].get("role") or "both").lower()
+                if p_role not in (role, "both"):
+                    continue
             ordered_ids.append(pid)
 
     for pid in enabled:
@@ -217,11 +274,14 @@ def call_with_fallback(
 
     attempts: list[dict[str, str]] = []
     first_name = enabled[ordered_ids[0]].get("name", ordered_ids[0])
+    ctx_override = int(context_length or settings.get("context_length") or 0)
 
     for idx, pid in enumerate(ordered_ids):
         if cancel_event is not None and cancel_event.is_set():
             return {"ok": False, "cancelled": True, "error": "Richiesta interrotta dall'utente.", "attempts": attempts}
-        prov = enabled[pid]
+        prov = dict(enabled[pid])
+        if ctx_override > 0 and not prov.get("context_length"):
+            prov["context_length"] = ctx_override
         try:
             web_sources: list[dict[str, str]] = []
             if enable_web_search and caller is call_single_provider:
