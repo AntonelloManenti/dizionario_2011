@@ -293,7 +293,7 @@ async function runSearch(keepScroll = false) {
         if (f.colore) metaParts.push(escHtml(f.colore));
         if (f.durata_min) metaParts.push(escHtml(f.durata_min + "'"));
 
-        html += `<article class="card" style="border-left-color:${g.color}" onclick="openModal('${key}')">`;
+        html += `<article class="card" style="border-left-color:${g.color}" onclick="openCardFromList('${key}')">`;
         html += `<div class="card-top"><h2 class="film-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2><div class="stars">${formatStars(f.stelle)}</div></div>`;
         if (metaParts.length) html += `<div class="meta">${metaParts.join(' &middot; ')}</div>`;
         if (f.regista) html += `<div class="meta"><strong>Regia:</strong> ${escHtml(f.regista)}</div>`;
@@ -361,7 +361,71 @@ function renderModalView(itemKey) {
   modal.classList.add('open');
   modal.scrollTop = 0;
 }
+window.openCardFromList = function(itemKey) {
+  const sel = window.getSelection ? window.getSelection().toString().trim() : '';
+  if (sel.length > 0) return;
+  renderModalView(itemKey);
+};
 window.openModal = renderModalView;
+
+function renderWikiPanel(itemKey) {
+  const panel = document.getElementById('wikiPanel');
+  const res = window._pendingWikiRes;
+  if (!panel || !res) return;
+
+  const comp = res.comparison || [];
+  const diffs = res.diffs || [];
+  const wdLink = res.wikidata_url ? ` &middot; <a href="${escHtml(res.wikidata_url)}" target="_blank" rel="noopener">Wikidata</a>` : '';
+
+  const rowsHtml = comp.map(c => {
+    if (c.status === 'diff') {
+      const idx = diffs.findIndex(d => d.field === c.field);
+      return `
+        <div class="diff-row">
+          <strong>${escHtml(c.label)}</strong>
+          <div><small>DB:</small> ${escHtml(c.db_value ?? '(vuoto)')}</div>
+          <div><small>${escHtml(res.source)}:</small> ${escHtml(c.online_value)}</div>
+          <button type="button" class="btn-save" onclick="applyWikiField('${itemKey}', ${idx})">Accetta</button>
+        </div>
+      `;
+    }
+    const badge = c.status === 'missing'
+      ? '<span style="color:#64748b;font-size:0.84rem;">Mancante online</span>'
+      : c.status === 'accepted'
+        ? '<span style="color:#16a34a;font-size:0.84rem;font-weight:700;">&#10003; Accettata</span>'
+        : '<span style="color:#16a34a;font-size:0.84rem;font-weight:700;">&#10003; Uguale</span>';
+    return `
+      <div class="diff-row">
+        <strong>${escHtml(c.label)}</strong>
+        <div><small>DB:</small> ${escHtml(c.db_value ?? '(vuoto)')}</div>
+        <div><small>Online:</small> ${escHtml(c.online_value ?? '(mancante)')}</div>
+        ${badge}
+      </div>
+    `;
+  }).join('');
+
+  const acceptAllBtn = diffs.length > 0
+    ? `<button type="button" class="btn-save" onclick="applyAllWiki('${itemKey}')">Accetta tutte</button>`
+    : '';
+
+  panel.innerHTML = `
+    <div class="sub-panel">
+      <h3>Confronto DB vs ${escHtml(res.source)} (<a href="${escHtml(res.url)}" target="_blank" rel="noopener">Wikipedia</a>${wdLink})</h3>
+      <p style="font-size:0.85rem;color:#475569;margin:0 0 8px;">Nota: recensione e stelle restano sempre invariate.</p>
+      ${rowsHtml}
+      <div class="modal-footer" style="margin-top:10px;padding-top:10px;">
+        <button type="button" class="btn-cancel" onclick="closeWikiPanel()">Chiudi</button>
+        ${acceptAllBtn}
+      </div>
+    </div>
+  `;
+}
+
+window.closeWikiPanel = function() {
+  window._pendingWikiRes = null;
+  const panel = document.getElementById('wikiPanel');
+  if (panel) panel.innerHTML = '';
+};
 
 window.verifyWikipedia = async function(itemKey) {
   const f = currentItemsMap[itemKey];
@@ -385,61 +449,12 @@ window.verifyWikipedia = async function(itemKey) {
       return;
     }
 
-    const comp = res.comparison || [];
-    const diffs = res.diffs || [];
-    const wdLink = res.wikidata_url ? ` &middot; <a href="${escHtml(res.wikidata_url)}" target="_blank" rel="noopener">Wikidata</a>` : '';
-
-    if (diffs.length === 0) {
+    window._pendingWikiRes = res;
+    if ((res.diffs || []).length === 0) {
       if (res.film) currentItemsMap[itemKey] = res.film;
       renderModalView(itemKey);
-      const p2 = document.getElementById('wikiPanel');
-      const compHtml = comp.map(c => {
-        const badge = c.status === 'missing'
-          ? '<span style="color:#64748b;">Mancante su Wikipedia/Wikidata</span>'
-          : '<span style="color:#16a34a;font-weight:700;">&#10003; Uguale</span>';
-        return `<div class="diff-row"><strong>${escHtml(c.label)}</strong><div><small>DB:</small> ${escHtml(c.db_value ?? '(vuoto)')}</div><div><small>Online:</small> ${escHtml(c.online_value ?? '(mancante)')}</div>${badge}</div>`;
-      }).join('');
-      p2.innerHTML = `<div class="sub-panel"><strong>Info verificate con ${escHtml(res.source)}</strong> &mdash; <a href="${escHtml(res.url)}" target="_blank" rel="noopener">Apri Wikipedia</a>${wdLink}${compHtml}</div>`;
-      return;
     }
-
-    let rowsHtml = comp.map(c => {
-      if (c.status === 'diff') {
-        const idx = diffs.findIndex(d => d.field === c.field);
-        return `
-          <div class="diff-row">
-            <strong>${escHtml(c.label)}</strong>
-            <div><small>DB:</small> ${escHtml(c.db_value ?? '(vuoto)')}</div>
-            <div><small>${escHtml(res.source)}:</small> ${escHtml(c.online_value)}</div>
-            <button type="button" class="btn-save" onclick="applyWikiField('${itemKey}', ${idx})">Accetta</button>
-          </div>
-        `;
-      }
-      const badge = c.status === 'missing'
-        ? '<span style="color:#64748b;font-size:0.84rem;">Mancante online</span>'
-        : '<span style="color:#16a34a;font-size:0.84rem;font-weight:700;">&#10003; Uguale</span>';
-      return `
-        <div class="diff-row">
-          <strong>${escHtml(c.label)}</strong>
-          <div><small>DB:</small> ${escHtml(c.db_value ?? '(vuoto)')}</div>
-          <div><small>Online:</small> ${escHtml(c.online_value ?? '(mancante)')}</div>
-          ${badge}
-        </div>
-      `;
-    }).join('');
-
-    window._pendingWikiRes = res;
-    panel.innerHTML = `
-      <div class="sub-panel">
-        <h3>Confronto DB vs ${escHtml(res.source)} (<a href="${escHtml(res.url)}" target="_blank" rel="noopener">Wikipedia</a>${wdLink})</h3>
-        <p style="font-size:0.85rem;color:#475569;margin:0 0 8px;">Nota: recensione e stelle restano sempre invariate.</p>
-        ${rowsHtml}
-        <div class="modal-footer" style="margin-top:10px;padding-top:10px;">
-          <button type="button" class="btn-cancel" onclick="document.getElementById('wikiPanel').innerHTML=''">Ignora</button>
-          <button type="button" class="btn-save" onclick="applyAllWiki('${itemKey}')">Accetta tutte</button>
-        </div>
-      </div>
-    `;
+    renderWikiPanel(itemKey);
   } catch (err) {
     panel.innerHTML = `<div class="sub-panel">Errore di rete: ${escHtml(err.message)}</div>`;
   }
@@ -459,15 +474,23 @@ window.applyWikiField = async function(itemKey, diffIdx) {
   const data = await r.json();
   if (data.ok && data.film) {
     currentItemsMap[itemKey] = data.film;
+    const compItem = (res.comparison || []).find(c => c.field === d.field);
+    if (compItem) {
+      compItem.status = 'accepted';
+      compItem.db_value = d.online_value;
+    }
     res.diffs.splice(diffIdx, 1);
     if (res.diffs.length === 0) {
-      await fetch('/api/mark-verified', {
+      const vr = await fetch('/api/mark-verified', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: f.id, fonte: res.source }),
       });
+      const vdata = await vr.json();
+      if (vdata.film) currentItemsMap[itemKey] = vdata.film;
     }
     renderModalView(itemKey);
+    renderWikiPanel(itemKey);
     runSearch(true);
   }
 };
@@ -494,7 +517,15 @@ window.applyAllWiki = async function(itemKey) {
     });
     const vdata = await vr.json();
     currentItemsMap[itemKey] = vdata.film || data.film;
+    for (const c of (res.comparison || [])) {
+      if (c.status === 'diff') {
+        c.status = 'accepted';
+        c.db_value = c.online_value;
+      }
+    }
+    res.diffs = [];
     renderModalView(itemKey);
+    renderWikiPanel(itemKey);
     runSearch(true);
   }
 };

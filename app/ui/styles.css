@@ -15,6 +15,11 @@
 
 * { box-sizing: border-box; }
 
+button {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 body {
   margin: 0;
   min-height: 100vh;
@@ -212,6 +217,8 @@ body {
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28);
   border-left: 6px solid var(--accent);
   cursor: pointer;
+  user-select: text;
+  -webkit-user-select: text;
   transition: transform 0.12s ease, box-shadow 0.12s ease;
 }
 .card:hover {
@@ -269,6 +276,8 @@ mark.search-highlight {
   margin: 20px auto;
   box-shadow: 0 25px 60px rgba(0, 0, 0, 0.55);
   position: relative;
+  user-select: text;
+  -webkit-user-select: text;
 }
 .modal-close {
   position: absolute;

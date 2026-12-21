@@ -466,7 +466,15 @@ def main() -> None:
 
     import webview
 
-    webview.create_window("Mereghetti 2011", url, width=1160, height=820, min_size=(860, 620), maximized=True)
+    webview.create_window(
+        "Mereghetti 2011",
+        url,
+        width=1160,
+        height=820,
+        min_size=(860, 620),
+        maximized=True,
+        text_select=True,
+    )
     webview.start()
     server.shutdown()
 
