@@ -14,15 +14,28 @@ from pathlib import Path
 from typing import Any
 
 from app import __version__
-from app.ai.discovery import discover_cloud_models, discover_local_models, find_new_local_models
+from app.ai.discovery import (
+    discover_cloud_models,
+    discover_local_environment,
+    discover_local_models,
+    find_new_local_models,
+)
+from app.ai.hardware import analyze_hardware
 from app.ai.prompts import (
     build_chat_system_prompt,
+    build_query_reformulation_prompts,
     build_sql_answer_prompts,
     build_text_to_sql_prompts,
     build_verify_prompt,
     parse_and_sanitize_ai_proposals,
 )
-from app.ai.providers import call_with_fallback
+from app.ai.providers import call_with_fallback, resolve_role_provider_id
+from app.ai.standalone import (
+    download_gguf_model,
+    pull_ollama_model,
+    remove_ollama_model,
+    remove_standalone_gguf_model,
+)
 from app.config import configure_ssl_environment, get_resource_root, load_settings, save_settings
 from app.tmdb import gather_tmdb_context_for_ai, get_tmdb_genres, get_tmdb_movie_detail, search_tmdb
 from app.db import (
@@ -150,8 +163,10 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/startup":
                 settings = load_settings(ctx.settings_path)
-                discovered = discover_local_models()
+                env = discover_local_environment(settings=settings)
+                discovered = env["models"]
                 new_models = find_new_local_models(discovered, settings) if settings.get("wizard_completed") else []
+                hw_info = analyze_hardware()
                 self._send_json(
                     {
                         "app_version": __version__,
@@ -159,8 +174,14 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         "settings": settings,
                         "discovered_local_models": discovered,
                         "new_local_models": new_models,
+                        "local_engines_status": env["engines"],
+                        "hardware": hw_info,
                     }
                 )
+                return
+
+            if path == "/api/ai/hardware":
+                self._send_json(analyze_hardware())
                 return
 
             if path == "/api/app-update/check":
@@ -216,9 +237,17 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/ai/discover":
                 settings = load_settings(ctx.settings_path)
-                discovered = discover_local_models()
+                env = discover_local_environment(settings=settings)
+                discovered = env["models"]
                 new_models = find_new_local_models(discovered, settings)
-                self._send_json({"discovered": discovered, "new_models": new_models})
+                self._send_json(
+                    {
+                        "discovered": discovered,
+                        "new_models": new_models,
+                        "engines": env["engines"],
+                        "hardware": analyze_hardware(),
+                    }
+                )
                 return
 
             if path == "/api/search":
@@ -351,9 +380,95 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self._send_json({"ok": True, "film": updated})
                 return
 
+            if path == "/api/ai/local-model/install":
+                mode = str(data.get("mode") or "ollama").lower()
+                model_tag = str(data.get("model") or "").strip()
+                endpoint = str(data.get("endpoint") or "http://127.0.0.1:11434").strip()
+                if mode == "ollama":
+                    if not model_tag:
+                        self._send_json({"ok": False, "error": "Tag modello Ollama mancante."}, 400)
+                        return
+                    res = pull_ollama_model(model_tag, base_url=endpoint)
+                    self._send_json(res, 200 if res.get("ok") else 502)
+                    return
+                if mode == "llama_cpp":
+                    gguf_url = str(data.get("gguf_url") or "").strip()
+                    filename = str(data.get("filename") or "").strip()
+                    if not gguf_url or not filename:
+                        self._send_json({"ok": False, "error": "URL GGUF o nome file mancante."}, 400)
+                        return
+                    try:
+                        saved_path = download_gguf_model(gguf_url, filename)
+                        self._send_json({"ok": True, "path": str(saved_path), "filename": saved_path.name})
+                    except Exception as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, 500)
+                    return
+                self._send_json({"ok": False, "error": f"Modalità installazione non supportata: {mode}"}, 400)
+                return
+
+            if path == "/api/ai/local-model/remove":
+                engine = str(data.get("engine") or "").lower()
+                model_name = str(data.get("model") or "").strip()
+                endpoint = str(data.get("endpoint") or "http://127.0.0.1:11434").strip()
+                if engine == "ollama":
+                    res = remove_ollama_model(model_name, base_url=endpoint)
+                    self._send_json(res, 200 if res.get("ok") else 502)
+                    return
+                if engine == "llama_cpp":
+                    removed = remove_standalone_gguf_model(model_name)
+                    self._send_json({"ok": removed, "model": model_name})
+                    return
+                self._send_json({"ok": True, "note": "Modello rimosso dalla configurazione."})
+                return
+
+            if path == "/api/ai/chat-reformulate":
+                settings = load_settings(ctx.settings_path)
+                question = str(data.get("question") or "").strip()
+                film_id = data.get("film_id")
+                sql_provider_id = resolve_role_provider_id(
+                    settings, "sql", data.get("sql_provider_id") or data.get("provider_id")
+                )
+                req_id = str(data.get("request_id") or f"ref-{threading.get_ident()}")
+                cancel_ev = ctx.register_ai_request(req_id)
+                try:
+                    if not question:
+                        self._send_json({"ok": False, "error": "Domanda vuota."}, 400)
+                        return
+                    hw_info = analyze_hardware()
+                    constraints = hw_info["recommendation"]["constraints"]
+                    compact_schema = bool(constraints.get("compact_schema", False))
+                    ctx_len = int(settings.get("context_length") or constraints.get("context_length") or 0)
+                    current_film = get_film_by_id(ctx.db_path, int(film_id)) if film_id else None
+                    schema_text = get_schema_for_text_to_sql(ctx.db_path, compact=compact_schema)
+                    ref_sys, ref_usr = build_query_reformulation_prompts(
+                        question, schema_text, current_film=current_film
+                    )
+                    ctx.set_chat_progress(req_id, "Riformulazione richiesta con Modello SQL...")
+                    res = call_with_fallback(
+                        settings,
+                        sql_provider_id,
+                        [{"role": "user", "content": ref_usr}],
+                        system_prompt=ref_sys,
+                        cancel_event=cancel_ev,
+                        role="sql",
+                        context_length=ctx_len,
+                    )
+                    if res.get("ok"):
+                        res["reformulation"] = res.get("text", "").strip()
+                    self._send_json(res)
+                finally:
+                    ctx.finish_ai_request(req_id)
+                return
+
             if path == "/api/ai/chat":
                 settings = load_settings(ctx.settings_path)
-                provider_id = data.get("provider_id")
+                explicit_pid = data.get("provider_id")
+                sql_provider_id = resolve_role_provider_id(
+                    settings, "sql", data.get("sql_provider_id") or explicit_pid
+                )
+                text_provider_id = resolve_role_provider_id(
+                    settings, "text", data.get("text_provider_id") or explicit_pid
+                )
                 messages = data.get("messages") or []
                 film_id = data.get("film_id")
                 active_source = str(data.get("search_source") or "local")
@@ -362,34 +477,45 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 req_id = str(data.get("request_id") or f"chat-{threading.get_ident()}")
                 cancel_ev = ctx.register_ai_request(req_id)
                 try:
-                    chosen_prov = next(
-                        (p for p in settings.get("providers", []) if p.get("id") == provider_id),
+                    chosen_sql_prov = next(
+                        (p for p in settings.get("providers", []) if p.get("id") == sql_provider_id),
                         None,
                     )
-                    is_local = (chosen_prov or {}).get("kind") == "local"
+                    chosen_text_prov = next(
+                        (p for p in settings.get("providers", []) if p.get("id") == text_provider_id),
+                        None,
+                    )
+                    is_local = (chosen_text_prov or chosen_sql_prov or {}).get("kind") == "local"
+                    hw_info = analyze_hardware()
+                    constraints = hw_info["recommendation"]["constraints"]
+                    compact_schema = bool(constraints.get("compact_schema", False))
+                    ctx_len = int(settings.get("context_length") or constraints.get("context_length") or 0)
                     ctx_limit = 10 if is_local else 20
                     rev_chars = 400 if is_local else 650
                     max_sql_chars = 6000 if is_local else 16000
 
                     current_film = get_film_by_id(ctx.db_path, int(film_id)) if film_id else None
-                    last_user_msg = ""
-                    for m in reversed(messages):
-                        if m.get("role") == "user":
-                            last_user_msg = str(m.get("content") or "")
-                            break
+                    last_user_msg = str(data.get("confirmed_question") or "").strip()
+                    if not last_user_msg:
+                        for m in reversed(messages):
+                            if m.get("role") == "user":
+                                last_user_msg = str(m.get("content") or "")
+                                break
 
                     # Step 1: Text-to-SQL (read-only) with max 1 retry, then deterministic fallback
-                    schema_text = get_schema_for_text_to_sql(ctx.db_path)
+                    schema_text = get_schema_for_text_to_sql(ctx.db_path, compact=compact_schema)
                     sql_res: dict[str, Any] | None = None
                     executed_sql = ""
                     failed_sql = ""
                     sql_err = ""
+                    used_sql_model = (chosen_sql_prov or {}).get("model", "")
+                    used_sql_provider = (chosen_sql_prov or {}).get("name", "")
 
                     for attempt_idx in range(2):
                         if cancel_ev.is_set():
                             self._send_json({"ok": False, "cancelled": True, "error": "Richiesta interrotta dall'utente."})
                             return
-                        ctx.set_chat_progress(req_id, "Analisi domanda e query sul database locale...")
+                        ctx.set_chat_progress(req_id, "Generazione query SQL con Modello SQL...")
                         sql_sys, sql_usr = build_text_to_sql_prompts(
                             last_user_msg,
                             schema_text,
@@ -399,16 +525,20 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         )
                         gen_res = call_with_fallback(
                             settings,
-                            provider_id,
+                            sql_provider_id,
                             [{"role": "user", "content": sql_usr}],
                             system_prompt=sql_sys,
                             cancel_event=cancel_ev,
+                            role="sql",
+                            context_length=ctx_len,
                         )
                         if gen_res.get("cancelled"):
                             self._send_json(gen_res)
                             return
                         if not gen_res.get("ok"):
                             break
+                        used_sql_model = gen_res.get("used_model") or used_sql_model
+                        used_sql_provider = gen_res.get("used_provider_name") or used_sql_provider
                         candidate_sql = gen_res.get("text", "")
                         try:
                             ctx.set_chat_progress(req_id, "Esecuzione ricerca su mereghetti_full.db...")
@@ -442,7 +572,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                             # Both found 0 rows; keep valid Text-to-SQL result
                             use_fallback_rag = False
 
-                    model_label = (chosen_prov or {}).get("model") or (chosen_prov or {}).get("name") or "AI"
+                    model_label = (chosen_text_prov or {}).get("model") or (chosen_text_prov or {}).get("name") or "AI"
                     web_note = " + ricerca Web" if allow_web_search else ""
 
                     if not use_fallback_rag and sql_res is not None:
@@ -455,7 +585,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                             active_source=active_source,
                             local_found_count=sql_res.get("row_count", 0) + (1 if current_film else 0),
                         )
-                        ctx.set_chat_progress(req_id, f"Generazione risposta con {model_label}{web_note}...")
+                        ctx.set_chat_progress(req_id, f"Analisi del testo con {model_label}{web_note}...")
                         ans_sys, ans_usr = build_sql_answer_prompts(
                             last_user_msg,
                             executed_sql,
@@ -467,14 +597,18 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         ans_messages = list(messages[:-1]) + [{"role": "user", "content": ans_usr}]
                         result = call_with_fallback(
                             settings,
-                            provider_id,
+                            text_provider_id,
                             ans_messages,
                             system_prompt=ans_sys,
                             cancel_event=cancel_ev,
                             enable_web_search=allow_web_search,
+                            role="text",
+                            context_length=ctx_len,
                         )
                         result["sql_mode"] = "text_to_sql"
                         result["executed_sql"] = executed_sql
+                        result["used_sql_model"] = used_sql_model
+                        result["used_sql_provider"] = used_sql_provider
                         result["db_context_count"] = sql_res["row_count"]
                         result["db_context_summary"] = f"Text-to-SQL: {sql_res['row_count']} righe estratte"
                         result["tmdb_context_count"] = len(tmdb_ctx.get("items") or [])
@@ -495,7 +629,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         active_source=active_source,
                         local_found_count=total_cards,
                     )
-                    ctx.set_chat_progress(req_id, f"Generazione risposta con {model_label}{web_note}...")
+                    ctx.set_chat_progress(req_id, f"Analisi del testo con {model_label}{web_note}...")
                     sys_prompt = build_chat_system_prompt(
                         db_matches,
                         current_film,
@@ -505,11 +639,13 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     )
                     result = call_with_fallback(
                         settings,
-                        provider_id,
+                        text_provider_id,
                         messages,
                         system_prompt=sys_prompt,
                         cancel_event=cancel_ev,
                         enable_web_search=allow_web_search,
+                        role="text",
+                        context_length=ctx_len,
                     )
                     result["sql_mode"] = "fallback_rag"
                     result["executed_sql"] = ""

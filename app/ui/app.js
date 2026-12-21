@@ -24,10 +24,17 @@ let appSettings = {
   providers: [],
   ignored_local_models: [],
   fallback_order: [],
+  sql_provider_id: '',
+  text_provider_id: '',
+  local_engines: { colibri_url: '' },
+  context_length: 0,
   tmdb_api_key: '',
   omdb_api_key: '',
   allow_ai_web_search: false,
 };
+let hardwareInfo = null;
+let localEnginesStatus = [];
+let pendingChatConfirm = null;
 let chatHistory = [];
 let chatFilmContext = null;
 
@@ -914,28 +921,81 @@ window.applyAiProposalsToForm = function() {
   document.getElementById('editAiPanel').innerHTML = '<div class="sub-panel">Proposte applicate al form (stelle intatte). Premi <strong>Salva</strong> per confermare su DB.</div>';
 };
 
-// ======================== AI CHAT (LAZY-START) ========================
+// ======================== AI CHAT (LAZY-START + 2 RUOLI + CONFERMA) ========================
+function getProvidersForRole(role) {
+  const enabled = getEnabledProviders();
+  const matching = enabled.filter(p => {
+    const r = (p.role || 'both').toLowerCase();
+    return r === role || r === 'both';
+  });
+  return matching.length > 0 ? matching : enabled;
+}
+
+function renderHardwareSummaryHtml(hwData) {
+  if (!hwData || !hwData.hardware) return '';
+  const hw = hwData.hardware;
+  const gate = hwData.gate || { passed: true };
+  const rec = hwData.recommendation || {};
+  const cons = rec.constraints || {};
+  const ramStr = hw.total_ram_gb ? `${hw.total_ram_gb} GB (disp. ${hw.available_ram_gb || 0} GB)` : 'n/d';
+  const gateBadge = gate.passed
+    ? `<span class="role-badge role-ok">Hardware idoneo · ${escHtml(rec.profile_label || '')}</span>`
+    : `<span class="role-badge role-err">Hardware insufficiente</span>`;
+  const gateMsg = !gate.passed
+    ? `<div class="error-msg" style="margin-top:8px;color:#b91c1c;background:#fee2e2;">${escHtml(gate.reason)}</div>`
+    : (gate.warning ? `<p style="font-size:0.82rem;color:#b45309;margin:6px 0 0;">${escHtml(gate.warning)}</p>` : '');
+  const consNote = gate.passed && cons.compact_schema
+    ? `<p style="font-size:0.8rem;color:#475569;margin:4px 0 0;">Vincoli automatici CPU/8 GB: max ${cons.max_model_size_gb} GB/modello · Context ${cons.context_length} token · Schema compatto (2 tabelle).</p>`
+    : (gate.passed ? `<p style="font-size:0.8rem;color:#475569;margin:4px 0 0;">Context consigliato: ${cons.context_length || 4096} token.</p>` : '');
+  return `
+    <div class="sub-panel">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <h3 style="margin:0;">Analisi Hardware</h3>
+        ${gateBadge}
+      </div>
+      <p style="font-size:0.84rem;color:#334155;margin:6px 0 0;">
+        <strong>OS:</strong> ${escHtml(hw.os)} (${escHtml(hw.arch)}) &middot;
+        <strong>RAM:</strong> ${escHtml(ramStr)} &middot;
+        <strong>CPU/GPU:</strong> ${escHtml(hw.cpu_cores)} core · ${escHtml(hw.gpu_name)}
+      </p>
+      ${consNote}
+      ${gateMsg}
+    </div>
+  `;
+}
+
 window.openAiChat = function(itemKey = null) {
   chatFilmContext = itemKey ? currentItemsMap[itemKey] : null;
   chatHistory = [];
-  const providers = getEnabledProviders();
+  pendingChatConfirm = null;
+  const sqlProviders = getProvidersForRole('sql');
+  const textProviders = getProvidersForRole('text');
 
   let selectorHtml = '';
-  if (providers.length === 0) {
+  if (sqlProviders.length === 0 && textProviders.length === 0) {
     selectorHtml = `<div class="sub-panel">Nessun provider AI abilitato. Configuralo prima in <strong>Impostazioni</strong>.</div>`;
   } else {
-    const opts = providers.map(p => `<option value="${escHtml(p.id)}">${escHtml(formatProviderLabel(p.name, p.model))}</option>`).join('');
+    const activeSqlId = appSettings.sql_provider_id || (sqlProviders[0] && sqlProviders[0].id) || '';
+    const activeTextId = appSettings.text_provider_id || (textProviders[0] && textProviders[0].id) || '';
+    const sqlOpts = sqlProviders.map(p => `<option value="${escHtml(p.id)}" ${p.id === activeSqlId ? 'selected' : ''}>${escHtml(formatProviderLabel(p.name, p.model))}</option>`).join('');
+    const textOpts = textProviders.map(p => `<option value="${escHtml(p.id)}" ${p.id === activeTextId ? 'selected' : ''}>${escHtml(formatProviderLabel(p.name, p.model))}</option>`).join('');
     selectorHtml = `
-      <div class="edit-field" style="margin-bottom:10px;">
-        <label for="chatProviderSel">Scegli quale AI avviare/usare (lazy-start)</label>
-        <select id="chatProviderSel">${opts}</select>
+      <div class="edit-grid" style="margin-bottom:10px;">
+        <div class="edit-field">
+          <label for="chatSqlProviderSel">Modello SQL (riformulazione + query)</label>
+          <select id="chatSqlProviderSel">${sqlOpts}</select>
+        </div>
+        <div class="edit-field">
+          <label for="chatTextProviderSel">Modello Analisi del testo (risposta)</label>
+          <select id="chatTextProviderSel">${textOpts}</select>
+        </div>
       </div>
     `;
   }
 
   const ctxLabel = chatFilmContext
     ? `<p style="font-size:0.88rem;color:#475569;margin:0 0 8px;">Contesto scheda: <strong>${escHtml(chatFilmContext.titolo_it)}</strong> (${escHtml(chatFilmContext.anno || '')})</p>`
-    : `<p style="font-size:0.88rem;color:#475569;margin:0 0 8px;">Accesso in lettura al database locale dei film.</p>`;
+    : `<p style="font-size:0.88rem;color:#475569;margin:0 0 8px;">Accesso in sola lettura a <code>mereghetti_full.db</code> (riformulazione + conferma prima della query).</p>`;
 
   modalBody.innerHTML = `
     <h2 class="modal-title">Chiedi a AI</h2>
@@ -944,7 +1004,7 @@ window.openAiChat = function(itemKey = null) {
     <div id="chatMessages" class="chat-box" style="display:none;"></div>
     <div id="chatStatusBar" class="chat-status-bar" style="display:none;"></div>
     <div class="edit-field" style="display:flex;flex-direction:row;gap:8px;">
-      <input id="chatInput" type="text" placeholder="Fai una domanda sui film o chiedi un confronto..." />
+      <input id="chatInput" type="text" placeholder="Fai una domanda sui film o chiedi un confronto..." onkeydown="if(event.key==='Enter')sendAiChat()" />
       <button type="button" class="btn-ai" onclick="sendAiChat()">Invia</button>
     </div>
   `;
@@ -957,13 +1017,14 @@ window.sendAiChat = async function() {
   const inp = document.getElementById('chatInput');
   const box = document.getElementById('chatMessages');
   const statusBar = document.getElementById('chatStatusBar');
-  const sel = document.getElementById('chatProviderSel');
+  const sqlSel = document.getElementById('chatSqlProviderSel');
+  const textSel = document.getElementById('chatTextProviderSel');
   const text = inp.value.trim();
-  if (!text || !sel) return;
+  if (!text || !sqlSel || !textSel) return;
 
   if (activeAiController) activeAiController.abort();
   activeAiController = new AbortController();
-  activeAiRequestId = 'chat-' + Date.now();
+  activeAiRequestId = 'ref-' + Date.now();
   const signal = activeAiController.signal;
 
   inp.value = '';
@@ -974,7 +1035,126 @@ window.sendAiChat = async function() {
 
   if (statusBar) {
     statusBar.style.display = 'flex';
-    statusBar.innerHTML = `<span id="chatStatusText">Avvio elaborazione...</span><button type="button" class="btn-stop" onclick="stopActiveAiRequest('chat')">Interrompi</button>`;
+    statusBar.innerHTML = `<span id="chatStatusText">Interpretazione e riformulazione con Modello SQL...</span><button type="button" class="btn-stop" onclick="stopActiveAiRequest('chat')">Interrompi</button>`;
+  }
+
+  try {
+    const resp = await fetch('/api/ai/chat-reformulate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sql_provider_id: sqlSel.value,
+        question: text,
+        film_id: (chatFilmContext && chatFilmContext.source !== 'tmdb') ? chatFilmContext.id : null,
+        request_id: activeAiRequestId,
+      }),
+      signal,
+    });
+    const data = await resp.json();
+    activeAiController = null;
+    activeAiRequestId = null;
+    if (statusBar) {
+      statusBar.style.display = 'none';
+      statusBar.innerHTML = '';
+    }
+
+    if (data.cancelled) {
+      chatHistory.pop();
+      box.innerHTML += `<div class="chat-msg ai"><em>Richiesta interrotta dall'utente.</em></div>`;
+      box.scrollTop = box.scrollHeight;
+      return;
+    }
+
+    const reformulated = (data.ok && data.reformulation) ? data.reformulation : text;
+    pendingChatConfirm = {
+      originalQuestion: text,
+      reformulatedQuestion: reformulated,
+      sqlProviderId: sqlSel.value,
+      textProviderId: textSel.value,
+    };
+
+    const existingCard = document.getElementById('chatConfirmCard');
+    if (existingCard) existingCard.remove();
+
+    const confirmEl = document.createElement('div');
+    confirmEl.id = 'chatConfirmCard';
+    confirmEl.className = 'chat-msg ai chat-confirm-card';
+    confirmEl.innerHTML = `
+      <div style="font-size:0.84rem;font-weight:700;color:var(--accent-primary);margin-bottom:4px;">Conferma interpretazione (Modello SQL)</div>
+      <div id="chatReformulatedDisplay" style="font-size:0.92rem;color:#0f172a;margin-bottom:8px;">${escHtml(reformulated)}</div>
+      <textarea id="chatReformulatedEdit" rows="2" style="display:none;width:100%;margin-bottom:8px;padding:6px;border:1px solid var(--border-mid);border-radius:6px;">${escHtml(reformulated)}</textarea>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn-save" onclick="confirmAndExecuteChat()">Conferma ed esegui</button>
+        <button type="button" class="btn-std" onclick="editChatReformulation()">Modifica</button>
+        <button type="button" class="btn-cancel" onclick="cancelChatReformulation()">Annulla</button>
+      </div>
+    `;
+    box.appendChild(confirmEl);
+    box.scrollTop = box.scrollHeight;
+  } catch (err) {
+    activeAiController = null;
+    activeAiRequestId = null;
+    if (statusBar) {
+      statusBar.style.display = 'none';
+      statusBar.innerHTML = '';
+    }
+    const replyEl = document.createElement('div');
+    replyEl.className = 'chat-msg ai';
+    if (err && err.name === 'AbortError') {
+      chatHistory.pop();
+      replyEl.innerHTML = `<em>Richiesta interrotta dall'utente.</em>`;
+    } else {
+      replyEl.textContent = 'Errore di rete: ' + err.message;
+    }
+    box.appendChild(replyEl);
+    box.scrollTop = box.scrollHeight;
+  }
+};
+
+window.editChatReformulation = function() {
+  const disp = document.getElementById('chatReformulatedDisplay');
+  const ed = document.getElementById('chatReformulatedEdit');
+  if (disp && ed) {
+    disp.style.display = 'none';
+    ed.style.display = 'block';
+    ed.focus();
+  }
+};
+
+window.cancelChatReformulation = function() {
+  const card = document.getElementById('chatConfirmCard');
+  if (card) card.remove();
+  if (pendingChatConfirm) {
+    chatHistory.pop();
+    pendingChatConfirm = null;
+  }
+  const box = document.getElementById('chatMessages');
+  if (box) {
+    box.innerHTML += `<div class="chat-msg ai"><em>Ricerca annullata dall'utente.</em></div>`;
+    box.scrollTop = box.scrollHeight;
+  }
+};
+
+window.confirmAndExecuteChat = async function() {
+  if (!pendingChatConfirm) return;
+  const box = document.getElementById('chatMessages');
+  const statusBar = document.getElementById('chatStatusBar');
+  const ed = document.getElementById('chatReformulatedEdit');
+  const finalQuestion = (ed && ed.style.display !== 'none' ? ed.value.trim() : pendingChatConfirm.reformulatedQuestion) || pendingChatConfirm.originalQuestion;
+  const { sqlProviderId, textProviderId } = pendingChatConfirm;
+  pendingChatConfirm = null;
+
+  const card = document.getElementById('chatConfirmCard');
+  if (card) card.remove();
+
+  if (activeAiController) activeAiController.abort();
+  activeAiController = new AbortController();
+  activeAiRequestId = 'chat-' + Date.now();
+  const signal = activeAiController.signal;
+
+  if (statusBar) {
+    statusBar.style.display = 'flex';
+    statusBar.innerHTML = `<span id="chatStatusText">Generazione query SQLite (sola lettura)...</span><button type="button" class="btn-stop" onclick="stopActiveAiRequest('chat')">Interrompi</button>`;
   }
 
   let polling = true;
@@ -1004,7 +1184,9 @@ window.sendAiChat = async function() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        provider_id: sel.value,
+        sql_provider_id: sqlProviderId,
+        text_provider_id: textProviderId,
+        confirmed_question: finalQuestion,
         messages: chatHistory,
         film_id: (chatFilmContext && chatFilmContext.source !== 'tmdb') ? chatFilmContext.id : null,
         search_source: searchSource,
@@ -1035,9 +1217,10 @@ window.sendAiChat = async function() {
     }
     chatHistory.push({ role: 'assistant', content: data.text });
     const usedLabel = formatProviderLabel(data.used_provider_name, data.used_model);
+    const sqlUsedNote = data.used_sql_model ? `SQL: ${data.used_sql_model} → Analisi: ` : '';
     const fb = data.used_fallback
       ? `Fallback da ${data.fallback_from} → ${usedLabel}`
-      : usedLabel;
+      : `${sqlUsedNote}${usedLabel}`;
     const dbCount = Number(data.db_context_count ?? 0);
     const tmdbCount = Number(data.tmdb_context_count ?? 0);
     const dbNote = data.db_context_summary
@@ -1072,28 +1255,103 @@ window.sendAiChat = async function() {
 };
 
 // ======================== WIZARD & IMPOSTAZIONI AI ========================
-function showStartupWizard(discoveredModels) {
-  const localHtml = discoveredModels.length
-    ? `
-      <label style="display:flex;gap:6px;align-items:center;margin-bottom:8px;font-weight:700;">
-        <input type="checkbox" id="wizSelectAll" onchange="document.querySelectorAll('.wiz-local-cb').forEach(c=>c.checked=this.checked)" /> Seleziona tutti
-      </label>
-      ${discoveredModels.map((m, i) => `
-        <label style="display:flex;gap:8px;align-items:center;margin-bottom:4px;">
-          <input type="checkbox" class="wiz-local-cb" data-idx="${i}" checked /> ${escHtml(m.name)}
-        </label>
-      `).join('')}
-    `
-    : '<p style="font-size:0.9rem;color:#475569;">Nessun modello AI locale rilevato su Ollama (11434) o LM Studio (1234).</p>';
+function renderSetupAssistantHtml(hwData, engines) {
+  const gate = (hwData && hwData.gate) || { passed: true };
+  if (!gate.passed) {
+    return `
+      <div class="sub-panel">
+        <h3>Configurazione AI Locale interrotta</h3>
+        <p style="font-size:0.88rem;color:#b91c1c;margin:0;">
+          Il sistema non raggiunge i requisiti minimi per l'AI locale. Puoi comunque usare provider <strong>Cloud</strong> oppure la ricerca deterministica integrata.
+        </p>
+      </div>
+    `;
+  }
+  const rec = (hwData && hwData.recommendation) || {};
+  const sqlP = rec.sql_primary;
+  const sqlA = rec.sql_alternative;
+  const txtP = rec.text_primary;
+  const ollamaReachable = (engines || []).some(e => e.id === 'ollama' && e.reachable);
+  const recRows = [
+    sqlP ? { ...sqlP, tag: 'Principale SQL' } : null,
+    sqlA ? { ...sqlA, tag: 'Alternativa SQL' } : null,
+    txtP ? { ...txtP, tag: 'Analisi del testo' } : null,
+  ].filter(Boolean);
+
+  const cardsHtml = recRows.map(m => `
+    <div class="provider-row" style="align-items:flex-start;flex-direction:column;gap:4px;">
+      <div style="display:flex;justify-content:space-between;width:100%;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div>
+          <span class="role-badge">${escHtml(m.tag)}</span>
+          <strong>${escHtml(m.label)}</strong> <small>(${escHtml(m.quant)}, ~${escHtml(m.size_gb)} GB)</small>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${ollamaReachable ? `<button type="button" class="btn-ai" onclick="installLocalModel('ollama', '${escHtml(m.ollama_tag)}', '${escHtml(m.role)}')">Installa con Ollama</button>` : ''}
+        </div>
+      </div>
+      <div style="font-size:0.78rem;color:#475569;">
+        Ollama: <code>ollama pull ${escHtml(m.ollama_tag)}</code> &middot; LM Studio: <code>${escHtml(m.lmstudio_id)}</code>
+      </div>
+    </div>
+  `).join('');
+
+  const altModels = (rec.alternatives || []).filter(m => ['sqlcoder:7b', 'sqlcoder:15b', 'sqlcoder:34b', 'llama3.1:8b', 'gemma2:9b'].includes(m.id));
+  const altOpts = altModels.map(m =>
+    `<option value="${escHtml(m.ollama_tag)}" data-role="${escHtml(m.role)}" data-gguf-repo="${escHtml(m.gguf_repo || '')}" data-gguf-file="${escHtml(m.gguf_file || '')}">${escHtml(m.label)} (~${m.size_gb} GB)${m.fits_hardware ? '' : ' — oltre limite RAM'}</option>`
+  ).join('');
+
+  return `
+    <div class="sub-panel">
+      <h3>Assistente configurazione e download modelli locali</h3>
+      <p style="font-size:0.84rem;color:#475569;margin:0 0 8px;">
+        Combinazione ottimale rilevata per questo hardware. Scegli cosa installare via <strong>Ollama</strong>, <strong>LM Studio</strong> o <strong>Standalone GGUF (llama.cpp)</strong>, oppure salta.
+      </p>
+      ${cardsHtml}
+      <div class="edit-grid" style="margin-top:10px;">
+        <div class="edit-field">
+          <label for="installAltModelSel">Altri modelli supportati (SQLCoder, Llama 3.1, Gemma 2)</label>
+          <select id="installAltModelSel">${altOpts}</select>
+        </div>
+        <div class="edit-field" style="justify-content:flex-end;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn-std" onclick="installSelectedCatalogModel('ollama')">Pull Ollama</button>
+            <button type="button" class="btn-std" onclick="installSelectedCatalogModel('llama_cpp')">Scarica GGUF (llama.cpp)</button>
+          </div>
+        </div>
+      </div>
+      <div id="localInstallStatus" style="margin-top:8px;font-size:0.84rem;color:#334155;"></div>
+    </div>
+  `;
+}
+
+function showStartupWizard(discoveredModels, hwData = hardwareInfo, engines = localEnginesStatus) {
+  const gatePassed = !hwData || !hwData.gate || hwData.gate.passed;
+  const localHtml = !gatePassed
+    ? ''
+    : (discoveredModels.length
+      ? `
+        <div class="sub-panel">
+          <h3>Modelli locali trovati</h3>
+          <label style="display:flex;gap:6px;align-items:center;margin-bottom:8px;font-weight:700;">
+            <input type="checkbox" id="wizSelectAll" checked onchange="document.querySelectorAll('.wiz-local-cb').forEach(c=>c.checked=this.checked)" /> Seleziona tutti
+          </label>
+          ${discoveredModels.map((m, i) => `
+            <label style="display:flex;gap:8px;align-items:center;margin-bottom:4px;">
+              <input type="checkbox" class="wiz-local-cb" data-idx="${i}" checked />
+              ${escHtml(m.name)}
+              <span class="role-badge">${escHtml((m.role || 'both') === 'sql' ? 'SQL' : (m.role === 'text' ? 'Analisi' : 'SQL + Analisi'))}</span>
+            </label>
+          `).join('')}
+        </div>
+      `
+      : renderSetupAssistantHtml(hwData, engines));
 
   window._wizDiscovered = discoveredModels;
   modalBody.innerHTML = `
     <h2 class="modal-title">Configurazione iniziale AI</h2>
     <p style="color:#475569;font-size:0.92rem;">I modelli locali non vengono avviati all'apertura dell'app (solo on demand).</p>
-    <div class="sub-panel">
-      <h3>Modelli locali trovati</h3>
-      ${localHtml}
-    </div>
+    ${renderHardwareSummaryHtml(hwData)}
+    ${localHtml}
     <div class="sub-panel">
       <h3>Provider Cloud (opzionale)</h3>
       <div class="edit-grid">
@@ -1112,11 +1370,22 @@ function showStartupWizard(discoveredModels) {
       </div>
     </div>
     <div class="modal-footer">
+      <button type="button" class="btn-cancel" onclick="skipWizard()">Salta AI locale</button>
       <button type="button" class="btn-save" onclick="saveWizard()">Salva configurazione</button>
     </div>
   `;
   modal.classList.add('open');
 }
+
+window.skipWizard = async function() {
+  appSettings.wizard_completed = true;
+  await fetch('/api/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(appSettings),
+  });
+  closeModal();
+};
 
 window.saveWizard = async function() {
   const providers = [];
@@ -1201,21 +1470,110 @@ window.acceptNewLocalModels = async function() {
   closeModal();
 };
 
+function renderRoleProvidersSection(roleKey, title, activeIdKey) {
+  const allProviders = appSettings.providers || [];
+  const roleProviders = allProviders
+    .map((p, idx) => ({ p, idx }))
+    .filter(({ p }) => {
+      const r = (p.role || 'both').toLowerCase();
+      return r === roleKey || r === 'both';
+    });
+  const activeId = appSettings[activeIdKey] || '';
+  const rowsHtml = roleProviders.map(({ p, idx }) => {
+    const isActive = activeId === p.id;
+    const isLocal = p.kind === 'local';
+    return `
+      <div class="provider-row">
+        <label style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <input type="checkbox" ${p.enabled !== false ? 'checked' : ''} onchange="toggleProvider(${idx}, this.checked)" />
+          <strong>${escHtml(p.name)}</strong> <small>(${escHtml(p.kind)} &middot; ${escHtml(p.model)})</small>
+          ${isActive ? '<span class="role-badge role-ok">Attivo</span>' : ''}
+        </label>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${!isActive ? `<button type="button" class="btn-std" onclick="activateRoleProvider('${activeIdKey}', '${escHtml(p.id)}')">Attiva</button>` : ''}
+          <button type="button" class="btn-std" onclick="moveProvider(${idx}, -1)">▲</button>
+          <button type="button" class="btn-std" onclick="moveProvider(${idx}, 1)">▼</button>
+          ${isLocal ? `<button type="button" class="btn-danger" onclick="uninstallLocalProvider(${idx})">Disinstalla</button>` : ''}
+          <button type="button" class="btn-danger" onclick="removeProvider(${idx})">Rimuovi</button>
+        </div>
+      </div>
+    `;
+  }).join('') || `<p style="font-size:0.86rem;color:#475569;">Nessun modello assegnato a questa categoria.</p>`;
+
+  return `
+    <div class="sub-panel">
+      <h3>${escHtml(title)}</h3>
+      ${rowsHtml}
+    </div>
+  `;
+}
+
+window.activateRoleProvider = (activeIdKey, providerId) => {
+  appSettings[activeIdKey] = providerId;
+  window.openAiSettings('ai');
+};
+
+window.installLocalModel = async (mode, modelTag, role = 'both', ggufUrl = '', filename = '') => {
+  const st = document.getElementById('localInstallStatus');
+  if (st) st.textContent = `Download di ${modelTag || filename} in corso...`;
+  try {
+    const resp = await fetch('/api/ai/local-model/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode, model: modelTag, gguf_url: ggufUrl, filename, role }),
+    });
+    const res = await resp.json();
+    if (!resp.ok || !res.ok) {
+      if (st) st.innerHTML = `<span style="color:#b91c1c;">${escHtml(res.error || 'Errore installazione')}</span>`;
+      return;
+    }
+    if (st) st.innerHTML = `<span style="color:#15803d;">Installazione completata! Aggiornamento modelli locali...</span>`;
+    await window.rescanLocalModels();
+  } catch (err) {
+    if (st) st.innerHTML = `<span style="color:#b91c1c;">Errore: ${escHtml(err.message)}</span>`;
+  }
+};
+
+window.installSelectedCatalogModel = (mode) => {
+  const sel = document.getElementById('installAltModelSel');
+  if (!sel) return;
+  const opt = sel.options[sel.selectedIndex];
+  const tag = sel.value;
+  const role = opt.getAttribute('data-role') || 'both';
+  if (mode === 'ollama') {
+    window.installLocalModel('ollama', tag, role);
+    return;
+  }
+  const repo = opt.getAttribute('data-gguf-repo');
+  const file = opt.getAttribute('data-gguf-file');
+  if (!repo || !file) {
+    const st = document.getElementById('localInstallStatus');
+    if (st) st.innerHTML = `<span style="color:#b45309;">Per questo modello usa Ollama oppure LM Studio.</span>`;
+    return;
+  }
+  const url = `https://huggingface.co/${repo}/resolve/main/${file}`;
+  window.installLocalModel('llama_cpp', tag, role, url, file);
+};
+
+window.uninstallLocalProvider = async (idx) => {
+  const p = appSettings.providers[idx];
+  if (!p) return;
+  if (p.engine === 'ollama' || p.engine === 'llama_cpp') {
+    await fetch('/api/ai/local-model/remove', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ engine: p.engine, model: p.model, endpoint: p.endpoint }),
+    }).catch(() => {});
+  }
+  window.removeProvider(idx);
+};
+
 window.openAiSettings = function(tabName = activeSettingsTab || 'ai') {
   activeSettingsTab = tabName;
-  const provRows = (appSettings.providers || []).map((p, idx) => `
-    <div class="provider-row">
-      <label style="display:flex;align-items:center;gap:8px;">
-        <input type="checkbox" ${p.enabled !== false ? 'checked' : ''} onchange="toggleProvider(${idx}, this.checked)" />
-        <strong>${escHtml(p.name)}</strong> <small>(${escHtml(p.kind)} &middot; ${escHtml(p.model)})</small>
-      </label>
-      <div style="display:flex;gap:6px;">
-        <button type="button" class="btn-std" onclick="moveProvider(${idx}, -1)">▲</button>
-        <button type="button" class="btn-std" onclick="moveProvider(${idx}, 1)">▼</button>
-        <button type="button" class="btn-danger" onclick="removeProvider(${idx})">Rimuovi</button>
-      </div>
-    </div>
-  `).join('') || '<p style="font-size:0.9rem;color:#475569;">Nessun provider configurato.</p>';
+  const enginesHtml = (localEnginesStatus || []).map(e =>
+    `<span class="role-badge ${e.reachable ? 'role-ok' : ''}">${escHtml(e.label)}: ${e.reachable ? `${e.model_count} modelli` : 'non rilevato'}</span>`
+  ).join(' ');
+  const colibriUrl = (appSettings.local_engines && appSettings.local_engines.colibri_url) || '';
 
   const updStatusText = lastUpdateCheck
     ? (lastUpdateCheck.update_available
@@ -1229,11 +1587,25 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'ai') {
   let tabBody = '';
   if (activeSettingsTab === 'ai') {
     tabBody = `
+      ${renderHardwareSummaryHtml(hardwareInfo)}
       <div class="sub-panel">
-        <h3>Provider configurati (ordine = catena di fallback)</h3>
-        ${provRows}
-        <button type="button" class="btn-std" style="margin-top:8px;" onclick="rescanLocalModels()">Rilancia scansione modelli locali</button>
+        <h3>Motori AI locali rilevati</h3>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">${enginesHtml || '<small>Premi scansione per verificare.</small>'}</div>
+        <div class="edit-grid" style="margin-bottom:8px;">
+          <div class="edit-field">
+            <label for="setColibriUrl">Endpoint Colibri (opzionale)</label>
+            <input id="setColibriUrl" type="text" value="${escHtml(colibriUrl)}" placeholder="http://127.0.0.1:8000" />
+          </div>
+          <div class="edit-field">
+            <label for="setContextLen">Context Length (0 = auto hardware)</label>
+            <input id="setContextLen" type="number" min="0" step="512" value="${escHtml(appSettings.context_length || 0)}" />
+          </div>
+        </div>
+        <button type="button" class="btn-std" onclick="rescanLocalModels()">Rilancia scansione motori locali</button>
       </div>
+      ${renderRoleProvidersSection('sql', 'Modelli per SQL (riformulazione + generazione query)', 'sql_provider_id')}
+      ${renderRoleProvidersSection('text', 'Modelli per Analisi del testo (riassunto e risposta)', 'text_provider_id')}
+      ${renderSetupAssistantHtml(hardwareInfo, localEnginesStatus)}
       <div class="sub-panel">
         <h3>Aggiungi provider (Cloud o Locale)</h3>
         <div class="edit-grid">
@@ -1254,13 +1626,14 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'ai') {
         <div id="cloudAddStatus" style="margin-top:8px;font-size:0.86rem;color:#475569;"></div>
 
         <details id="advProviderDetails" class="adv-provider-details">
-          <summary>Avanzate / Modello locale (es. Ollama)</summary>
+          <summary>Avanzate / Modello locale (Ollama, LM Studio, Colibri, llama.cpp)</summary>
           <div class="edit-grid" style="margin-top:10px;">
             <div class="edit-field"><label>Tipo</label><select id="addKind"><option value="local">Locale</option><option value="cloud">Cloud</option></select></div>
-            <div class="edit-field"><label>Motore</label><select id="addEngine"><option value="ollama">Ollama</option><option value="openai_compat">OpenAI / Compatibile</option><option value="gemini">Google Gemini</option><option value="anthropic">Anthropic</option></select></div>
-            <div class="edit-field"><label>Nome</label><input id="addName" type="text" placeholder="es. Ollama Llama3" /></div>
-            <div class="edit-field"><label>Modello</label><input id="addModel" type="text" placeholder="es. llama3.2 / gpt-4o-mini" /></div>
-            <div class="edit-field"><label>Endpoint URL</label><input id="addEndpoint" type="text" placeholder="http://127.0.0.1:11434" /></div>
+            <div class="edit-field"><label>Motore</label><select id="addEngine"><option value="ollama">Ollama</option><option value="openai_compat">OpenAI / LM Studio / Colibri</option><option value="llama_cpp">Standalone llama.cpp (GGUF)</option><option value="gemini">Google Gemini</option><option value="anthropic">Anthropic</option></select></div>
+            <div class="edit-field"><label>Ruolo</label><select id="addRole"><option value="both">Entrambi (SQL + Analisi)</option><option value="sql">Solo SQL</option><option value="text">Solo Analisi del testo</option></select></div>
+            <div class="edit-field"><label>Nome</label><input id="addName" type="text" placeholder="es. Ollama Qwen2.5-Coder" /></div>
+            <div class="edit-field"><label>Modello</label><input id="addModel" type="text" placeholder="es. qwen2.5-coder:3b" /></div>
+            <div class="edit-field"><label>Endpoint URL / Percorso GGUF</label><input id="addEndpoint" type="text" placeholder="http://127.0.0.1:11434" /></div>
             <div class="edit-field"><label>API Key (opz. per locali)</label><input id="addKey" type="password" /></div>
           </div>
           <button type="button" class="btn-ai" style="margin-top:10px;" onclick="addAdvancedProviderFromSettings()">Aggiungi modello avanzato / locale</button>
@@ -1477,10 +1850,11 @@ window.addAdvancedProviderFromSettings = () => {
   if (!model) return;
   const kind = document.getElementById('addKind').value;
   const engine = document.getElementById('addEngine').value;
+  const role = document.getElementById('addRole')?.value || 'both';
   const name = document.getElementById('addName').value.trim() || `${engine} (${model})`;
   const id = `${kind}:${engine}:${model}:${Date.now()}`;
   appSettings.providers.push({
-    id, name, kind, engine,
+    id, name, kind, engine, role,
     endpoint: document.getElementById('addEndpoint').value.trim(),
     api_key: document.getElementById('addKey').value.trim(),
     model, enabled: true,
@@ -1489,8 +1863,15 @@ window.addAdvancedProviderFromSettings = () => {
   window.openAiSettings();
 };
 window.rescanLocalModels = async () => {
+  const colUrl = document.getElementById('setColibriUrl')?.value.trim();
+  if (colUrl !== undefined) {
+    appSettings.local_engines = { ...(appSettings.local_engines || {}), colibri_url: colUrl };
+    await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(appSettings) });
+  }
   const r = await fetch('/api/ai/discover');
   const d = await r.json();
+  if (d.engines) localEnginesStatus = d.engines;
+  if (d.hardware) hardwareInfo = d.hardware;
   const existingIds = new Set(appSettings.providers.map(p => p.id));
   for (const m of (d.discovered || [])) {
     if (!existingIds.has(m.id)) {
@@ -1504,6 +1885,12 @@ window.saveSettingsModal = async () => {
   appSettings.tmdb_api_key = document.getElementById('setTmdb').value.trim();
   appSettings.omdb_api_key = document.getElementById('setOmdb').value.trim();
   appSettings.allow_ai_web_search = Boolean(document.getElementById('setAllowWebSearch')?.checked);
+  const colUrl = document.getElementById('setColibriUrl')?.value.trim();
+  if (colUrl !== undefined) {
+    appSettings.local_engines = { ...(appSettings.local_engines || {}), colibri_url: colUrl };
+  }
+  const ctxVal = Number(document.getElementById('setContextLen')?.value || 0);
+  appSettings.context_length = Number.isFinite(ctxVal) && ctxVal >= 0 ? ctxVal : 0;
   appSettings.fallback_order = appSettings.providers.map(p => p.id);
   await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(appSettings) });
   closeModal();
@@ -1642,8 +2029,10 @@ function runBackgroundUpdateCheck() {
     const data = await resp.json();
     currentAppVersion = data.app_version || currentAppVersion;
     appSettings = data.settings || appSettings;
+    hardwareInfo = data.hardware || null;
+    localEnginesStatus = data.local_engines_status || [];
     if (!data.wizard_completed) {
-      showStartupWizard(data.discovered_local_models || []);
+      showStartupWizard(data.discovered_local_models || [], hardwareInfo, localEnginesStatus);
     } else if (data.new_local_models && data.new_local_models.length > 0) {
       showNewLocalModelsPrompt(data.new_local_models);
     }

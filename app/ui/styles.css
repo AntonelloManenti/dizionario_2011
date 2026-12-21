@@ -768,3 +768,29 @@ mark.search-highlight {
   font-size: 0.88rem;
   color: var(--text);
 }
+
+.role-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  background: var(--surface-chip);
+  border: 1px solid var(--border-mid);
+  color: var(--text);
+}
+.role-badge.role-ok {
+  background: #dcfce7;
+  border-color: #86efac;
+  color: #166534;
+}
+.role-badge.role-err {
+  background: #fee2e2;
+  border-color: #fca5a5;
+  color: #991b1b;
+}
+
+.chat-confirm-card {
+  border-left: 4px solid var(--accent-primary) !important;
+  background: var(--surface-chip) !important;
+}

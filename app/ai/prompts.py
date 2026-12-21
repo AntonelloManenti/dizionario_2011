@@ -84,6 +84,28 @@ def build_chat_system_prompt(
     return "\n".join(parts)
 
 
+def build_query_reformulation_prompts(
+    question: str,
+    schema_text: str,
+    *,
+    current_film: dict[str, Any] | None = None,
+) -> tuple[str, str]:
+    """Build prompt for Step 1a: SQL model reformulates informal Italian into a clear structured query intent."""
+    system_prompt = (
+        "Sei un esperto DBA. Riceverai lo schema SQLite del database e una domanda in italiano informale o ambigua.\n"
+        "Riformula la richiesta in italiano chiaro, preciso e strutturato, vicino alla logica di una query SQL "
+        "(specificando entità, colonne/filtri, eventuali ordinamenti o aggregazioni), in massimo 2-3 righe.\n"
+        "Rispondi SOLO con la riformulazione testuale (non scrivere SQL, non aggiungere saluti o premesse)."
+    )
+    user_parts = [f"Schema SQL:\n{schema_text}"]
+    if current_film:
+        user_parts.append(
+            f"Film attualmente aperto nella scheda: id={current_film.get('id')}, titolo_it={current_film.get('titolo_it')}, regista={current_film.get('regista')}."
+        )
+    user_parts.append(f"Domanda informale utente: {question}")
+    return system_prompt, "\n\n".join(user_parts)
+
+
 def build_text_to_sql_prompts(
     question: str,
     schema_text: str,
@@ -92,32 +114,31 @@ def build_text_to_sql_prompts(
     failed_sql: str = "",
     error_feedback: str = "",
 ) -> tuple[str, str]:
-    """Build Step 1 Text-to-SQL prompts (returns ONLY a SQLite SELECT/WITH query)."""
+    """Build Step 1b Text-to-SQL prompts (returns ONLY a SQLite SELECT/WITH query)."""
     system_prompt = (
-        "Sei un generatore di query SQLite in sola lettura per il database mereghetti_full.db.\n"
-        "Restituisci ESCLUSIVAMENTE una singola query SQLite valida che inizi con SELECT o WITH (nessun commento o testo extra).\n"
-        "REGOLE QUERY:\n"
-        "- Usa solo le colonne reali: id, titolo_it, stelle, titolo_orig, paese, anno, colore, durata_min, regista, \"cast\", recensione.\n"
+        "Sei un esperto DBA. Riceverai uno schema di database SQL e una richiesta in italiano informale. "
+        "Rispondi SOLO con la query SQL corretta e formattata, senza spiegazioni aggiuntive. "
+        "Rispetta rigorosamente i nomi di tabelle e colonne forniti.\n"
+        "REGOLE SQLITE:\n"
+        "- Genera una singola query in sola lettura (SELECT o WITH), con LIMIT <= 100.\n"
         "- Quota sempre \"cast\" con i doppi apici.\n"
-        "- Se l'utente cita un ID numerico (es. id8905, id 8905, #8905, scheda 8905), usa WHERE id = 8905 includendo la colonna recensione.\n"
-        "- Per ricerche su regista/attore/titolo usa LIKE '%nome%' (es. regista LIKE '%Scorsese%').\n"
-        "- Per elenchi o filmografie in ordine cronologico, seleziona solo colonne compatte "
-        "(anno, titolo_it, titolo_orig, stelle, durata_min, paese) senza recensione, ordinando per anno ASC (o DESC se richiesto dal più recente) con LIMIT 100.\n"
-        "- Per confronti tra soggetti, usa aggregazioni (COUNT(*), ROUND(AVG(stelle), 2), MIN(stelle), MAX(stelle)) "
-        "oppure UNION ALL tra sotto-query.\n"
+        "- Se è citato un ID numerico (es. id 8905, #8905), usa WHERE id = 8905 includendo recensione.\n"
+        "- Per ricerche su regista/attore/titolo usa LIKE '%nome%'.\n"
+        "- Per elenchi cronologici seleziona colonne compatte (anno, titolo_it, titolo_orig, stelle, durata_min, paese) senza recensione.\n"
+        "- Per confronti usa aggregazioni (COUNT(*), ROUND(AVG(stelle), 2), MIN(stelle), MAX(stelle)) o UNION ALL.\n"
         "- Per ricerche testuali nelle recensioni usa LIKE '%parola%' oppure JOIN films_fts ON films.id = films_fts.rowid WHERE films_fts MATCH '...'.\n"
-        "- Per domande sulla lunghezza della recensione ('recensione più lunga' o 'più corta'), usa SEMPRE LENGTH(recensione) e MAI MAX(recensione) né durata_min.\n"
-        "  Esempio 'recensione più lunga': SELECT id, titolo_it, anno, regista, stelle, LENGTH(recensione) AS lunghezza_caratteri, recensione FROM films WHERE recensione IS NOT NULL AND recensione != '' ORDER BY LENGTH(recensione) DESC LIMIT 1\n"
-        "- Usa sempre un LIMIT <= 100."
+        "- Per lunghezza recensione usa SEMPRE LENGTH(recensione) e MAI MAX(recensione) né durata_min."
     )
-    user_parts = [f"Schema database:\n{schema_text}"]
+    user_parts = [f"Schema SQL (CREATE TABLE):\n{schema_text}"]
     if current_film:
         user_parts.append(
             f"Film attualmente aperto nella scheda: id={current_film.get('id')}, titolo_it={current_film.get('titolo_it')}, regista={current_film.get('regista')}."
         )
-    user_parts.append(f"Domanda utente: {question}")
+    user_parts.append(f"Richiesta utente: {question}")
     if error_feedback:
-        user_parts.append(f"La query precedente ha generato un errore SQLite.\nQuery errata: {failed_sql}\nErrore: {error_feedback}\nCorreggi e restituisci SOLO la nuova query SQLite valida.")
+        user_parts.append(
+            f"La query precedente ha generato un errore SQLite.\nQuery errata: {failed_sql}\nErrore: {error_feedback}\nCorreggi e restituisci SOLO la nuova query SQLite valida."
+        )
     return system_prompt, "\n\n".join(user_parts)
 
 

@@ -5,9 +5,16 @@ import unittest
 
 from unittest.mock import patch
 
-from app.ai.discovery import discover_cloud_models, find_new_local_models
-from app.ai.prompts import build_chat_system_prompt, parse_and_sanitize_ai_proposals
-from app.ai.providers import ProviderError, call_single_provider_meta, call_with_fallback
+from app.ai.discovery import discover_cloud_models, discover_local_environment, find_new_local_models
+from app.ai.hardware import evaluate_hardware_gate, get_recommended_profile
+from app.ai.prompts import (
+    build_chat_system_prompt,
+    build_query_reformulation_prompts,
+    build_text_to_sql_prompts,
+    parse_and_sanitize_ai_proposals,
+)
+from app.ai.providers import ProviderError, call_single_provider_meta, call_with_fallback, resolve_role_provider_id
+from app.db import get_schema_for_text_to_sql
 
 
 class TestAI(unittest.TestCase):
@@ -141,6 +148,64 @@ class TestAI(unittest.TestCase):
         self.assertEqual(res["models"][1], "gemini-3.8-flash")
         self.assertNotIn("gemini-embedding-001", res["models"])
         self.assertNotIn("gemini-4-tts", res["models"])
+
+    def test_hardware_gate_and_profiles(self) -> None:
+        low_hw = {"total_ram_gb": 4.0, "available_ram_gb": 1.0, "cpu_cores": 2, "is_apple_silicon": False, "is_windows": True}
+        low_gate = evaluate_hardware_gate(low_hw)
+        self.assertFalse(low_gate["passed"])
+
+        win_hw = {"total_ram_gb": 8.0, "available_ram_gb": 4.0, "cpu_cores": 4, "is_apple_silicon": False, "is_windows": True}
+        win_gate = evaluate_hardware_gate(win_hw)
+        self.assertTrue(win_gate["passed"])
+        win_rec = get_recommended_profile(win_hw, win_gate)
+        self.assertEqual(win_rec["sql_primary"]["ollama_tag"], "qwen2.5-coder:3b")
+        self.assertEqual(win_rec["constraints"]["context_length"], 2048)
+        self.assertTrue(win_rec["constraints"]["compact_schema"])
+
+        mac_hw = {"total_ram_gb": 16.0, "available_ram_gb": 10.0, "cpu_cores": 10, "is_apple_silicon": True, "is_windows": False}
+        mac_gate = evaluate_hardware_gate(mac_hw)
+        mac_rec = get_recommended_profile(mac_hw, mac_gate)
+        self.assertEqual(mac_rec["sql_primary"]["ollama_tag"], "qwen2.5-coder:14b")
+
+    def test_discover_local_environment_deduplicates_and_supports_colibri(self) -> None:
+        def fake_fetch(url: str, timeout: float = 1.5) -> dict:
+            if "11434" in url:
+                return {"models": [{"name": "qwen2.5-coder:3b"}, {"name": "qwen2.5-coder:3b"}]}
+            if "1234" in url:
+                return {"data": [{"id": "llama-3.2-3b"}]}
+            if "8000" in url:
+                return {"data": [{"id": "colibri-sql"}]}
+            return {}
+
+        with patch("app.ai.discovery._fetch_json", side_effect=fake_fetch), patch(
+            "app.ai.discovery.list_standalone_gguf_models", return_value=[]
+        ):
+            env = discover_local_environment(settings={"local_engines": {"colibri_url": "http://127.0.0.1:8000"}})
+        ids = [m["id"] for m in env["models"]]
+        self.assertEqual(len(ids), 3)
+        self.assertIn("local:ollama:qwen2.5-coder:3b", ids)
+        self.assertIn("local:colibri:colibri-sql", ids)
+
+    def test_role_provider_resolution_and_prompts(self) -> None:
+        settings = {
+            "providers": [
+                {"id": "p_sql", "role": "sql", "enabled": True},
+                {"id": "p_txt", "role": "text", "enabled": True},
+            ],
+            "sql_provider_id": "p_sql",
+            "text_provider_id": "p_txt",
+        }
+        self.assertEqual(resolve_role_provider_id(settings, "sql"), "p_sql")
+        self.assertEqual(resolve_role_provider_id(settings, "text"), "p_txt")
+
+        from pathlib import Path
+        schema = get_schema_for_text_to_sql(Path("nonexistent.db"), compact=True)
+        self.assertIn("CREATE TABLE films", schema)
+        sys_p, usr_p = build_text_to_sql_prompts("film di Kubrick", schema)
+        self.assertIn("Sei un esperto DBA", sys_p)
+        self.assertIn("CREATE TABLE films", usr_p)
+        ref_sys, _ = build_query_reformulation_prompts("film di Kubrick", schema)
+        self.assertIn("Riformula", ref_sys)
 
 
 if __name__ == "__main__":
