@@ -718,7 +718,7 @@ window.runEditAiVerify = async function(itemKey) {
     }
 
     const fbNote = aiData.used_fallback
-      ? `<p style="font-size:0.84rem;color:#b45309;">Fallback attivato: ha risposto <strong>${escHtml(aiData.used_provider_name)}</strong> (${escHtml(aiData.used_model)})</p>`
+      ? `<p style="font-size:0.84rem;color:var(--accent-primary);">Fallback attivato: ha risposto <strong>${escHtml(aiData.used_provider_name)}</strong> (${escHtml(aiData.used_model)})</p>`
       : `<p style="font-size:0.84rem;color:#475569;">Modello: <strong>${escHtml(aiData.used_provider_name)}</strong></p>`;
 
     const props = aiData.proposals || {};
@@ -1071,7 +1071,7 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'ai') {
   } else if (activeSettingsTab === 'updates') {
     tabBody = `
       <div class="sub-panel">
-        <h3>Aggiornamenti Mereghetti 2011 (v${escHtml(currentAppVersion)})</h3>
+        <h3>Aggiornamenti Il mestolo 2011 (v${escHtml(currentAppVersion)})</h3>
         <p style="font-size:0.86rem;color:#475569;margin:0 0 10px;">
           Controllo automatico all'avvio tramite GitHub Releases (aggiorna solo i binari, preservando <code>mereghetti_full.db</code>).
         </p>
@@ -1086,14 +1086,14 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'ai') {
       <div class="sub-panel">
         <h3>Sistema / Disinstallazione</h3>
         <p style="font-size:0.88rem;color:#475569;margin:0 0 10px;">
-          Avvia la rimozione di <strong>Mereghetti 2011</strong> dal sistema (uninstaller su Windows / spostamento nel Cestino su macOS).
+          Avvia la rimozione di <strong>Il mestolo 2011</strong> dal sistema (uninstaller su Windows / spostamento nel Cestino su macOS).
         </p>
         <label style="display:flex;gap:8px;align-items:center;margin-bottom:12px;font-size:0.92rem;">
           <input type="checkbox" id="uninstallKeepDb" />
           Mantieni il database locale modificato (<code>mereghetti_full.db</code>)
         </label>
         <div id="uninstallConfirmBox">
-          <button type="button" class="btn-danger" onclick="promptUninstallConfirm()">Disinstalla Mereghetti 2011</button>
+          <button type="button" class="btn-danger" onclick="promptUninstallConfirm()">Disinstalla Il mestolo 2011</button>
         </div>
       </div>
     `;
@@ -1119,7 +1119,7 @@ window.promptUninstallConfirm = function() {
     ? 'Il tuo database locale <strong>mereghetti_full.db verrà conservato</strong>.'
     : '<strong>Attenzione:</strong> verranno rimossi anche i dati locali e le modifiche al database.';
   box.innerHTML = `
-    <p style="font-size:0.9rem;color:#b91c1c;margin:0 0 10px;">Confermi la disinstallazione di Mereghetti 2011? ${note}</p>
+    <p style="font-size:0.9rem;color:#b91c1c;margin:0 0 10px;">Confermi la disinstallazione di Il mestolo 2011? ${note}</p>
     <button type="button" class="btn-cancel" onclick="openAiSettings('system')">Annulla</button>
     <button type="button" class="btn-danger" style="margin-left:8px;" onclick="executeUninstall(${keepDb})">Conferma disinstallazione</button>
   `;
