@@ -30,12 +30,63 @@ def _post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeo
         raise ProviderError(f"Connessione fallita: {exc}") from exc
 
 
-def call_single_provider(
+def _extract_gemini_web_sources(candidate: dict[str, Any]) -> list[dict[str, str]]:
+    meta = candidate.get("groundingMetadata") or {}
+    chunks = meta.get("groundingChunks") or []
+    sources: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for ch in chunks:
+        web = ch.get("web") or {}
+        url = (web.get("uri") or "").strip()
+        if url and url not in seen:
+            seen.add(url)
+            sources.append({"title": (web.get("title") or url).strip(), "url": url})
+    return sources
+
+
+def _call_openai_responses_web(
+    base: str, api_key: str, model: str, messages: list[dict[str, str]], system_prompt: str
+) -> dict[str, Any]:
+    url = f"{base}/responses" if base.endswith("/v1") else f"{base}/v1/responses"
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    inp = [{"role": m["role"], "content": m["content"]} for m in messages]
+    payload: dict[str, Any] = {
+        "model": model,
+        "tools": [{"type": "web_search"}],
+        "input": inp,
+    }
+    if system_prompt:
+        payload["instructions"] = system_prompt
+    data = _post_json(url, payload, headers=headers)
+    text = (data.get("output_text") or "").strip()
+    sources: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in data.get("output") or []:
+        if item.get("type") != "message":
+            continue
+        for c in item.get("content") or []:
+            if c.get("type") == "output_text":
+                if not text and c.get("text"):
+                    text = str(c["text"]).strip()
+                for ann in c.get("annotations") or []:
+                    if ann.get("type") == "url_citation":
+                        u = (ann.get("url") or "").strip()
+                        if u and u not in seen:
+                            seen.add(u)
+                            sources.append({"title": (ann.get("title") or u).strip(), "url": u})
+    if not text:
+        raise ProviderError("Risposta vuota da OpenAI Responses.")
+    return {"text": text, "web_sources": sources}
+
+
+def call_single_provider_meta(
     provider: dict[str, Any],
     messages: list[dict[str, str]],
     system_prompt: str = "",
-) -> str:
-    """Invoke a single configured AI provider (lazy-started only on demand)."""
+    *,
+    enable_web_search: bool = False,
+) -> dict[str, Any]:
+    """Invoke a single configured AI provider and return text + optional web_sources."""
     engine = (provider.get("engine") or "openai_compat").lower()
     endpoint = (provider.get("endpoint") or "").rstrip("/")
     api_key = (provider.get("api_key") or "").strip()
@@ -56,7 +107,7 @@ def call_single_provider(
         content = data.get("message", {}).get("content", "")
         if not content:
             raise ProviderError("Risposta vuota da Ollama.")
-        return content
+        return {"text": content, "web_sources": []}
 
     if engine == "gemini":
         base = endpoint or "https://generativelanguage.googleapis.com"
@@ -69,6 +120,8 @@ def call_single_provider(
         payload: dict[str, Any] = {"contents": contents}
         if system_prompt:
             payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
+        if enable_web_search:
+            payload["tools"] = [{"google_search": {}}]
         url = f"{base}/v1beta/models/{urllib.parse.quote(model)}:generateContent?key={urllib.parse.quote(api_key)}"
         data = _post_json(url, payload, headers={})
         candidates = data.get("candidates", [])
@@ -78,7 +131,8 @@ def call_single_provider(
         text = "".join(p.get("text", "") for p in parts).strip()
         if not text:
             raise ProviderError("Risposta vuota da Gemini.")
-        return text
+        web_sources = _extract_gemini_web_sources(candidates[0]) if enable_web_search else []
+        return {"text": text, "web_sources": web_sources}
 
     if engine == "anthropic":
         base = endpoint or "https://api.anthropic.com"
@@ -100,10 +154,16 @@ def call_single_provider(
         text = "".join(p.get("text", "") for p in parts if p.get("type") == "text").strip()
         if not text:
             raise ProviderError("Risposta vuota da Anthropic.")
-        return text
+        return {"text": text, "web_sources": []}
 
     # Default: OpenAI-compatible (OpenAI, Groq, LM Studio, local vLLM, etc.)
     base = endpoint or "https://api.openai.com"
+    if enable_web_search and "api.openai.com" in base and api_key:
+        try:
+            return _call_openai_responses_web(base, api_key, model, messages, system_prompt)
+        except ProviderError:
+            pass
+
     if base.endswith("/v1"):
         url = f"{base}/chat/completions"
     else:
@@ -117,7 +177,16 @@ def call_single_provider(
     text = choices[0].get("message", {}).get("content", "").strip()
     if not text:
         raise ProviderError("Risposta vuota dal provider.")
-    return text
+    return {"text": text, "web_sources": []}
+
+
+def call_single_provider(
+    provider: dict[str, Any],
+    messages: list[dict[str, str]],
+    system_prompt: str = "",
+) -> str:
+    """Invoke a single configured AI provider (lazy-started only on demand)."""
+    return call_single_provider_meta(provider, messages, system_prompt)["text"]
 
 
 def call_with_fallback(
@@ -127,6 +196,7 @@ def call_with_fallback(
     system_prompt: str = "",
     caller: Any = call_single_provider,
     cancel_event: threading.Event | None = None,
+    enable_web_search: bool = False,
 ) -> dict[str, Any]:
     """Call primary provider and automatically fall back along configured fallback_order."""
     enabled = {p["id"]: p for p in settings.get("providers", []) if p.get("enabled", True)}
@@ -153,13 +223,21 @@ def call_with_fallback(
             return {"ok": False, "cancelled": True, "error": "Richiesta interrotta dall'utente.", "attempts": attempts}
         prov = enabled[pid]
         try:
-            reply = caller(prov, messages, system_prompt)
+            web_sources: list[dict[str, str]] = []
+            if enable_web_search and caller is call_single_provider:
+                meta_res = call_single_provider_meta(prov, messages, system_prompt, enable_web_search=True)
+                reply = meta_res["text"]
+                web_sources = meta_res.get("web_sources") or []
+            else:
+                reply = caller(prov, messages, system_prompt)
             if cancel_event is not None and cancel_event.is_set():
                 return {"ok": False, "cancelled": True, "error": "Richiesta interrotta dall'utente.", "attempts": attempts}
             attempts.append({"provider_id": pid, "name": prov.get("name", pid), "status": "ok"})
             return {
                 "ok": True,
                 "text": reply,
+                "web_sources": web_sources,
+                "web_search_enabled": enable_web_search,
                 "used_provider_id": pid,
                 "used_provider_name": prov.get("name", pid),
                 "used_model": prov.get("model", ""),

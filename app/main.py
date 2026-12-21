@@ -24,6 +24,7 @@ from app.ai.prompts import (
 )
 from app.ai.providers import call_with_fallback
 from app.config import configure_ssl_environment, get_resource_root, load_settings, save_settings
+from app.tmdb import gather_tmdb_context_for_ai, get_tmdb_genres, get_tmdb_movie_detail, search_tmdb
 from app.db import (
     ensure_local_db,
     execute_readonly_sql,
@@ -201,6 +202,39 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json({"groups": [], "error": str(exc)}, 500)
                 return
 
+            if path == "/api/tmdb/search":
+                qs = urllib.parse.parse_qs(parsed.query)
+                flat = {k: v[0] for k, v in qs.items() if v}
+                q = flat.get("q", "")
+                settings = load_settings(ctx.settings_path)
+                res = search_tmdb(q, settings.get("tmdb_api_key", ""), filters=flat)
+                status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
+                self._send_json(res, status)
+                return
+
+            if path == "/api/tmdb/genres":
+                settings = load_settings(ctx.settings_path)
+                try:
+                    genres = get_tmdb_genres(settings.get("tmdb_api_key", ""))
+                    self._send_json({"ok": True, "genres": genres})
+                except Exception as exc:
+                    self._send_json({"ok": False, "genres": [], "error": str(exc)}, 502)
+                return
+
+            if path == "/api/tmdb/movie":
+                qs = urllib.parse.parse_qs(parsed.query)
+                raw_id = (qs.get("id") or [""])[0]
+                if not raw_id.isdigit():
+                    self._send_json({"ok": False, "error": "ID film TMDB non valido."}, 400)
+                    return
+                settings = load_settings(ctx.settings_path)
+                try:
+                    film = get_tmdb_movie_detail(int(raw_id), settings.get("tmdb_api_key", ""))
+                    self._send_json({"ok": True, "film": film})
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, 502)
+                return
+
             self._send_json({"error": "Endpoint non trovato"}, 404)
 
         def do_POST(self) -> None:
@@ -280,6 +314,9 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 provider_id = data.get("provider_id")
                 messages = data.get("messages") or []
                 film_id = data.get("film_id")
+                active_source = str(data.get("search_source") or "local")
+                tmdb_film = data.get("tmdb_film") if isinstance(data.get("tmdb_film"), dict) else None
+                allow_web_search = bool(settings.get("allow_ai_web_search", False))
                 req_id = str(data.get("request_id") or f"chat-{threading.get_ident()}")
                 cancel_ev = ctx.register_ai_request(req_id)
                 try:
@@ -361,33 +398,70 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                             use_fallback_rag = False
 
                     if not use_fallback_rag and sql_res is not None:
+                        tmdb_ctx = gather_tmdb_context_for_ai(
+                            last_user_msg,
+                            settings.get("tmdb_api_key", ""),
+                            tmdb_film=tmdb_film,
+                            active_source=active_source,
+                            local_found_count=sql_res.get("row_count", 0) + (1 if current_film else 0),
+                        )
                         ans_sys, ans_usr = build_sql_answer_prompts(
-                            last_user_msg, executed_sql, sql_res, current_film=current_film
+                            last_user_msg,
+                            executed_sql,
+                            sql_res,
+                            current_film=current_film,
+                            tmdb_context=tmdb_ctx,
+                            web_search_enabled=allow_web_search,
                         )
                         ans_messages = list(messages[:-1]) + [{"role": "user", "content": ans_usr}]
                         result = call_with_fallback(
-                            settings, provider_id, ans_messages, system_prompt=ans_sys, cancel_event=cancel_ev
+                            settings,
+                            provider_id,
+                            ans_messages,
+                            system_prompt=ans_sys,
+                            cancel_event=cancel_ev,
+                            enable_web_search=allow_web_search,
                         )
                         result["sql_mode"] = "text_to_sql"
                         result["executed_sql"] = executed_sql
                         result["db_context_count"] = sql_res["row_count"]
                         result["db_context_summary"] = f"Text-to-SQL: {sql_res['row_count']} righe estratte"
+                        result["tmdb_context_count"] = len(tmdb_ctx.get("items") or [])
                         self._send_json(result)
                         return
 
                     # Deterministic RAG fallback
                     db_matches = rag_ctx["cards"]
-                    sys_prompt = build_chat_system_prompt(db_matches, current_film, rag_context=rag_ctx)
-                    result = call_with_fallback(
-                        settings, provider_id, messages, system_prompt=sys_prompt, cancel_event=cancel_ev
-                    )
                     matched_ids = {m.get("id") for m in db_matches} | {c.get("id") for c in rag_ctx.get("compact_list", [])}
                     base_count = rag_ctx.get("total_cards", len(db_matches))
                     total_cards = base_count + (1 if current_film and current_film.get("id") not in matched_ids else 0)
+                    tmdb_ctx = gather_tmdb_context_for_ai(
+                        last_user_msg,
+                        settings.get("tmdb_api_key", ""),
+                        tmdb_film=tmdb_film,
+                        active_source=active_source,
+                        local_found_count=total_cards,
+                    )
+                    sys_prompt = build_chat_system_prompt(
+                        db_matches,
+                        current_film,
+                        rag_context=rag_ctx,
+                        tmdb_context=tmdb_ctx,
+                        web_search_enabled=allow_web_search,
+                    )
+                    result = call_with_fallback(
+                        settings,
+                        provider_id,
+                        messages,
+                        system_prompt=sys_prompt,
+                        cancel_event=cancel_ev,
+                        enable_web_search=allow_web_search,
+                    )
                     result["sql_mode"] = "fallback_rag"
                     result["executed_sql"] = ""
                     result["db_context_count"] = total_cards
                     result["db_context_summary"] = rag_ctx.get("summary", "")
+                    result["tmdb_context_count"] = len(tmdb_ctx.get("items") or [])
                     self._send_json(result)
                 finally:
                     ctx.finish_ai_request(req_id)

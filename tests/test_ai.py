@@ -3,9 +3,11 @@
 import threading
 import unittest
 
+from unittest.mock import patch
+
 from app.ai.discovery import find_new_local_models
-from app.ai.prompts import parse_and_sanitize_ai_proposals
-from app.ai.providers import ProviderError, call_with_fallback
+from app.ai.prompts import build_chat_system_prompt, parse_and_sanitize_ai_proposals
+from app.ai.providers import ProviderError, call_single_provider_meta, call_with_fallback
 
 
 class TestAI(unittest.TestCase):
@@ -74,6 +76,44 @@ class TestAI(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertTrue(res["cancelled"])
         self.assertEqual(calls, ["p1"])  # Must NOT fall back to p2
+
+    def test_build_chat_system_prompt_includes_three_sources(self) -> None:
+        prompt = build_chat_system_prompt(
+            db_matches=[{"id": 1, "titolo_it": "Taxi Driver", "stelle": 4.0}],
+            tmdb_context={"items": [{"titolo_it": "Killers of the Flower Moon", "tmdb_vote": 7.5}]},
+            web_search_enabled=True,
+        )
+        self.assertIn("[Mereghetti]", prompt)
+        self.assertIn("[TMDB]", prompt)
+        self.assertIn("[Web]", prompt)
+        self.assertIn("Killers of the Flower Moon", prompt)
+
+    def test_gemini_google_search_grounding_payload_and_sources(self) -> None:
+        captured: dict = {}
+
+        def fake_post(url: str, payload: dict, headers: dict, timeout: float = 45.0) -> dict:
+            captured["url"] = url
+            captured["payload"] = payload
+            return {
+                "candidates": [
+                    {
+                        "content": {"parts": [{"text": "Risposta [Web]"}]},
+                        "groundingMetadata": {
+                            "groundingChunks": [
+                                {"web": {"uri": "https://example.com/news", "title": "Notizia"}}
+                            ]
+                        },
+                    }
+                ]
+            }
+
+        prov = {"engine": "gemini", "model": "gemini-2.5-flash", "api_key": "k"}
+        with patch("app.ai.providers._post_json", side_effect=fake_post):
+            res = call_single_provider_meta(
+                prov, [{"role": "user", "content": "ultime uscite"}], enable_web_search=True
+            )
+        self.assertEqual(captured["payload"]["tools"], [{"google_search": {}}])
+        self.assertEqual(res["web_sources"], [{"title": "Notizia", "url": "https://example.com/news"}])
 
 
 if __name__ == "__main__":
