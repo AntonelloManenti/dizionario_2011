@@ -110,11 +110,13 @@ def build_orchestrator_prompts(
         f"Ricerca Web nativa abilitata: {'SI' if web_search_enabled else 'NO'}.\n"
         "Analizza la domanda dell'utente e rispondi ESCLUSIVAMENTE con un oggetto JSON valido (nessun testo prima o dopo).\n"
         "Usa esattamente uno di questi due schemi:\n"
-        "1) Se la richiesta è ambigua, vaga o incompleta:\n"
-        '{ "stato": "chiarimento", "domanda_utente": "domanda sintetica e chiara per chiedere conferma" }\n'
+        "1) Se la richiesta è ambigua, vaga, un semplice saluto (es. 'ciao') o incompleta:\n"
+        '{ "stato": "chiarimento", "domanda_utente": "Ciao! Cosa vorresti cercare o chiedere sui film?" }\n'
         "2) Se la richiesta è chiara:\n"
         '{ "stato": "ok", "sorgenti": ["mereghetti"], "istruzioni_sql": "descrizione precisa dei dati da estrarre includendo sempre titolo, anno e valori richiesti", "richiede_calcolo": true/false, "cerca_web_se_manca": true/false }\n'
-        "Regole: in 'sorgenti' usa solo nomi tra quelli attivi (es. 'mereghetti', 'tmdb', 'omdb'). "
+        "Regole: in 'domanda_utente' scrivi SEMPRE una domanda naturale e contestuale rivolta all'utente (non copiare mai frasi segnaposto o istruzioni).\n"
+        "In 'sorgenti' usa solo nomi tra quelli attivi (es. 'mereghetti', 'tmdb', 'omdb'). "
+        "Se la domanda riguarda dati o statistiche generali su sorgenti esterne (es. 'quanti film ha TMDB?') e NON il catalogo locale, NON includere 'mereghetti' in 'sorgenti'.\n"
         "In 'istruzioni_sql' specifica sempre di estrarre titolo, anno e i campi necessari (mai solo un numero isolato)."
     )
     user_parts = []
@@ -143,10 +145,17 @@ def parse_orchestrator_response(
         parsed = json.loads(candidate)
         if isinstance(parsed, dict):
             stato = str(parsed.get("stato") or "").strip().lower()
-            if stato == "chiarimento" and str(parsed.get("domanda_utente") or "").strip():
+            if stato == "chiarimento":
+                q_out = str(parsed.get("domanda_utente") or "").strip()
+                bad_placeholders = {
+                    "domanda sintetica e chiara per chiedere conferma",
+                    "domanda sintetica e chiara per chiedere conferma.",
+                }
+                if not q_out or q_out.lower() in bad_placeholders or q_out.startswith("<scrivi qui"):
+                    q_out = "Ciao! Cosa vorresti cercare o chiedere sui film?"
                 return {
                     "stato": "chiarimento",
-                    "domanda_utente": str(parsed["domanda_utente"]).strip(),
+                    "domanda_utente": q_out,
                 }
             if stato == "ok":
                 sorgenti = parsed.get("sorgenti")

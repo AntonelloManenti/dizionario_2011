@@ -1975,8 +1975,8 @@ window.sendAiChat = async function() {
     const dbCount = Number(data.db_context_count ?? 0);
     const tmdbCount = Number(data.tmdb_context_count ?? 0);
     const dbNote = data.db_context_summary
-      ? `Contesto: ${data.db_context_summary}`
-      : `Basato su ${dbCount} ${dbCount === 1 ? 'scheda' : 'schede'} di mereghetti_full.db`;
+      ? data.db_context_summary
+      : (dbCount > 0 ? `Basato su ${dbCount} ${dbCount === 1 ? 'scheda' : 'schede'} di mereghetti_full.db` : 'Risposta generale del modello (nessun dato estratto da mereghetti_full.db)');
     const tmdbNote = tmdbCount > 0 ? ` &middot; TMDB: ${tmdbCount} risultati` : '';
     const webSources = Array.isArray(data.web_sources) ? data.web_sources : [];
     const webHtml = webSources.length > 0
@@ -2259,8 +2259,8 @@ window.confirmTextOperationAndAnswer = async function() {
     const dbCount = Number(data.db_context_count ?? 0);
     const tmdbCount = Number(data.tmdb_context_count ?? 0);
     const dbNote = data.db_context_summary
-      ? `Contesto: ${data.db_context_summary}`
-      : `Basato su ${dbCount} ${dbCount === 1 ? 'scheda' : 'schede'} di mereghetti_full.db`;
+      ? data.db_context_summary
+      : (dbCount > 0 ? `Basato su ${dbCount} ${dbCount === 1 ? 'scheda' : 'schede'} di mereghetti_full.db` : 'Risposta generale del modello (nessun dato estratto da mereghetti_full.db)');
     const tmdbNote = tmdbCount > 0 ? ` &middot; TMDB: ${tmdbCount} risultati` : '';
     const webSources = Array.isArray(data.web_sources) ? data.web_sources : [];
     const webHtml = webSources.length > 0
