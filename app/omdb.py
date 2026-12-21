@@ -98,6 +98,7 @@ def search_omdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
         return {"groups": []}
 
     flt = filters or {}
+    show_all = str(flt.get("show_all") or "").strip().lower() in ("1", "true", "yes")
     allowed_fields = _parse_allowed_fields(flt.get("fields"))
     fields_restricted = allowed_fields != VALID_TMDB_SEARCH_FIELDS
 
@@ -133,7 +134,23 @@ def search_omdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
             }
         return {"groups": []}
 
-    raw_items = (res.get("Search") or [])[:10]
+    raw_items = list(res.get("Search") or [])[:10]
+    try:
+        total_api = int(res.get("totalResults") or len(raw_items))
+    except ValueError:
+        total_api = len(raw_items)
+
+    if show_all and total_api > 10:
+        max_pages = min((total_api + 9) // 10, 5)
+        for pg in range(2, max_pages + 1):
+            try:
+                more = _omdb_get({**search_params, "page": pg}, key)
+                if more.get("Response") == "True":
+                    raw_items.extend(more.get("Search") or [])
+            except Exception:
+                break
+        raw_items = raw_items[:50]
+
     if not raw_items:
         return {"groups": []}
 
@@ -150,10 +167,6 @@ def search_omdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
     if not items:
         return {"groups": []}
 
-    try:
-        total_api = int(res.get("totalResults") or len(items))
-    except ValueError:
-        total_api = len(items)
     truncated = (not fields_restricted) and (total_api > len(items))
 
     return {
@@ -163,7 +176,7 @@ def search_omdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
                 "label": "Risultati (OMDb)",
                 "color": "#0284c7",
                 "items": items,
-                "limit": 10,
+                "limit": 50 if show_all else 10,
                 "total_count": total_api if truncated else len(items),
                 "truncated": truncated,
             }

@@ -204,9 +204,18 @@ def _discover_tmdb(query: str, api_key: str, filters: dict[str, Any]) -> dict[st
         if pid:
             params["with_people"] = str(pid)
 
+    show_all = str(filters.get("show_all") or "").strip().lower() in ("1", "true", "yes")
     disc_res = _tmdb_get("/discover/movie", api_key, params)
-    all_raw = disc_res.get("results") or []
-    raw_movies = all_raw[:20]
+    all_raw = list(disc_res.get("results") or [])
+    total_pages = int(disc_res.get("total_pages") or 1)
+    if show_all and total_pages > 1:
+        for pg in range(2, min(total_pages, 3) + 1):
+            try:
+                more = _tmdb_get("/discover/movie", api_key, {**params, "page": pg})
+                all_raw.extend(more.get("results") or [])
+            except Exception:
+                break
+    raw_movies = all_raw[:60] if show_all else all_raw[:20]
     if not raw_movies:
         return {"groups": []}
 
@@ -233,7 +242,7 @@ def _discover_tmdb(query: str, api_key: str, filters: dict[str, Any]) -> dict[st
                 "label": "Risultati (TMDB)",
                 "color": "#2563eb",
                 "items": enriched,
-                "limit": 20,
+                "limit": 60 if show_all else 20,
                 "total_count": total_api if truncated else len(enriched),
                 "truncated": truncated,
             }
@@ -301,6 +310,7 @@ def search_tmdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
         }
 
     flt = filters or {}
+    show_all = str(flt.get("show_all") or "").strip().lower() in ("1", "true", "yes")
     allowed_fields = _parse_allowed_fields(flt.get("fields"))
     fields_restricted = allowed_fields != VALID_TMDB_SEARCH_FIELDS
     has_filters = any(
@@ -340,8 +350,16 @@ def search_tmdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
             "error": "Impossibile contattare TMDB. Verifica la connessione internet e riprova.",
         }
 
-    all_raw_movies = movie_res.get("results") or []
-    raw_movies = all_raw_movies[:15]
+    all_raw_movies = list(movie_res.get("results") or [])
+    movie_total_pages = int(movie_res.get("total_pages") or 1)
+    if show_all and movie_total_pages > 1:
+        for pg in range(2, min(movie_total_pages, 3) + 1):
+            try:
+                more = _tmdb_get("/search/movie", key, {"query": q, "include_adult": "false", "page": pg})
+                all_raw_movies.extend(more.get("results") or [])
+            except Exception:
+                break
+    raw_movies = all_raw_movies[:60] if show_all else all_raw_movies[:15]
     raw_people = (person_res.get("results") or [])[:3]
 
     person_movie_stubs: list[dict[str, Any]] = []
@@ -372,7 +390,7 @@ def search_tmdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
             reverse=True,
         )
         total_person_movies = len(person_movie_stubs)
-        person_movie_stubs = person_movie_stubs[:15]
+        person_movie_stubs = person_movie_stubs[:60] if show_all else person_movie_stubs[:15]
 
     # Enrich all unique stubs in parallel to include runtime, director, cast, and overview
     all_stubs_by_id: dict[int, dict[str, Any]] = {}
@@ -413,7 +431,7 @@ def search_tmdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
             "label": "Trovato nel titolo (TMDB)",
             "color": "#2563eb",
             "items": movie_items,
-            "limit": 15,
+            "limit": 60 if show_all else 15,
             "total_count": total_movies_api if movie_truncated else len(movie_items),
             "truncated": movie_truncated,
         })
@@ -424,7 +442,7 @@ def search_tmdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
             "label": "Trovato nel regista / cast (TMDB)",
             "color": "#7c3aed",
             "items": person_items,
-            "limit": 15,
+            "limit": 60 if show_all else 15,
             "total_count": total_person_movies if person_truncated else len(person_items),
             "truncated": person_truncated,
         })
