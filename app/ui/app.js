@@ -970,11 +970,14 @@ function renderUnifiedResults(data, q, resetCategory = true) {
       ].join('')
     : '';
 
-  const srcPillsHtml = allItems.length > 0
+  const activePrimarySourcesCount = UNIFIED_SOURCE_ORDER
+    .filter(sKey => sKey !== 'web' && (srcCounts[sKey] || 0) > 0)
+    .length;
+  const srcPillsHtml = (allItems.length > 0 && activePrimarySourcesCount >= 2)
     ? [
         `<button type="button" class="unified-cat-pill${activeUnifiedSourceFilter === 'all' ? ' active' : ''}" onclick="setUnifiedSourceFilter('all')">Tutte <span class="unified-cat-count">${allItems.length}</span></button>`,
         ...UNIFIED_SOURCE_ORDER
-          .filter(sKey => (srcCounts[sKey] || 0) > 0)
+          .filter(sKey => sKey !== 'web' && (srcCounts[sKey] || 0) > 0)
           .map(sKey => {
             const lbl = (SOURCE_BADGE_MAP[sKey] ? SOURCE_BADGE_MAP[sKey].label : sKey);
             return `<button type="button" class="unified-cat-pill${activeUnifiedSourceFilter === sKey ? ' active' : ''}" onclick="setUnifiedSourceFilter('${sKey}')">${escHtml(lbl)} <span class="unified-cat-count">${srcCounts[sKey]}</span></button>`;
@@ -1197,6 +1200,144 @@ window.openLocalFromUnified = function(itemKey) {
   renderModalView(localKey);
 };
 
+function normalizeMatchText(raw) {
+  return String(raw || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function textMatchesTokens(text, tokens) {
+  if (!tokens.length) return false;
+  const hay = normalizeMatchText(text);
+  if (!hay) return false;
+  return tokens.every(tok => hay.includes(tok));
+}
+
+function computeSingleMatchCategories(item, sourceKey, q) {
+  const tokens = (normalizeMatchText(q).match(/[a-z0-9]+/g) || []).filter(t => t.length >= 2);
+  const found = new Set();
+  if (tokens.length > 0) {
+    if (textMatchesTokens(item.titolo_it, tokens) || textMatchesTokens(item.titolo_orig, tokens)) {
+      found.add('titolo');
+    }
+    if (textMatchesTokens(item.regista, tokens)) {
+      found.add('regista');
+    }
+    if (textMatchesTokens(item.cast, tokens)) {
+      found.add('cast');
+    }
+    if (sourceKey === 'local' && textMatchesTokens(item.recensione, tokens)) {
+      found.add('recensione');
+    } else if (sourceKey !== 'local' && (textMatchesTokens(item.recensione, tokens) || textMatchesTokens(item.extract, tokens))) {
+      found.add('trama');
+    }
+  }
+  if (found.size === 0) found.add('altro');
+  return UNIFIED_CATEGORY_ORDER.filter(cat => found.has(cat));
+}
+
+function adaptSingleSourceToUnified(data, sourceKey, q) {
+  const normSrc = sourceKey === 'wiki' ? 'wikipedia' : sourceKey;
+  const webItems = Array.isArray(data && data.web_results) ? data.web_results : [];
+  const webStatus = (data && data.web_status && typeof data.web_status === 'object') ? data.web_status : null;
+
+  let rawItems = [];
+  if (normSrc === 'wikipedia') {
+    rawItems = Array.isArray(data && data.items) ? data.items : [];
+  } else {
+    const seen = new Set();
+    for (const g of (Array.isArray(data && data.groups) ? data.groups : [])) {
+      for (const it of (Array.isArray(g && g.items) ? g.items : [])) {
+        const dedupKey = (it.id !== undefined && it.id !== null && it.id !== '')
+          ? String(it.id)
+          : `${it.imdb_id || it.tmdb_id || it.titolo_it || ''}|${it.anno || ''}`;
+        if (seen.has(dedupKey)) continue;
+        seen.add(dedupKey);
+        rawItems.push(it);
+      }
+    }
+  }
+
+  const items = rawItems.map(it => {
+    const ratings = [];
+    if (normSrc === 'local' && it.stelle !== undefined && it.stelle !== null && it.stelle !== '') {
+      ratings.push({
+        source: 'local',
+        label: 'Mereghetti',
+        kind: 'stars',
+        value: Number(it.stelle),
+        display: `${Number(it.stelle).toFixed(1)}/4`,
+      });
+    } else if (normSrc === 'tmdb' && it.tmdb_vote !== undefined && it.tmdb_vote !== null && it.tmdb_vote !== '') {
+      const cnt = Number(it.tmdb_vote_count || 0);
+      ratings.push({
+        source: 'tmdb',
+        label: 'TMDB',
+        kind: 'score',
+        value: Number(it.tmdb_vote),
+        count: cnt,
+        display: `${Number(it.tmdb_vote).toFixed(1)}/10` + (cnt ? ` (${cnt.toLocaleString('it-IT')} voti)` : ''),
+      });
+    } else if (normSrc === 'omdb') {
+      if (it.imdb_rating) {
+        ratings.push({ source: 'omdb', label: 'OMDb · IMDb', kind: 'score', display: `${it.imdb_rating}/10` });
+      } else if (it.tmdb_vote !== undefined && it.tmdb_vote !== null && it.tmdb_vote !== '') {
+        ratings.push({ source: 'omdb', label: 'OMDb · IMDb', kind: 'score', display: `${Number(it.tmdb_vote).toFixed(1)}/10` });
+      }
+      if (it.rotten_tomatoes) {
+        ratings.push({ source: 'omdb', label: 'Rotten Tomatoes', kind: 'score', display: String(it.rotten_tomatoes) });
+      }
+    }
+
+    const reviews = [];
+    const revText = normSrc === 'wikipedia' ? (it.extract || '') : (it.recensione || '');
+    if (revText) {
+      reviews.push({
+        source: normSrc,
+        label: normSrc === 'local' ? 'Recensione Mereghetti' : (normSrc === 'wikipedia' ? 'Estratto Wikipedia' : (normSrc === 'tmdb' ? 'Trama TMDB' : 'Trama OMDb')),
+        text: revText,
+      });
+    }
+
+    const sources = webItems.length > 0 ? [normSrc, 'web'] : [normSrc];
+    return {
+      ...it,
+      sources,
+      ratings,
+      reviews,
+      web_results: webItems,
+      match_categories: computeSingleMatchCategories(it, normSrc, q),
+    };
+  });
+
+  const categoryCounts = {};
+  for (const cat of UNIFIED_CATEGORY_ORDER) categoryCounts[cat] = 0;
+  for (const card of items) {
+    for (const cat of (card.match_categories || [])) {
+      categoryCounts[cat] = (categoryCounts[cat] || 0) + 1;
+    }
+  }
+
+  const sourcesStatus = {
+    [normSrc]: { active: true, count: items.length },
+  };
+  if (webStatus && webStatus.active) {
+    sourcesStatus.web = webStatus;
+  }
+
+  return {
+    items,
+    offline: Boolean(data && data.offline),
+    category_counts: categoryCounts,
+    suggestions: [],
+    web_results: webItems,
+    sources_status: sourcesStatus,
+  };
+}
+
 async function runSearch(keepScroll = false) {
   const q = input.value.trim();
   lastQuery = q;
@@ -1314,59 +1455,11 @@ async function runSearch(keepScroll = false) {
     lastSearchParamsStr = params.toString();
     lastSearchSource = searchSource;
 
-    if (searchSource === 'all') {
-      lastSearchGroups = [];
-      renderUnifiedResults(data, q);
-      if (!keepScroll) window.scrollTo({ top: 0, behavior: 'smooth' });
-      return;
-    }
-    if (searchSource === 'wiki') {
-      lastSearchGroups = [];
-      renderWikiResults(data, q);
-      if (!keepScroll) window.scrollTo({ top: 0, behavior: 'smooth' });
-      return;
-    }
-
-    if (!data.groups || data.groups.length === 0) {
-      lastSearchGroups = [];
-      const webIntEmpty = renderSingleTabWebIntegrationHtml(data, searchSource, 0);
-      resultsEl.innerHTML = webIntEmpty.summaryHtml + `<div class="empty-msg">Nessun risultato trovato.</div>` + webIntEmpty.resultsHtml;
-      return;
-    }
-
-    lastSearchGroups = data.groups;
-    const totalPrimaryCount = data.groups.reduce((acc, g) => acc + ((g.items && g.items.length) || 0), 0);
-    const webInt = renderSingleTabWebIntegrationHtml(data, searchSource, totalPrimaryCount);
-
-    const exportBarHtml = `
-      <div class="export-bar">
-        <span class="export-bar-label">Esporta elenco:</span>
-        <button type="button" class="btn-std export-btn" onclick="exportResults('xlsx')">Excel (.xlsx)</button>
-        <button type="button" class="btn-std export-btn" onclick="exportResults('pdf')">PDF (.pdf)</button>
-        <button type="button" class="btn-std export-btn" onclick="exportResults('docx')">Word (.docx)</button>
-        <span id="exportListStatus" class="export-status"></span>
-      </div>
-    `;
-
-    let html = webInt.summaryHtml + exportBarHtml;
-    const counterObj = { count: 0 };
-    for (const g of data.groups) {
-      const isTruncated = Boolean(g.truncated);
-      const countBadge = isTruncated ? `${g.items.length}+` : String(g.items.length);
-      html += `<div class="section" data-field="${escHtml(g.field)}">`;
-      html += `<button type="button" class="section-header" aria-expanded="false" onclick="toggleResultSection(this)">`
-        + `<span class="section-chevron">▸</span>`
-        + `<span class="section-title">${escHtml(g.label)}</span>`
-        + `<span class="badge" style="background:${g.color}">${countBadge}</span>`
-        + `<span class="section-toggle-hint">Mostra</span>`
-        + `</button>`;
-      html += `<div class="section-body">`;
-      html += buildSectionInnerHtml(g, counterObj);
-      html += `</div>`;
-      html += `</div>`;
-    }
-    html += webInt.resultsHtml;
-    resultsEl.innerHTML = html;
+    lastSearchGroups = [];
+    const unifiedData = searchSource === 'all'
+      ? data
+      : adaptSingleSourceToUnified(data, searchSource, q);
+    renderUnifiedResults(unifiedData, q);
     if (!keepScroll) window.scrollTo({ top: 0, behavior: 'smooth' });
   } catch (err) {
     resultsEl.innerHTML = `<div class="error-msg">Errore locale: ${escHtml(err.message)}</div>`;

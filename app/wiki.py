@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import re
 import urllib.error
@@ -659,8 +660,8 @@ def search_web_for_ai(query: str, max_results: int = 4) -> list[dict[str, str]]:
             flags=re.IGNORECASE | re.DOTALL,
         )
         for idx, (href, raw_title) in enumerate(links[:max_results]):
-            title = re.sub(r"<[^>]+>", "", raw_title).strip()
-            snip = re.sub(r"<[^>]+>", "", snippets[idx]).strip() if idx < len(snippets) else ""
+            title = html.unescape(re.sub(r"<[^>]+>", "", raw_title)).strip()
+            snip = html.unescape(re.sub(r"<[^>]+>", "", snippets[idx])).strip() if idx < len(snippets) else ""
             if "uddg=" in href:
                 parsed_qs = urllib.parse.parse_qs(urllib.parse.urlparse(href).query)
                 href = (parsed_qs.get("uddg") or [href])[0]
@@ -680,8 +681,8 @@ def search_web_for_ai(query: str, max_results: int = 4) -> list[dict[str, str]]:
             )
             data = _http_get_json(wiki_url, timeout=5.0)
             for item in (data.get("query", {}).get("search") or [])[:max_results]:
-                title = str(item.get("title") or "").strip()
-                snip = re.sub(r"<[^>]+>", "", str(item.get("snippet") or "")).strip()
+                title = html.unescape(str(item.get("title") or "")).strip()
+                snip = html.unescape(re.sub(r"<[^>]+>", "", str(item.get("snippet") or ""))).strip()
                 if title:
                     results.append(
                         {
