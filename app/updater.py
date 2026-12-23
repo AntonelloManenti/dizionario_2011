@@ -261,7 +261,7 @@ def launch_installer_and_exit(installer_path: Path, *, relaunch: bool = True) ->
     """Launch platform installer to replace ONLY app binaries (never user data/DB) and exit."""
     if sys.platform == "win32":
         # Inno Setup silent upgrade: updates {app} binaries, leaves %LOCALAPPDATA%\dizionario_2011\mereghetti_full.db untouched
-        cmd = [str(installer_path), "/SILENT", "/CLOSEAPPLICATIONS", f"/relaunch={'1' if relaunch else '0'}"]
+        cmd = [str(installer_path), "/SILENT", "/CLOSEAPPLICATIONS", "/desktopicon=0", f"/relaunch={'1' if relaunch else '0'}"]
         subprocess.Popen(
             cmd,
             creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,

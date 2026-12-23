@@ -72,12 +72,30 @@ jobs:
 
           [Icons]
           Name: "{group}\Il Mestolo 2011"; Filename: "{app}\Il Mestolo 2011.exe"
-          Name: "{autodesktop}\Il Mestolo 2011"; Filename: "{app}\Il Mestolo 2011.exe"
+          Name: "{autodesktop}\Il Mestolo 2011"; Filename: "{app}\Il Mestolo 2011.exe"; Check: ShouldCreateDesktopIcon
 
           [Run]
           Filename: "{app}\Il Mestolo 2011.exe"; Description: "Avvia Il Mestolo 2011"; Flags: nowait postinstall runasoriginaluser; Check: ShouldRelaunch
 
           [Code]
+          var
+            WasAlreadyInstalled: Boolean;
+
+          function InitializeSetup(): Boolean;
+          begin
+            WasAlreadyInstalled :=
+              FileExists(ExpandConstant('{autopf}\Il Mestolo 2011\Il Mestolo 2011.exe'))
+              or RegKeyExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Il Mestolo 2011_is1')
+              or RegKeyExists(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Il Mestolo 2011_is1');
+            Result := True;
+          end;
+
+          function ShouldCreateDesktopIcon(): Boolean;
+          begin
+            Result := (ExpandConstant('{param:desktopicon|auto}') = '1')
+              or ((ExpandConstant('{param:desktopicon|auto}') <> '0') and (not WasAlreadyInstalled));
+          end;
+
           function ShouldRelaunch(): Boolean;
           begin
             Result := ExpandConstant('{param:relaunch|1}') = '1';
