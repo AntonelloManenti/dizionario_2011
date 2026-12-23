@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
+import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -86,6 +90,7 @@ def call_single_provider_meta(
     system_prompt: str = "",
     *,
     enable_web_search: bool = False,
+    keep_alive: int | str | None = None,
 ) -> dict[str, Any]:
     """Invoke a single configured AI provider and return text + optional web_sources."""
     engine = (provider.get("engine") or "openai_compat").lower()
@@ -103,6 +108,8 @@ def call_single_provider_meta(
         ctx_len = int(provider.get("context_length") or 0)
         if ctx_len > 0:
             payload_ollama["options"] = {"num_ctx": ctx_len}
+        if keep_alive is not None:
+            payload_ollama["keep_alive"] = keep_alive
         data = _post_json(
             f"{base}/api/chat",
             payload_ollama,
@@ -242,6 +249,107 @@ def resolve_role_provider_id(
     return enabled[0]["id"]
 
 
+def _is_http_reachable(url: str, timeout: float = 0.8) -> bool:
+    try:
+        req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()):
+            return True
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return False
+
+
+def ensure_local_engine_ready(provider: dict[str, Any], progress_cb: Any = None) -> tuple[bool, str]:
+    """Pre-flight check & auto-start for supported local AI engines (Ollama / LM Studio)."""
+    if (provider.get("kind") or "").lower() != "local":
+        return True, ""
+
+    engine = (provider.get("engine") or "openai_compat").lower()
+    endpoint = (provider.get("endpoint") or "").rstrip("/")
+    model = (provider.get("model") or "").strip()
+    name = str(provider.get("name") or engine)
+    pid = str(provider.get("id") or "").lower()
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+
+    if engine == "ollama":
+        base = endpoint or "http://127.0.0.1:11434"
+        probe = f"{base}/api/tags"
+        if progress_cb is not None:
+            progress_cb("Verifica motore Ollama...")
+        if _is_http_reachable(probe):
+            return True, ""
+        ollama_bin = shutil.which("ollama")
+        if not ollama_bin:
+            return False, f"CLI 'ollama' non trovata nel PATH e server non in ascolto su {base}."
+        if progress_cb is not None:
+            progress_cb("Avvio del server Ollama in background...")
+        try:
+            subprocess.Popen(
+                [ollama_bin, "serve"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creationflags,
+            )
+        except OSError as exc:
+            return False, f"Impossibile avviare Ollama: {exc}"
+        for _ in range(16):
+            time.sleep(0.5)
+            if _is_http_reachable(probe):
+                if progress_cb is not None:
+                    progress_cb("Ollama: In ascolto")
+                return True, ""
+        return False, f"Timeout avvio Ollama: non risponde su {base}."
+
+    if engine == "openai_compat":
+        base = endpoint or "http://127.0.0.1:1234"
+        probe = f"{base}/v1/models"
+        if progress_cb is not None:
+            progress_cb(f"Verifica motore {name}...")
+        if _is_http_reachable(probe):
+            return True, ""
+        is_lmstudio = ("1234" in base) or ("lm studio" in name.lower()) or ("lmstudio" in pid)
+        if is_lmstudio:
+            lms_bin = shutil.which("lms")
+            if not lms_bin:
+                return False, f"CLI 'lms' di LM Studio non trovata nel PATH e server non in ascolto su {base}."
+            if progress_cb is not None:
+                progress_cb("Avvio di LM Studio e caricamento del modello in corso...")
+            try:
+                subprocess.run(
+                    [lms_bin, "server", "start"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=15,
+                    creationflags=creationflags,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                return False, f"Impossibile avviare LM Studio: {exc}"
+            ready = False
+            for _ in range(16):
+                time.sleep(0.5)
+                if _is_http_reachable(probe):
+                    ready = True
+                    break
+            if not ready:
+                return False, f"Timeout avvio LM Studio: non risponde su {base}."
+            if model:
+                if progress_cb is not None:
+                    progress_cb(f"Caricamento modello {model} in LM Studio...")
+                try:
+                    subprocess.run(
+                        [lms_bin, "load", model],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=30,
+                        creationflags=creationflags,
+                    )
+                except (OSError, subprocess.SubprocessError) as exc:
+                    return False, f"Errore caricamento modello {model} in LM Studio: {exc}"
+            return True, ""
+        return False, f"{name} spento o non in ascolto su {base}."
+
+    return True, ""
+
+
 def call_with_fallback(
     settings: dict[str, Any],
     primary_provider_id: str | None,
@@ -253,6 +361,8 @@ def call_with_fallback(
     *,
     role: str | None = None,
     context_length: int | None = None,
+    progress_cb: Any = None,
+    keep_alive: int | str | None = None,
 ) -> dict[str, Any]:
     """Call primary provider and automatically fall back along configured fallback_order."""
     enabled = {p["id"]: p for p in settings.get("providers", []) if is_provider_enabled_for_role(p, role)}
@@ -292,9 +402,19 @@ def call_with_fallback(
         if ctx_override > 0 and not prov.get("context_length"):
             prov["context_length"] = ctx_override
         try:
+            if caller is call_single_provider and prov.get("kind") == "local":
+                ok_ready, ready_err = ensure_local_engine_ready(prov, progress_cb=progress_cb)
+                if not ok_ready:
+                    raise ProviderError(ready_err)
             web_sources: list[dict[str, str]] = []
-            if enable_web_search and caller is call_single_provider:
-                meta_res = call_single_provider_meta(prov, messages, system_prompt, enable_web_search=True)
+            if (enable_web_search or (keep_alive is not None and prov.get("engine") == "ollama")) and caller is call_single_provider:
+                meta_res = call_single_provider_meta(
+                    prov,
+                    messages,
+                    system_prompt,
+                    enable_web_search=enable_web_search,
+                    keep_alive=keep_alive if prov.get("engine") == "ollama" else None,
+                )
                 reply = meta_res["text"]
                 web_sources = meta_res.get("web_sources") or []
             else:
@@ -319,8 +439,9 @@ def call_with_fallback(
                 return {"ok": False, "cancelled": True, "error": "Richiesta interrotta dall'utente.", "attempts": attempts}
             attempts.append({"provider_id": pid, "name": prov.get("name", pid), "status": f"errore: {exc}"})
 
+    detail = "; ".join(f"{a['name']}: {a['status']}" for a in attempts)
     return {
         "ok": False,
-        "error": "Tutti i provider nella catena di fallback hanno fallito.",
+        "error": detail or "Tutti i provider nella catena di fallback hanno fallito.",
         "attempts": attempts,
     }

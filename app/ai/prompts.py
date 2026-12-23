@@ -64,6 +64,7 @@ def build_chat_system_prompt(
         "Sei l'assistente del dizionario cinematografico Il Mestolo 2011 (Mereghetti 2011).",
         *_source_hierarchy_rules(web_search_enabled),
         "- Se sono presenti statistiche aggregate per un soggetto (es. totale film, media stelle, voto min/max), usa quei numeri per l'analisi complessiva.",
+        "- Rispondi sempre ai quesiti dell'utente in italiano usando i dati forniti; non rispondere mai con un'altra domanda o ripetendo la richiesta.",
         "- Quando ricevi un ELENCO COMPLETO compatto, riporta TUTTI i titoli forniti nell'ordine richiesto, senza fermarti ai primi 3.",
         "- NON inventare mai voti, film, registi o recensioni assenti dalle fonti fornite.",
         "- Puoi organizzare la risposta con elenchi o tabelle Markdown chiare.",
@@ -110,9 +111,9 @@ def build_orchestrator_prompts(
         f"Ricerca Web nativa abilitata: {'SI' if web_search_enabled else 'NO'}.\n"
         "Analizza la domanda dell'utente e rispondi ESCLUSIVAMENTE con un oggetto JSON valido (nessun testo prima o dopo).\n"
         "Usa esattamente uno di questi due schemi:\n"
-        "1) Se la richiesta è ambigua, vaga, un semplice saluto (es. 'ciao') o incompleta:\n"
+        "1) Solo se la richiesta è un semplice saluto (es. 'ciao', 'salve') o priva di qualsiasi soggetto cinematografico:\n"
         '{ "stato": "chiarimento", "domanda_utente": "Ciao! Cosa vorresti cercare o chiedere sui film?" }\n'
-        "2) Se la richiesta è chiara:\n"
+        "2) Per qualsiasi domanda su film, registi, attori, voti, confronti o calcoli (anche con più domande insieme), rispondi SEMPRE con stato ok:\n"
         '{ "stato": "ok", "sorgenti": ["mereghetti"], "istruzioni_sql": "descrizione precisa dei dati da estrarre includendo sempre titolo, anno e valori richiesti", "richiede_calcolo": true/false, "cerca_web_se_manca": true/false }\n'
         "Regole: in 'domanda_utente' scrivi SEMPRE una domanda naturale e contestuale rivolta all'utente (non copiare mai frasi segnaposto o istruzioni).\n"
         "In 'sorgenti' usa solo nomi tra quelli attivi (es. 'mereghetti', 'tmdb', 'omdb'). "
@@ -288,6 +289,7 @@ def build_sql_answer_prompts(
         [
             "Sei il sintetizzatore finale del dizionario cinematografico Il Mestolo 2011 (Mereghetti 2011).",
             *_source_hierarchy_rules(web_search_enabled),
+            "- Rispondi sempre ai quesiti dell'utente in italiano usando i dati forniti; non rispondere mai con un'altra domanda o ripetendo la richiesta.",
             "- Rispondi in italiano naturale, diretto e completo, citando esplicitamente i titoli dei film, gli anni, i valori estratti e i calcoli richiesti.",
             "- VIETATO iniziare la risposta con etichette come 'Risposta utente:', 'Risposta:', 'Ecco la risposta:' o simili.",
             "- Indica sinteticamente la fonte dei dati (Mereghetti 2011, TMDB, OMDb, Web).",

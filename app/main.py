@@ -46,9 +46,10 @@ from app.ai.standalone import (
     unload_all_ollama_models,
     unload_ollama_model,
 )
-from app.config import configure_ssl_environment, get_resource_root, load_settings, save_settings
+from app.config import DEFAULT_SETTINGS, configure_ssl_environment, get_resource_root, load_settings, save_settings
 from app.tmdb import gather_tmdb_context_for_ai, get_tmdb_genres, get_tmdb_movie_detail, search_tmdb
-from app.omdb import search_omdb
+from app.omdb import get_omdb_quota_status, is_omdb_rate_limited, search_omdb
+from app.unified_search import classify_match, search_all_sources, search_wikipedia_entries, suggest_typo_corrections
 from app.exporter import generate_export_bytes
 from app.db import (
     ensure_local_db,
@@ -257,6 +258,270 @@ def _try_deterministic_superlative_query(db_path: Path, question_text: str) -> d
     return None
 
 
+def _collect_allowlisted_external_context(
+    query: str,
+    settings: dict[str, Any],
+    *,
+    use_wiki: bool,
+    use_tmdb: bool,
+    use_omdb: bool,
+    use_web: bool,
+    has_native_web: bool,
+    is_local: bool,
+    tmdb_film: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Deterministically gather context only from explicitly allow-listed external sources."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    q = str(query or "").strip()
+    wiki_limit = 750 if is_local else 1000
+    block_limit = 650 if is_local else 1400
+    max_items = 2 if is_local else 3
+
+    wiki_items: list[dict[str, Any]] = []
+    tmdb_items: list[dict[str, Any]] = []
+    omdb_items: list[dict[str, Any]] = []
+    web_results: list[dict[str, str]] = []
+    errors: dict[str, str] = {}
+
+    def _run_wiki() -> None:
+        if not use_wiki or not q:
+            return
+        res = search_wikipedia_entries(q, limit=max_items)
+        if res.get("error"):
+            errors["wikipedia"] = str(res["error"])
+        wiki_items.extend(res.get("items") or [])
+
+    def _run_tmdb() -> None:
+        if not use_tmdb:
+            return
+        if tmdb_film:
+            tmdb_items.append(tmdb_film)
+            return
+        if not q:
+            return
+        res = search_tmdb(q, str(settings.get("tmdb_api_key") or "").strip())
+        if res.get("error"):
+            errors["tmdb"] = str(res["error"])
+            return
+        for g in (res.get("groups") or []):
+            for it in (g.get("items") or []):
+                tmdb_items.append(it)
+                if len(tmdb_items) >= max_items:
+                    return
+
+    def _run_omdb() -> None:
+        if not use_omdb or not q:
+            return
+        res = search_omdb(q, str(settings.get("omdb_api_key") or "").strip())
+        if res.get("error"):
+            errors["omdb"] = str(res["error"])
+            return
+        for g in (res.get("groups") or []):
+            for it in (g.get("items") or []):
+                omdb_items.append(it)
+                if len(omdb_items) >= max_items:
+                    return
+
+    def _run_web() -> None:
+        if not use_web or has_native_web or not q:
+            return
+        try:
+            web_results.extend(search_web_for_ai(q, max_results=3))
+        except Exception as exc:
+            errors["web"] = str(exc)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [
+            pool.submit(_run_wiki),
+            pool.submit(_run_tmdb),
+            pool.submit(_run_omdb),
+            pool.submit(_run_web),
+        ]
+        for fut in futs:
+            fut.result()
+
+    blocks: list[str] = []
+    if use_wiki:
+        if wiki_items:
+            parts = []
+            for it in wiki_items[:max_items]:
+                title = str(it.get("titolo_it") or "")
+                extract = str(it.get("extract") or "")[:wiki_limit]
+                parts.append(f"- {title}: {extract}")
+            blocks.append("[Wikipedia]\n" + "\n".join(parts)[:wiki_limit + 120])
+        else:
+            blocks.append("[Wikipedia]\nNessun risultato trovato su Wikipedia.")
+
+    if use_tmdb:
+        if tmdb_items:
+            parts = []
+            for it in tmdb_items[:max_items]:
+                t_str = f"{it.get('titolo_it', '')} ({it.get('anno') or 'n.d.'})"
+                if it.get("regista"):
+                    t_str += f" — Regia: {it['regista']}"
+                if it.get("tmdb_vote") is not None:
+                    t_str += f" — Voto TMDB: {it['tmdb_vote']}/10"
+                ov = str(it.get("recensione") or "")[:240 if is_local else 400]
+                if ov:
+                    t_str += f" — Sinossi: {ov}"
+                parts.append("- " + t_str)
+            blocks.append("[TMDB]\n" + "\n".join(parts)[:block_limit])
+        else:
+            blocks.append("[TMDB]\nNessun risultato trovato su TMDB.")
+
+    if use_omdb:
+        if omdb_items:
+            parts = []
+            for it in omdb_items[:max_items]:
+                o_str = f"{it.get('titolo_it', '')} ({it.get('anno') or 'n.d.'})"
+                if it.get("regista"):
+                    o_str += f" — Regia: {it['regista']}"
+                scores = []
+                if it.get("imdb_rating"):
+                    scores.append(f"IMDb {it['imdb_rating']}/10")
+                if it.get("rotten_tomatoes"):
+                    scores.append(f"RT {it['rotten_tomatoes']}")
+                if it.get("metacritic"):
+                    scores.append(f"Metacritic {it['metacritic']}")
+                if scores:
+                    o_str += f" — Valutazioni: {', '.join(scores)}"
+                plot = str(it.get("recensione") or "")[:200 if is_local else 350]
+                if plot:
+                    o_str += f" — Sinossi: {plot}"
+                parts.append("- " + o_str)
+            blocks.append("[OMDb]\n" + "\n".join(parts)[:block_limit])
+        else:
+            blocks.append("[OMDb]\nNessun risultato trovato su OMDb.")
+
+    if use_web and not has_native_web:
+        if web_results:
+            parts = [f"- {w.get('title', '')}: {str(w.get('snippet') or '')[:180]}" for w in web_results[:3]]
+            blocks.append("[Web]\n" + "\n".join(parts)[:block_limit])
+        else:
+            blocks.append("[Web]\nNessun risultato Web trovato.")
+
+    return {
+        "wiki_items": wiki_items,
+        "tmdb_items": tmdb_items,
+        "omdb_items": omdb_items,
+        "web_results": web_results,
+        "errors": errors,
+        "labeled_text": "\n\n".join(blocks),
+    }
+
+
+def _check_dubious_local_match(
+    local_rows: list[dict[str, Any]],
+    ext_ctx: dict[str, Any],
+) -> bool:
+    """Return True if any external match against the first local DB record is dubious."""
+    if not local_rows:
+        return False
+    local_ref = local_rows[0]
+    if not isinstance(local_ref, dict) or not local_ref.get("titolo_it"):
+        return False
+    for it in (ext_ctx.get("tmdb_items") or []) + (ext_ctx.get("omdb_items") or []) + (ext_ctx.get("wiki_items") or []):
+        st, _ = classify_match(local_ref, it)
+        if st == "dubious":
+            return True
+    return False
+
+
+def _format_film_context_block(film_ctx: dict[str, Any], *, is_local: bool) -> str:
+    """Format a compact, token-budgeted single-card context block for contextual AI chat."""
+    max_rev = 420 if is_local else 900
+    max_total = 2400 if is_local else 6000
+    lines: list[str] = []
+    title = str(film_ctx.get("titolo_it") or "(Senza titolo)").strip()
+    orig = str(film_ctx.get("titolo_orig") or "").strip()
+    anno = str(film_ctx.get("anno") or "").strip()
+    head = f"Titolo: {title}" + (f" ({orig})" if orig and orig.lower() != title.lower() else "") + (f" [{anno}]" if anno else "")
+    lines.append(head)
+    if film_ctx.get("regista"):
+        lines.append(f"Regia: {film_ctx['regista']}")
+    if film_ctx.get("cast"):
+        lines.append(f"Cast: {str(film_ctx['cast'])[:240]}")
+    meta_bits = []
+    if film_ctx.get("paese"):
+        meta_bits.append(f"Paese: {film_ctx['paese']}")
+    if film_ctx.get("durata_min"):
+        meta_bits.append(f"Durata: {film_ctx['durata_min']}'")
+    if film_ctx.get("colore"):
+        meta_bits.append(f"Colore: {film_ctx['colore']}")
+    if meta_bits:
+        lines.append(" | ".join(meta_bits))
+    if film_ctx.get("dubious_alert"):
+        lines.append(f"AVVISO MATCH DUBBIO: {film_ctx['dubious_alert']}")
+    disc = film_ctx.get("discrepancies")
+    if isinstance(disc, dict) and disc:
+        d_parts = []
+        for k, entries in disc.items():
+            vals = " / ".join(f"{e.get('value', '')} [{e.get('label', e.get('source', ''))}]" for e in (entries or []))
+            if vals:
+                d_parts.append(f"{k}: {vals}")
+        if d_parts:
+            lines.append("Discrepanze: " + " ; ".join(d_parts))
+    ratings = film_ctx.get("ratings")
+    if isinstance(ratings, list) and ratings:
+        r_str = " | ".join(f"[{r.get('label', r.get('source', ''))}] {r.get('display', '')}" for r in ratings if r.get("display"))
+        if r_str:
+            lines.append(f"Voti: {r_str}")
+    elif film_ctx.get("stelle") not in (None, ""):
+        lines.append(f"Voto Mereghetti: {film_ctx['stelle']}/4")
+    elif film_ctx.get("tmdb_vote") not in (None, ""):
+        lines.append(f"Voto esterno: {film_ctx['tmdb_vote']}/10")
+    reviews = film_ctx.get("reviews")
+    if isinstance(reviews, list) and reviews:
+        for rev in reviews:
+            lbl = str(rev.get("badge") or rev.get("label") or rev.get("source") or "").strip()
+            txt = str(rev.get("text") or "").strip()[:max_rev]
+            if txt:
+                lines.append(f"[{lbl}] {txt}")
+    else:
+        txt = str(film_ctx.get("recensione") or film_ctx.get("extract") or "").strip()[:max_rev]
+        if txt:
+            src_lbl = str(film_ctx.get("source") or "scheda").capitalize()
+            lines.append(f"[{src_lbl}] {txt}")
+    return "\n".join(lines)[:max_total]
+
+
+_IT_STOPWORDS = {
+    "primo", "prima", "ultimo", "ultima", "film", "fatto", "fatti", "quale", "quali",
+    "bello", "bella", "miglior", "migliore", "quanti", "quante", "anni", "distanza",
+    "tra", "con", "del", "della", "dei", "degli", "delle", "sul", "sulla", "per",
+    "che", "come", "dove", "quando", "sono", "stato", "stata", "regista", "attore",
+    "attrice", "parlami", "dimmi", "trova", "cerca", "recensione", "voto", "voti",
+    "storia", "trama", "lista", "tutti", "tutte", "uno", "una", "due", "tre", "piu",
+    "meno", "anno", "durata", "paese", "colore", "meglio", "peggio", "suo", "sua",
+    "loro", "questo", "questa", "quello", "quella", "filmografia", "laltro", "altro",
+}
+
+
+def _find_question_disambiguation(db_path: Path, question: str) -> tuple[str, list[str]] | None:
+    """Fast deterministic typo check on entity/title bigrams inside a chat question."""
+    words = [w for w in re.findall(r"[A-Za-zÀ-ÿ0-9']+", question or "") if len(w) >= 3]
+    # Check bigrams first (e.g. "clint estwood" -> "Clint Eastwood")
+    candidates: list[str] = []
+    for i in range(len(words) - 1):
+        w1, w2 = words[i].lower(), words[i + 1].lower()
+        if w1 in _IT_STOPWORDS and w2 in _IT_STOPWORDS:
+            continue
+        if w1 in _IT_STOPWORDS or w2 in _IT_STOPWORDS:
+            continue
+        candidates.append(f"{words[i]} {words[i + 1]}")
+    # Also check single long non-stopword tokens
+    for w in words:
+        if w.lower() not in _IT_STOPWORDS and len(w) >= 5:
+            candidates.append(w)
+
+    for cand in candidates:
+        sug = suggest_typo_corrections(db_path, cand, max_suggestions=3, min_ratio=0.78)
+        if sug:
+            return cand, sug
+    return None
+
+
 def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
     """Create a request handler bound to AppContext."""
 
@@ -286,7 +551,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
 
         def do_GET(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
-            path = parsed.path
+            path = parsed.path.rstrip("/") or "/"
 
             if path == "/icon.png":
                 icon_path = _get_assets_dir() / "icon.png"
@@ -318,6 +583,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         "app_version": __version__,
                         "wizard_completed": bool(settings.get("wizard_completed")),
                         "settings": settings,
+                        "omdb_quota": get_omdb_quota_status(),
                         "discovered_local_models": discovered,
                         "new_local_models": new_models,
                         "local_engines_status": env["engines"],
@@ -354,183 +620,6 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/app-update/progress":
                 self._send_json(get_update_progress())
-                return
-
-            if path == "/api/export":
-                try:
-                    fmt = str(data.get("format") or "").strip().lower()
-                    mode = str(data.get("mode") or "list").strip().lower()
-                    query = str(data.get("query") or "")
-                    source = str(data.get("source") or "local").strip().lower()
-                    export_all = bool(data.get("export_all", False))
-                    filters = data.get("filters") if isinstance(data.get("filters"), dict) else None
-                    groups = data.get("groups") if isinstance(data.get("groups"), list) else None
-                    film = data.get("film") if isinstance(data.get("film"), dict) else None
-                    api_limit_note = ""
-
-                    if mode == "list" and export_all and filters is not None:
-                        if source == "tmdb":
-                            settings = load_settings(ctx.settings_path)
-                            tmdb_res = search_tmdb(
-                                query or str(filters.get("q") or ""),
-                                settings.get("tmdb_api_key", ""),
-                                filters={**filters, "show_all": "1", "export_all": "1"},
-                            )
-                            if tmdb_res.get("groups"):
-                                groups = tmdb_res["groups"]
-                            api_limit_note = str(tmdb_res.get("api_limit_note") or "")
-                        elif source == "omdb":
-                            settings = load_settings(ctx.settings_path)
-                            omdb_res = search_omdb(
-                                query or str(filters.get("q") or ""),
-                                settings.get("omdb_api_key", ""),
-                                filters={**filters, "show_all": "1", "export_all": "1"},
-                            )
-                            if omdb_res.get("groups"):
-                                groups = omdb_res["groups"]
-                            api_limit_note = str(omdb_res.get("api_limit_note") or "")
-                        else:
-                            full_params = {**filters, "show_all": "1"}
-                            if query and not full_params.get("q"):
-                                full_params["q"] = query
-                            groups = search_films(ctx.db_path, full_params, readonly=True)
-
-                    content, mime, filename = generate_export_bytes(
-                        fmt,
-                        mode,
-                        query=query,
-                        groups=groups,
-                        film=film,
-                        source=source,
-                        api_limit_note=api_limit_note,
-                    )
-                except Exception as exc:
-                    self._send_json({"ok": False, "error": str(exc)}, 400)
-                    return
-
-                try:
-                    import webview
-                    if getattr(webview, "windows", None):
-                        win = webview.windows[0]
-                        save_dialog = getattr(getattr(webview, "FileDialog", None), "SAVE", getattr(webview, "SAVE_DIALOG", 30))
-                        ext = filename.rsplit(".", 1)[-1].upper()
-                        file_types = (f"File {ext} (*.{ext.lower()})",)
-                        chosen = win.create_file_dialog(save_dialog, save_filename=filename, file_types=file_types)
-                        if not chosen:
-                            self._send_json({"ok": False, "cancelled": True})
-                            return
-                        out_path = Path(chosen[0] if isinstance(chosen, (list, tuple)) else chosen)
-                        out_path.write_bytes(content)
-                        self._send_json({"ok": True, "saved_path": str(out_path)})
-                        return
-                except ImportError:
-                    pass
-                except Exception:
-                    pass
-
-                self.send_response(200)
-                self.send_header("Content-Type", mime)
-                self.send_header("Content-Length", str(len(content)))
-                self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(content)
-                return
-
-            if path == "/api/ai/local-model/load":
-                endpoint = str(data.get("endpoint") or "http://127.0.0.1:11434").strip()
-                raw_models = data.get("models")
-                models_list: list[str] = []
-                if isinstance(raw_models, list):
-                    models_list = [str(m).strip() for m in raw_models if str(m).strip()]
-                elif data.get("model"):
-                    models_list = [str(data.get("model")).strip()]
-                loaded: list[str] = []
-                errors: list[str] = []
-                for m_tag in models_list:
-                    r = load_ollama_model(m_tag, base_url=endpoint)
-                    if r.get("ok"):
-                        loaded.append(m_tag)
-                    else:
-                        errors.append(f"{m_tag}: {r.get('error', 'errore')}")
-                hw = detect_hardware()
-                total_gb = float(hw.get("total_ram_gb") or 0.0)
-                avail_gb = float(hw.get("available_ram_gb") or 0.0)
-                used_gb = round(max(0.0, total_gb - avail_gb), 2)
-                used_pct = round((used_gb / total_gb) * 100.0, 1) if total_gb > 0 else 0.0
-                self._send_json(
-                    {
-                        "ok": len(errors) == 0,
-                        "loaded": loaded,
-                        "errors": errors,
-                        "running_ollama_models": list_running_ollama_models(base_url=endpoint),
-                        "ram": {
-                            "total_ram_gb": total_gb,
-                            "available_ram_gb": avail_gb,
-                            "used_ram_gb": used_gb,
-                            "used_ram_percent": used_pct,
-                        },
-                    },
-                    200 if len(errors) == 0 else 502,
-                )
-                return
-
-            if path == "/api/ai/local-model/unload":
-                model_name = str(data.get("model") or "").strip()
-                endpoint = str(data.get("endpoint") or "http://127.0.0.1:11434").strip()
-                if model_name:
-                    res = unload_ollama_model(model_name, base_url=endpoint)
-                else:
-                    res = unload_all_ollama_models(base_url=endpoint)
-                res["running_ollama_models"] = list_running_ollama_models(base_url=endpoint)
-                res["hardware"] = analyze_hardware()
-                self._send_json(res)
-                return
-
-            if path == "/api/ai/discover-cloud":
-                preset = str(data.get("preset") or "gemini")
-                api_key = str(data.get("api_key") or "")
-                res = discover_cloud_models(preset, api_key)
-                self._send_json(res, 200 if res.get("ok") else 400)
-                return
-
-            if path == "/api/app-update/install":
-                try:
-                    installer_path = download_and_verify_update(
-                        str(data.get("download_url") or ""),
-                        str(data.get("sha256") or ""),
-                    )
-                    relaunch = bool(data.get("relaunch", True))
-                    self._send_json({"ok": True, "installing": True, "relaunch": relaunch})
-                    threading.Timer(0.3, launch_installer_and_exit, args=(installer_path,), kwargs={"relaunch": relaunch}).start()
-                except Exception as exc:
-                    self._send_json({"ok": False, "error": str(exc)}, 500)
-                return
-
-            if path == "/api/app-update/stage-on-exit":
-                try:
-                    installer_path = download_and_verify_update(
-                        str(data.get("download_url") or ""),
-                        str(data.get("sha256") or ""),
-                    )
-                    ctx.pending_exit_installer = installer_path
-                    self._send_json({"ok": True, "staged": True})
-                except Exception as exc:
-                    self._send_json({"ok": False, "error": str(exc)}, 500)
-                return
-
-            if path == "/api/app/uninstall":
-                keep_db = bool(data.get("keep_db", False))
-                res = uninstall_app(keep_db=keep_db)
-                self._send_json(res)
-                if res.get("exit_app"):
-                    threading.Timer(0.4, lambda: os._exit(0)).start()
-                return
-
-            if path == "/api/ai/cancel":
-                req_id = str(data.get("request_id") or "")
-                cancelled = ctx.cancel_ai_request(req_id) if req_id else False
-                self._send_json({"ok": True, "cancelled": cancelled})
                 return
 
             if path == "/api/ai/chat-progress":
@@ -595,6 +684,25 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self._send_json(res, status)
                 return
 
+            if path == "/api/wiki/search":
+                qs = urllib.parse.parse_qs(parsed.query)
+                q = (qs.get("q") or [""])[0]
+                res = search_wikipedia_entries(q, limit=12)
+                self._send_json(res, 200)
+                return
+
+            if path == "/api/unified-search":
+                qs = urllib.parse.parse_qs(parsed.query)
+                flat = {k: v[0] for k, v in qs.items() if v}
+                q = flat.get("q", "")
+                settings = load_settings(ctx.settings_path)
+                try:
+                    res = search_all_sources(ctx.db_path, q, flat, settings)
+                    self._send_json(res, 200)
+                except Exception as exc:
+                    self._send_json({"items": [], "sources_status": {}, "error": str(exc)}, 500)
+                return
+
             if path == "/api/tmdb/genres":
                 settings = load_settings(ctx.settings_path)
                 try:
@@ -618,11 +726,11 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json({"ok": False, "error": str(exc)}, 502)
                 return
 
-            self._send_json({"error": "Endpoint non trovato"}, 404)
+            self._send_json({"error": "Endpoint non trovato", "path": path}, 404)
 
         def do_POST(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
-            path = parsed.path
+            path = parsed.path.rstrip("/") or "/"
 
             try:
                 data = self._read_json_body()
@@ -663,6 +771,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                             if omdb_res.get("groups"):
                                 groups = omdb_res["groups"]
                             api_limit_note = str(omdb_res.get("api_limit_note") or "")
+                        elif source in ("all", "unified", "wiki"):
+                            pass
                         else:
                             full_params = {**filters, "show_all": "1"}
                             if query and not full_params.get("q"):
@@ -820,7 +930,10 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/settings":
-                saved = save_settings(data, ctx.settings_path)
+                merged = json.loads(json.dumps(DEFAULT_SETTINGS))
+                if isinstance(data, dict):
+                    merged.update(data)
+                saved = save_settings(merged, ctx.settings_path)
                 self._send_json({"ok": True, "settings": saved})
                 return
 
@@ -973,6 +1086,18 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     if not question:
                         self._send_json({"ok": False, "error": "Domanda vuota."}, 400)
                         return
+                    if not data.get("skip_disambiguation") and not film_id:
+                        disamb = _find_question_disambiguation(ctx.db_path, question)
+                        if disamb is not None:
+                            orig_phrase, sug_list = disamb
+                            self._send_json({
+                                "ok": True,
+                                "stato": "disambiguazione",
+                                "original_phrase": orig_phrase,
+                                "suggestions": sug_list,
+                                "domanda_utente": f"Con «{orig_phrase}» potresti intendere uno di questi. Quale vuoi approfondire?",
+                            })
+                            return
                     hw_info = analyze_hardware()
                     constraints = hw_info["recommendation"]["constraints"]
                     ctx_len = int(settings.get("context_length") or constraints.get("context_length") or 0)
@@ -1010,6 +1135,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         cancel_event=cancel_ev,
                         role="text",
                         context_length=ctx_len,
+                        progress_cb=lambda msg: ctx.set_chat_progress(req_id, msg),
                     )
                     if res.get("cancelled"):
                         self._send_json(res)
@@ -1027,6 +1153,18 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                             "cerca_web_se_manca": allow_web_search,
                         }
                     )
+                    if (
+                        parsed.get("stato") == "chiarimento"
+                        and len(question.split()) >= 3
+                        and not re.match(r"^\s*(?:ciao|salve|buongiorno|buonasera|ehi|hey|aiuto)\b", question, re.IGNORECASE)
+                    ):
+                        parsed = {
+                            "stato": "ok",
+                            "sorgenti": [s.lower() for s in active_sources] or ["mereghetti"],
+                            "istruzioni_sql": question,
+                            "richiede_calcolo": bool(re.search(r"\b(quant[oi]|differenz|distanz|media|pi[uù]|meno)\b", question, re.IGNORECASE)),
+                            "cerca_web_se_manca": allow_web_search,
+                        }
                     self._send_json({"ok": True, **parsed})
                 finally:
                     ctx.finish_ai_request(req_id)
@@ -1101,6 +1239,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                             cancel_event=cancel_ev,
                             role="sql",
                             context_length=ctx_len,
+                            progress_cb=lambda msg: ctx.set_chat_progress(req_id, msg),
                         )
                         if gen_res.get("cancelled"):
                             self._send_json(gen_res)
@@ -1192,6 +1331,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                             enable_web_search=eff_web,
                             role="text",
                             context_length=ctx_len,
+                            progress_cb=lambda msg: ctx.set_chat_progress(req_id, msg),
                         )
                         if result.get("text"):
                             result["text"] = sanitize_ai_answer_text(result["text"])
@@ -1301,23 +1441,39 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 film_id = data.get("film_id")
                 active_source = str(data.get("search_source") or "local")
                 tmdb_film = data.get("tmdb_film") if isinstance(data.get("tmdb_film"), dict) else None
-                allow_web_search = bool(data.get("chat_web_search")) if "chat_web_search" in data else bool(settings.get("allow_ai_web_search", False))
-                req_sources = data.get("chat_sources")
-                orch_sources = data.get("sorgenti")
-                orig_q_raw = str(data.get("original_question") or "").strip()
-                asks_external_platform = bool(
-                    re.search(
-                        r"\b(quanti\s+film\s+ha\s+(?:tmdb|omdb|imdb)|cos[' ]?[eè]\s+(?:tmdb|omdb))\b",
-                        orig_q_raw,
-                        re.IGNORECASE,
-                    )
+                web_setting_enabled = bool(settings.get("allow_ai_web_search", False))
+                allow_web_search = (
+                    bool(data.get("chat_web_search")) and web_setting_enabled
+                    if "chat_web_search" in data
+                    else web_setting_enabled
                 )
-                use_mereghetti = ("mereghetti" in req_sources) if isinstance(req_sources, list) else True
-                if isinstance(orch_sources, list) and orch_sources and "mereghetti" not in orch_sources:
-                    use_mereghetti = False
-                if asks_external_platform:
-                    use_mereghetti = False
-                use_tmdb = ("tmdb" in req_sources) if isinstance(req_sources, list) else (bool(settings.get("tmdb_api_key", "").strip()) or active_source == "tmdb")
+                req_sources = data.get("chat_sources")
+                orig_q_raw = str(data.get("original_question") or "").strip()
+
+                # Strict allow-list: query ONLY sources explicitly checked by the user
+                if isinstance(req_sources, list):
+                    use_mereghetti = "mereghetti" in req_sources
+                    use_wiki = "wikipedia" in req_sources
+                    use_tmdb = ("tmdb" in req_sources) and bool(settings.get("tmdb_api_key", "").strip())
+                    use_omdb = ("omdb" in req_sources) and bool(settings.get("omdb_api_key", "").strip()) and not is_omdb_rate_limited()
+                else:
+                    use_mereghetti = True
+                    use_wiki = False
+                    use_tmdb = bool(settings.get("tmdb_api_key", "").strip()) or active_source == "tmdb"
+                    use_omdb = False
+
+                queried_sources: list[str] = []
+                if use_mereghetti:
+                    queried_sources.append("Mereghetti 2011")
+                if use_wiki:
+                    queried_sources.append("Wikipedia")
+                if use_tmdb:
+                    queried_sources.append("TMDB")
+                if use_omdb:
+                    queried_sources.append("OMDb")
+                if allow_web_search:
+                    queried_sources.append("Ricerca Web")
+
                 req_id = str(data.get("request_id") or f"chat-{threading.get_ident()}")
                 cancel_ev = ctx.register_ai_request(req_id)
                 try:
@@ -1330,15 +1486,58 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         None,
                     )
                     is_local = (chosen_text_prov or chosen_sql_prov or {}).get("kind") == "local"
+                    prov_engine = (chosen_text_prov or {}).get("engine", "")
+                    prov_ep = (chosen_text_prov or {}).get("endpoint", "")
+                    has_native_web = prov_engine == "gemini" or (prov_engine == "openai_compat" and "api.openai.com" in prov_ep)
                     hw_info = analyze_hardware()
                     constraints = hw_info["recommendation"]["constraints"]
                     compact_schema = bool(constraints.get("compact_schema", False))
                     ctx_len = int(settings.get("context_length") or constraints.get("context_length") or 0)
-                    ctx_limit = 10 if is_local else 20
-                    rev_chars = 400 if is_local else 650
-                    max_sql_chars = 6000 if is_local else 16000
+                    ctx_limit = 8 if is_local else 20
+                    rev_chars = 380 if is_local else 650
+                    max_sql_chars = 4500 if is_local else 16000
 
-                    current_film = get_film_by_id(ctx.db_path, int(film_id)) if film_id else None
+                    current_film = get_film_by_id(ctx.db_path, int(film_id)) if (use_mereghetti and film_id) else None
+                    film_context = data.get("film_context") if isinstance(data.get("film_context"), dict) else None
+                    if film_context is not None and not data.get("extract_id"):
+                        card_title = str(film_context.get("titolo_it") or "Scheda film").strip()
+                        model_label = (chosen_text_prov or {}).get("model") or (chosen_text_prov or {}).get("name") or "AI"
+                        ctx.set_chat_progress(req_id, f"Analisi della scheda «{card_title}» con {model_label}...")
+                        card_block = _format_film_context_block(film_context, is_local=is_local)
+                        sys_prompt = (
+                            "Sei l'assistente del dizionario cinematografico Il Mestolo 2011.\n"
+                            "L'utente sta facendo una domanda sulla SEGUENTE scheda film specifica.\n"
+                            "Rispondi sempre ai quesiti dell'utente in italiano usando i dati forniti; "
+                            "non rispondere mai con un'altra domanda o ripetendo la richiesta. "
+                            "Cita tra parentesi quadre la fonte di ogni informazione ([Mereghetti], [Wikipedia], [TMDB], [OMDb], [Web]).\n\n"
+                            f"[SCHEDA FILM ATTIVA]\n{card_block}"
+                        )
+                        result = call_with_fallback(
+                            settings,
+                            text_provider_id,
+                            messages,
+                            system_prompt=sys_prompt,
+                            cancel_event=cancel_ev,
+                            enable_web_search=False,
+                            role="text",
+                            context_length=ctx_len,
+                            progress_cb=lambda msg: ctx.set_chat_progress(req_id, msg),
+                        )
+                        if result.get("text"):
+                            result["text"] = sanitize_ai_answer_text(result["text"])
+                        card_sources = [f"Scheda: {card_title}"]
+                        for lbl in (film_context.get("source_labels") or []):
+                            if lbl and lbl not in card_sources:
+                                card_sources.append(str(lbl))
+                        result["sql_mode"] = "film_context"
+                        result["executed_sql"] = ""
+                        result["used_sql_model"] = ""
+                        result["db_context_count"] = 1
+                        result["tmdb_context_count"] = 0
+                        result["queried_sources"] = card_sources
+                        result["db_context_summary"] = f"Fonti interrogate: {' · '.join(card_sources)}"
+                        self._send_json(result)
+                        return
                     last_user_msg = str(data.get("confirmed_question") or "").strip()
                     if not last_user_msg:
                         for m in reversed(messages):
@@ -1438,6 +1637,10 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         executed_sql = det_res["sql"]
                         used_sql_model = "python-deterministico"
 
+                    sql_model_name = str((chosen_sql_prov or {}).get("model") or "").strip().lower()
+                    text_model_name = str((chosen_text_prov or {}).get("model") or "").strip().lower()
+                    unload_sql_after = bool(sql_model_name and sql_model_name != text_model_name)
+
                     for attempt_idx in range(2 if (use_mereghetti and sql_res is None) else 0):
                         if cancel_ev.is_set():
                             self._send_json({"ok": False, "cancelled": True, "error": "Richiesta interrotta dall'utente."})
@@ -1458,6 +1661,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                             cancel_event=cancel_ev,
                             role="sql",
                             context_length=ctx_len,
+                            progress_cb=lambda msg: ctx.set_chat_progress(req_id, msg),
+                            keep_alive=0 if unload_sql_after else None,
                         )
                         if gen_res.get("cancelled"):
                             self._send_json(gen_res)
@@ -1505,55 +1710,68 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     web_note = " + ricerca Web" if allow_web_search else ""
 
                     if not use_mereghetti:
-                        if use_tmdb and settings.get("tmdb_api_key", "").strip():
-                            ctx.set_chat_progress(req_id, "Ricerca su TMDB...")
-                        tmdb_ctx = (
-                            gather_tmdb_context_for_ai(
-                                orig_q,
-                                settings.get("tmdb_api_key", ""),
-                                tmdb_film=tmdb_film,
-                                active_source="tmdb",
-                                local_found_count=0,
-                            )
-                            if use_tmdb
-                            else {"items": []}
+                        if any((use_wiki, use_tmdb, use_omdb, allow_web_search)):
+                            ctx.set_chat_progress(req_id, "Interrogazione sorgenti selezionate...")
+                        ext_ctx = _collect_allowlisted_external_context(
+                            orig_q,
+                            settings,
+                            use_wiki=use_wiki,
+                            use_tmdb=use_tmdb,
+                            use_omdb=use_omdb,
+                            use_web=allow_web_search,
+                            has_native_web=has_native_web,
+                            is_local=is_local,
+                            tmdb_film=tmdb_film,
                         )
-                        if use_tmdb and not (tmdb_ctx.get("items") or []) and not tmdb_ctx.get("note"):
-                            tmdb_ctx["note"] = (
-                                "TMDB interrogato ma ha restituito 0 risultati (l'API TMDB cerca per titolo/persona/genere, non supporta statistiche globali su tutto il catalogo)."
-                            )
-                        cerca_web_se_manca = bool(data.get("cerca_web_se_manca", False))
-                        eff_web = allow_web_search
-                        web_results: list[dict[str, str]] = []
-                        prov_engine = (chosen_text_prov or {}).get("engine", "")
-                        prov_ep = (chosen_text_prov or {}).get("endpoint", "")
-                        has_native_web = prov_engine == "gemini" or (prov_engine == "openai_compat" and "api.openai.com" in prov_ep)
-                        if eff_web and not has_native_web:
-                            ctx.set_chat_progress(req_id, "Ricerca sul Web in corso...")
-                            web_results = search_web_for_ai(orig_q)
+                        has_any_ext_hit = bool(
+                            ext_ctx["wiki_items"] or ext_ctx["tmdb_items"] or ext_ctx["omdb_items"] or ext_ctx["web_results"]
+                        )
+                        # If exactly one source was selected and returned 0 results, reply deterministically
+                        if len(queried_sources) == 1 and not has_any_ext_hit and not (allow_web_search and has_native_web):
+                            self._send_json({
+                                "ok": True,
+                                "text": f"Non trovato in {queried_sources[0]}.",
+                                "used_provider_name": "Ricerca diretta",
+                                "used_model": "",
+                                "used_fallback": False,
+                                "sql_mode": "external_only",
+                                "executed_sql": "",
+                                "used_sql_model": "",
+                                "db_context_count": 0,
+                                "tmdb_context_count": 0,
+                                "queried_sources": queried_sources,
+                                "db_context_summary": f"Fonti interrogate: {' · '.join(queried_sources)}",
+                            })
+                            return
+
+                        tmdb_ctx = {"items": ext_ctx["tmdb_items"]}
+                        web_results = ext_ctx["web_results"]
                         ctx.set_chat_progress(req_id, f"Fase 3: Sintesi finale con {model_label}{web_note}...")
                         sys_prompt = build_chat_system_prompt(
                             [],
-                            current_film,
+                            None,
                             rag_context=None,
                             tmdb_context=tmdb_ctx,
-                            web_search_enabled=eff_web,
+                            web_search_enabled=allow_web_search,
                             web_results=web_results,
                         )
-                        sys_prompt += (
-                            "\n- NOTA: Questo dato non è presente o non è stato estratto da mereghetti_full.db. "
-                            "Se la relativa API esterna non è stata interrogata o non ha restituito il dato, "
-                            "dichiara chiaramente che non è presente in mereghetti_full.db (e se fornisci una stima, specifica 'Stima da conoscenza generale del modello')."
-                        )
+                        if ext_ctx["labeled_text"]:
+                            sys_prompt += (
+                                "\n\nCONTESTO DALLE SORGENTI SELEZIONATE:\n"
+                                + ext_ctx["labeled_text"]
+                                + "\n\nREGOLA FONTI: Usa SOLO i dati delle sorgenti sopra indicate e cita esplicitamente la provenienza di ogni informazione "
+                                "([Wikipedia], [TMDB], [OMDb], [Web]). NON inventare dati e NON citare Mereghetti 2011 perché non è stato interrogato."
+                            )
                         result = call_with_fallback(
                             settings,
                             text_provider_id,
                             messages,
                             system_prompt=sys_prompt,
                             cancel_event=cancel_ev,
-                            enable_web_search=eff_web,
+                            enable_web_search=allow_web_search,
                             role="text",
                             context_length=ctx_len,
+                            progress_cb=lambda msg: ctx.set_chat_progress(req_id, msg),
                         )
                         if result.get("text"):
                             result["text"] = sanitize_ai_answer_text(result["text"])
@@ -1563,43 +1781,37 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         result["executed_sql"] = ""
                         result["used_sql_model"] = ""
                         result["db_context_count"] = 0
-                        has_ext_data = bool((tmdb_ctx.get("items") or []) or web_results)
-                        active_ext = [s for s in (["TMDB"] if (use_tmdb and (tmdb_ctx.get("items") or [])) else []) + (["Web"] if web_results else [])]
+                        result["queried_sources"] = queried_sources
                         result["db_context_summary"] = (
-                            ("Sorgenti: " + ", ".join(active_ext))
-                            if has_ext_data
-                            else "Risposta generale del modello (nessun dato estratto da mereghetti_full.db)"
+                            f"Fonti interrogate: {' · '.join(queried_sources)}"
+                            if queried_sources
+                            else "Nessuna sorgente interrogata"
                         )
-                        result["tmdb_context_count"] = len(tmdb_ctx.get("items") or [])
+                        result["tmdb_context_count"] = len(ext_ctx["tmdb_items"])
                         self._send_json(result)
                         return
 
                     if not use_fallback_rag and sql_res is not None:
-                        if use_tmdb and settings.get("tmdb_api_key", "").strip():
-                            ctx.set_chat_progress(req_id, "Controllo dati su TMDB...")
-                        tmdb_ctx = (
-                            gather_tmdb_context_for_ai(
-                                last_user_msg,
-                                settings.get("tmdb_api_key", ""),
-                                tmdb_film=tmdb_film,
-                                active_source="tmdb" if use_tmdb else active_source,
-                                local_found_count=sql_res.get("row_count", 0) + (1 if current_film else 0),
-                            )
-                            if use_tmdb
-                            else {"items": []}
-                        )
                         orig_q = str(data.get("original_question") or "").strip() or last_user_msg
                         richiede_calcolo = bool(data.get("richiede_calcolo", False))
                         cerca_web_se_manca = bool(data.get("cerca_web_se_manca", False))
                         computed_metrics = _compute_numeric_metrics(sql_res.get("rows", [])) if richiede_calcolo else {}
-                        eff_web = allow_web_search
-                        web_results_sql: list[dict[str, str]] = []
-                        prov_engine = (chosen_text_prov or {}).get("engine", "")
-                        prov_ep = (chosen_text_prov or {}).get("endpoint", "")
-                        has_native_web = prov_engine == "gemini" or (prov_engine == "openai_compat" and "api.openai.com" in prov_ep)
-                        if eff_web and not has_native_web:
-                            ctx.set_chat_progress(req_id, "Ricerca sul Web in corso...")
-                            web_results_sql = search_web_for_ai(orig_q)
+                        if any((use_wiki, use_tmdb, use_omdb, allow_web_search)):
+                            ctx.set_chat_progress(req_id, "Interrogazione sorgenti selezionate...")
+                        ext_ctx = _collect_allowlisted_external_context(
+                            orig_q,
+                            settings,
+                            use_wiki=use_wiki,
+                            use_tmdb=use_tmdb,
+                            use_omdb=use_omdb,
+                            use_web=allow_web_search,
+                            has_native_web=has_native_web,
+                            is_local=is_local,
+                            tmdb_film=tmdb_film,
+                        )
+                        tmdb_ctx = {"items": ext_ctx["tmdb_items"]}
+                        web_results_sql = ext_ctx["web_results"]
+                        is_dubious = _check_dubious_local_match(sql_res.get("rows", []), ext_ctx)
                         ctx.set_chat_progress(req_id, f"Fase 3: Sintesi finale con {model_label}{web_note}...")
                         ans_sys, ans_usr = build_sql_answer_prompts(
                             orig_q,
@@ -1607,11 +1819,26 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                             sql_res,
                             current_film=current_film,
                             tmdb_context=tmdb_ctx,
-                            web_search_enabled=eff_web,
+                            web_search_enabled=allow_web_search,
                             computed_metrics=computed_metrics,
                             cerca_web_se_manca=cerca_web_se_manca,
                             web_results=web_results_sql,
                         )
+                        if ext_ctx["labeled_text"]:
+                            ans_sys += (
+                                "\n\nBLOCCHI DI CONTESTO AGGIUNTIVI (etichettati):\n"
+                                + ext_ctx["labeled_text"]
+                                + "\n\nREGOLA FONTI: Cita sempre la provenienza di ogni informazione "
+                                "([Mereghetti], [Wikipedia], [TMDB], [OMDb], [Web])."
+                            )
+                        if is_dubious:
+                            ans_sys += (
+                                "\n\nAVVISO MATCH DUBBIO: la corrispondenza con mereghetti_full.db sembra incerta "
+                                "(titolo simile o anno/regista diverso). Avvisa brevemente l'utente che la recensione e "
+                                "la valutazione Mereghetti potrebbero riferirsi a un altro film."
+                            )
+                        if len(queried_sources) == 1 and sql_res.get("row_count", 0) == 0:
+                            ans_sys += "\n\nNon trovato in Mereghetti 2011: rispondi chiaramente «Non trovato in Mereghetti 2011.» senza inventare."
                         ans_messages = list(messages[:-1]) + [{"role": "user", "content": ans_usr}]
                         result = call_with_fallback(
                             settings,
@@ -1619,7 +1846,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                             ans_messages,
                             system_prompt=ans_sys,
                             cancel_event=cancel_ev,
-                            enable_web_search=eff_web,
+                            enable_web_search=allow_web_search,
                             role="text",
                             context_length=ctx_len,
                         )
@@ -1632,12 +1859,9 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         result["used_sql_model"] = used_sql_model
                         result["used_sql_provider"] = used_sql_provider
                         result["db_context_count"] = sql_res["row_count"]
-                        result["db_context_summary"] = (
-                            f"Text-to-SQL: {sql_res['row_count']} righe estratte"
-                            if sql_res["row_count"] > 0
-                            else "Risposta generale del modello (nessun dato estratto da mereghetti_full.db)"
-                        )
-                        result["tmdb_context_count"] = len(tmdb_ctx.get("items") or [])
+                        result["queried_sources"] = queried_sources
+                        result["db_context_summary"] = f"Fonti interrogate: {' · '.join(queried_sources)}"
+                        result["tmdb_context_count"] = len(ext_ctx["tmdb_items"])
                         self._send_json(result)
                         return
 
@@ -1646,15 +1870,22 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     matched_ids = {m.get("id") for m in db_matches} | {c.get("id") for c in rag_ctx.get("compact_list", [])}
                     base_count = rag_ctx.get("total_cards", len(db_matches))
                     total_cards = base_count + (1 if current_film and current_film.get("id") not in matched_ids else 0)
-                    if settings.get("tmdb_api_key", "").strip() or active_source == "tmdb":
-                        ctx.set_chat_progress(req_id, "Controllo dati su TMDB...")
-                    tmdb_ctx = gather_tmdb_context_for_ai(
-                        last_user_msg,
-                        settings.get("tmdb_api_key", ""),
+                    if any((use_wiki, use_tmdb, use_omdb, allow_web_search)):
+                        ctx.set_chat_progress(req_id, "Interrogazione sorgenti selezionate...")
+                    ext_ctx = _collect_allowlisted_external_context(
+                        orig_q,
+                        settings,
+                        use_wiki=use_wiki,
+                        use_tmdb=use_tmdb,
+                        use_omdb=use_omdb,
+                        use_web=allow_web_search,
+                        has_native_web=has_native_web,
+                        is_local=is_local,
                         tmdb_film=tmdb_film,
-                        active_source=active_source,
-                        local_found_count=total_cards,
                     )
+                    tmdb_ctx = {"items": ext_ctx["tmdb_items"]}
+                    web_results_rag = ext_ctx["web_results"]
+                    is_dubious = _check_dubious_local_match(db_matches, ext_ctx)
                     ctx.set_chat_progress(req_id, f"Fase 3: Sintesi finale con {model_label}{web_note}...")
                     sys_prompt = build_chat_system_prompt(
                         db_matches,
@@ -1662,7 +1893,21 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         rag_context=rag_ctx,
                         tmdb_context=tmdb_ctx,
                         web_search_enabled=allow_web_search,
+                        web_results=web_results_rag,
                     )
+                    if ext_ctx["labeled_text"]:
+                        sys_prompt += (
+                            "\n\nBLOCCHI DI CONTESTO AGGIUNTIVI (etichettati):\n"
+                            + ext_ctx["labeled_text"]
+                            + "\n\nREGOLA FONTI: Cita sempre la provenienza di ogni informazione "
+                            "([Mereghetti], [Wikipedia], [TMDB], [OMDb], [Web])."
+                        )
+                    if is_dubious:
+                        sys_prompt += (
+                            "\n\nAVVISO MATCH DUBBIO: la corrispondenza con mereghetti_full.db sembra incerta "
+                            "(titolo simile o anno/regista diverso). Avvisa brevemente l'utente che la recensione e "
+                            "la valutazione Mereghetti potrebbero riferirsi a un altro film."
+                        )
                     result = call_with_fallback(
                         settings,
                         text_provider_id,
@@ -1675,15 +1920,14 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     )
                     if result.get("text"):
                         result["text"] = sanitize_ai_answer_text(result["text"])
+                    if web_results_rag and not result.get("web_sources"):
+                        result["web_sources"] = [{"title": w["title"], "url": w["url"]} for w in web_results_rag]
                     result["sql_mode"] = "fallback_rag"
                     result["executed_sql"] = ""
                     result["db_context_count"] = total_cards
-                    result["db_context_summary"] = (
-                        rag_ctx.get("summary", "")
-                        if total_cards > 0
-                        else "Risposta generale del modello (nessun dato estratto da mereghetti_full.db)"
-                    )
-                    result["tmdb_context_count"] = len(tmdb_ctx.get("items") or [])
+                    result["queried_sources"] = queried_sources
+                    result["db_context_summary"] = f"Fonti interrogate: {' · '.join(queried_sources)}"
+                    result["tmdb_context_count"] = len(ext_ctx["tmdb_items"])
                     self._send_json(result)
                 finally:
                     ctx.finish_ai_request(req_id)
@@ -1726,7 +1970,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     ctx.finish_ai_request(req_id)
                 return
 
-            self._send_json({"error": "Endpoint non trovato"}, 404)
+            self._send_json({"error": "Endpoint non trovato", "path": path}, 404)
 
     return AppHandler
 

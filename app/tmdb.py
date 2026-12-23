@@ -94,6 +94,8 @@ def _normalize_tmdb_movie(movie: dict[str, Any]) -> dict[str, Any]:
     vote_avg = movie.get("vote_average")
     vote_cnt = movie.get("vote_count") or 0
     tmdb_vote = round(float(vote_avg), 1) if (vote_avg and vote_cnt > 0) else None
+    poster_path = str(movie.get("poster_path") or "").strip()
+    poster_url = f"https://image.tmdb.org/t/p/w342{poster_path}" if poster_path else ""
 
     return {
         "id": mid,
@@ -111,6 +113,7 @@ def _normalize_tmdb_movie(movie: dict[str, Any]) -> dict[str, Any]:
         "recensione": (movie.get("overview") or "").strip(),
         "tmdb_vote": tmdb_vote,
         "tmdb_vote_count": int(vote_cnt),
+        "poster_url": poster_url,
         "tmdb_url": f"https://www.themoviedb.org/movie/{mid}" if mid else "https://www.themoviedb.org/",
     }
 

@@ -4,18 +4,139 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
 
-from app.ai.standalone import find_llama_cpp_binary, list_standalone_gguf_models
+from app.ai.standalone import find_llama_cpp_binary, list_running_ollama_models, list_standalone_gguf_models
 from app.config import get_ssl_context
 
-DEFAULT_LOCAL_ENDPOINTS = [
-    {"id": "ollama", "engine": "ollama", "label": "Ollama", "url": "http://127.0.0.1:11434"},
-    {"id": "lmstudio", "engine": "openai_compat", "label": "LM Studio", "url": "http://127.0.0.1:1234"},
+LOCAL_ENGINE_SPECS: list[dict[str, Any]] = [
+    {
+        "id": "ollama",
+        "engine": "ollama",
+        "label": "Ollama",
+        "url": "http://127.0.0.1:11434",
+        "bin_names": ("ollama",),
+        "can_pull": True,
+        "can_autostart": True,
+        "ram_status_endpoint": "/api/ps",
+        "priority": 1,
+    },
+    {
+        "id": "lmstudio",
+        "engine": "openai_compat",
+        "label": "LM Studio",
+        "url": "http://127.0.0.1:1234",
+        "bin_names": ("lms",),
+        "can_pull": False,
+        "can_autostart": True,
+        "ram_status_endpoint": "",
+        "priority": 2,
+    },
+    {
+        "id": "colibri",
+        "engine": "openai_compat",
+        "label": "Colibri",
+        "url": "http://127.0.0.1:8000",
+        "bin_names": ("colibri",),
+        "can_pull": False,
+        "can_autostart": False,
+        "ram_status_endpoint": "",
+        "priority": 3,
+    },
+    {
+        "id": "vllm",
+        "engine": "openai_compat",
+        "label": "vLLM",
+        "url": "http://127.0.0.1:8000",
+        "bin_names": ("vllm",),
+        "can_pull": False,
+        "can_autostart": False,
+        "ram_status_endpoint": "",
+        "priority": 3,
+    },
+    {
+        "id": "jan",
+        "engine": "openai_compat",
+        "label": "Jan",
+        "url": "http://127.0.0.1:1337",
+        "bin_names": ("jan",),
+        "can_pull": False,
+        "can_autostart": False,
+        "ram_status_endpoint": "",
+        "priority": 3,
+    },
+    {
+        "id": "koboldcpp",
+        "engine": "openai_compat",
+        "label": "KoboldCpp",
+        "url": "http://127.0.0.1:5001",
+        "bin_names": ("koboldcpp",),
+        "can_pull": False,
+        "can_autostart": False,
+        "ram_status_endpoint": "",
+        "priority": 3,
+    },
+    {
+        "id": "oobabooga",
+        "engine": "openai_compat",
+        "label": "Text Gen WebUI",
+        "url": "http://127.0.0.1:5000",
+        "bin_names": (),
+        "can_pull": False,
+        "can_autostart": False,
+        "ram_status_endpoint": "",
+        "priority": 3,
+    },
+    {
+        "id": "localai",
+        "engine": "openai_compat",
+        "label": "LocalAI",
+        "url": "http://127.0.0.1:8080",
+        "bin_names": ("local-ai", "localai"),
+        "can_pull": False,
+        "can_autostart": False,
+        "ram_status_endpoint": "",
+        "priority": 3,
+    },
+    {
+        "id": "gpt4all",
+        "engine": "openai_compat",
+        "label": "GPT4All",
+        "url": "http://127.0.0.1:4891",
+        "bin_names": ("gpt4all",),
+        "can_pull": False,
+        "can_autostart": False,
+        "ram_status_endpoint": "",
+        "priority": 3,
+    },
+    {
+        "id": "llamacpp_server",
+        "engine": "openai_compat",
+        "label": "llama.cpp server",
+        "url": "http://127.0.0.1:8080",
+        "bin_names": ("llama-server",),
+        "can_pull": False,
+        "can_autostart": False,
+        "ram_status_endpoint": "",
+        "priority": 3,
+    },
 ]
+
+DEFAULT_LOCAL_ENDPOINTS = [
+    {"id": s["id"], "engine": s["engine"], "label": s["label"], "url": s["url"]}
+    for s in LOCAL_ENGINE_SPECS
+]
+
+
+def _is_binary_installed(bin_names: tuple[str, ...] | list[str]) -> bool:
+    for name in bin_names:
+        if name and shutil.which(name):
+            return True
+    return False
 
 
 def _infer_model_role(model_name: str) -> str:
@@ -25,46 +146,102 @@ def _infer_model_role(model_name: str) -> str:
     return "both"
 
 
-def _fetch_json(url: str, timeout: float = 1.5) -> dict[str, Any]:
+def _fetch_json(url: str, timeout: float = 0.6) -> dict[str, Any]:
     req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
     with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
 def _build_local_targets(
-    endpoints: list[dict[str, str]] | None = None,
+    endpoints: list[dict[str, Any]] | None = None,
     settings: dict[str, Any] | None = None,
-) -> list[dict[str, str]]:
+) -> list[dict[str, Any]]:
     if endpoints is not None:
         return list(endpoints)
-    targets = [dict(t) for t in DEFAULT_LOCAL_ENDPOINTS]
+    targets = [dict(s) for s in LOCAL_ENGINE_SPECS]
     colibri_url = ((settings or {}).get("local_engines") or {}).get("colibri_url", "").strip()
     if colibri_url:
-        targets.append({"id": "colibri", "engine": "openai_compat", "label": "Colibri", "url": colibri_url})
+        for t in targets:
+            if t["id"] == "colibri":
+                t["url"] = colibri_url
+                break
+    known_urls = {t["url"].rstrip("/") for t in targets}
+    for p in (settings or {}).get("providers", []):
+        if p.get("kind") != "local":
+            continue
+        ep = str(p.get("endpoint") or "").strip().rstrip("/")
+        if p.get("engine") == "openai_compat" and ep.startswith(("http://", "https://")) and ep not in known_urls:
+            known_urls.add(ep)
+            targets.append(
+                {
+                    "id": f"custom:{ep}",
+                    "engine": "openai_compat",
+                    "label": p.get("name") or f"Custom ({ep})",
+                    "url": ep,
+                    "bin_names": (),
+                    "can_pull": False,
+                    "can_autostart": False,
+                    "ram_status_endpoint": "",
+                    "priority": 3,
+                }
+            )
     return targets
 
 
+def _probe_openai_compat_models(tid: str, base_url: str, timeout: float = 0.6) -> tuple[bool, list[str]]:
+    """Probe /v1/models (and /api/v1/model fallback for KoboldCpp)."""
+    try:
+        data = _fetch_json(f"{base_url}/v1/models", timeout=timeout)
+        ids = [str(item.get("id")) for item in (data.get("data") or []) if item.get("id")]
+        return True, ids
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
+        pass
+    if tid == "koboldcpp":
+        try:
+            data = _fetch_json(f"{base_url}/api/v1/model", timeout=timeout)
+            res = str(data.get("result") or "").strip()
+            return True, ([res] if res and res.lower() != "inactive" else [])
+        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
+            pass
+    return False, []
+
+
 def discover_local_environment(
-    endpoints: list[dict[str, str]] | None = None,
+    endpoints: list[dict[str, Any]] | None = None,
     settings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Query local AI runtimes (Ollama, LM Studio, Colibri, standalone GGUF) without loading models."""
+    """Query local AI runtimes (Ollama, LM Studio, Colibri, vLLM, Jan, KoboldCpp, oobabooga, LocalAI, GPT4All, llama.cpp) without loading models."""
     targets = _build_local_targets(endpoints, settings)
     discovered: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
+    seen_url_models: set[tuple[str, str]] = set()
     engines_status: list[dict[str, Any]] = []
+    probe_cache: dict[str, tuple[bool, list[str]]] = {}
+    running_ollama_names: set[str] = set()
 
     for target in targets:
         engine = target["engine"]
         base_url = target["url"].rstrip("/")
         label = target.get("label", engine)
         tid = target.get("id", engine)
+        bin_names = target.get("bin_names", ())
+        installed = _is_binary_installed(bin_names)
         reachable = False
         count_for_engine = 0
+        running_models_for_engine: list[str] = []
+        ram_supported = bool(target.get("ram_status_endpoint"))
+
         try:
             if engine == "ollama":
-                data = _fetch_json(f"{base_url}/api/tags")
+                data = _fetch_json(f"{base_url}/api/tags", timeout=0.8)
                 reachable = True
+                installed = True
+                try:
+                    running_list = list_running_ollama_models(base_url=base_url)
+                    running_models_for_engine = [str(m.get("name") or "") for m in running_list if m.get("name")]
+                    running_ollama_names = {n.lower() for n in running_models_for_engine}
+                except Exception:
+                    running_models_for_engine = []
                 for item in data.get("models", []):
                     name = item.get("name") or item.get("model")
                     if not name:
@@ -84,36 +261,45 @@ def discover_local_environment(
                             "model": name,
                             "role": _infer_model_role(name),
                             "size_bytes": item.get("size", 0),
+                            "in_ram": name.lower() in running_ollama_names,
                         }
                     )
             elif engine == "openai_compat":
-                data = _fetch_json(f"{base_url}/v1/models")
-                reachable = True
-                for item in data.get("data", []):
-                    raw_id = item.get("id")
-                    if not raw_id:
-                        continue
-                    prefix = "colibri" if tid == "colibri" else "openai_compat"
-                    mid = f"local:{prefix}:{raw_id}"
-                    if mid in seen_ids:
-                        continue
-                    seen_ids.add(mid)
-                    count_for_engine += 1
-                    discovered.append(
-                        {
-                            "id": mid,
-                            "name": f"{label} ({raw_id})",
-                            "kind": "local",
-                            "engine": "openai_compat",
-                            "endpoint": base_url,
-                            "model": raw_id,
-                            "role": _infer_model_role(raw_id),
-                            "size_bytes": 0,
-                        }
-                    )
+                cache_key = f"{base_url}|{tid == 'koboldcpp'}"
+                if cache_key in probe_cache:
+                    reachable, model_ids = probe_cache[cache_key]
+                else:
+                    reachable, model_ids = _probe_openai_compat_models(tid, base_url, timeout=0.6)
+                    probe_cache[cache_key] = (reachable, model_ids)
+                if reachable:
+                    installed = True
+                    for raw_id in model_ids:
+                        if (base_url, raw_id) in seen_url_models:
+                            continue
+                        prefix = tid if tid in ("colibri", "lmstudio", "vllm", "jan", "koboldcpp", "oobabooga", "localai", "gpt4all", "llamacpp_server") else "openai_compat"
+                        mid = f"local:{prefix}:{raw_id}"
+                        if mid in seen_ids:
+                            continue
+                        seen_ids.add(mid)
+                        seen_url_models.add((base_url, raw_id))
+                        count_for_engine += 1
+                        discovered.append(
+                            {
+                                "id": mid,
+                                "name": f"{label} ({raw_id})",
+                                "kind": "local",
+                                "engine": "openai_compat",
+                                "endpoint": base_url,
+                                "model": raw_id,
+                                "role": _infer_model_role(raw_id),
+                                "size_bytes": 0,
+                                "in_ram": None,
+                            }
+                        )
         except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
             reachable = False
 
+        state = "listening" if reachable else ("stopped" if installed else "missing")
         engines_status.append(
             {
                 "id": tid,
@@ -121,7 +307,15 @@ def discover_local_environment(
                 "engine": engine,
                 "url": base_url,
                 "reachable": reachable,
+                "installed": installed,
+                "state": state,
                 "model_count": count_for_engine,
+                "can_pull": bool(target.get("can_pull", False)),
+                "can_autostart": bool(target.get("can_autostart", False)),
+                "ram_status_endpoint": str(target.get("ram_status_endpoint", "")),
+                "ram_supported": ram_supported,
+                "running_models": running_models_for_engine,
+                "priority": int(target.get("priority", 3)),
             }
         )
 
@@ -132,15 +326,25 @@ def discover_local_environment(
         if sm["id"] not in seen_ids:
             seen_ids.add(sm["id"])
             sm["role"] = _infer_model_role(sm["model"])
+            sm["in_ram"] = False
             discovered.append(sm)
+    has_llama_bin = bool(llama_bin)
     engines_status.append(
         {
             "id": "llama_cpp",
             "label": "Standalone llama.cpp (GGUF)",
             "engine": "llama_cpp",
             "url": llama_bin or "",
-            "reachable": bool(llama_bin),
+            "reachable": has_llama_bin,
+            "installed": has_llama_bin or bool(standalone_models),
+            "state": "listening" if has_llama_bin else ("stopped" if standalone_models else "missing"),
             "model_count": len(standalone_models),
+            "can_pull": False,
+            "can_autostart": False,
+            "ram_status_endpoint": "",
+            "ram_supported": False,
+            "running_models": [],
+            "priority": 3,
         }
     )
 

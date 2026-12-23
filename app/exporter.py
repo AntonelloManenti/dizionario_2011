@@ -157,6 +157,49 @@ def _extract_film_record(film: dict[str, Any], categoria: str = "") -> dict[str,
     src = str(film.get("source") or "local").lower()
     source_label = "TMDB" if src == "tmdb" else ("OMDb" if src == "omdb" else "Mereghetti 2011")
     dur = film.get("durata_min")
+    voto_text = _format_rating_text(film)
+    if film.get("source") == "unified" and isinstance(film.get("ratings"), list) and film["ratings"]:
+        r_parts = []
+        for r in film["ratings"]:
+            lbl = str(r.get("label") or r.get("source") or "").strip()
+            disp = str(r.get("display") or "").strip()
+            if disp:
+                r_parts.append(f"[{lbl}] {disp}" if lbl else disp)
+        if r_parts:
+            voto_text = " | ".join(r_parts)
+
+    rec_text = str(film.get("recensione") or "").strip()
+    if film.get("source") == "unified":
+        sections: list[str] = []
+        if film.get("dubious_alert"):
+            sections.append(f"AVVISO: {film['dubious_alert']}")
+        disc = film.get("discrepancies")
+        if isinstance(disc, dict) and disc:
+            d_labels = {"anno": "Anno", "durata_min": "Durata", "regista": "Regia", "titolo_orig": "Titolo orig."}
+            d_lines = []
+            for k, entries in disc.items():
+                vals = " / ".join(f"{e.get('value', '')} [{e.get('label', e.get('source', ''))}]" for e in (entries or []))
+                if vals:
+                    d_lines.append(f"{d_labels.get(k, k)}: {vals}")
+            if d_lines:
+                sections.append("Discrepanze: " + " ; ".join(d_lines))
+        for rev in (film.get("reviews") or []):
+            r_lbl = str(rev.get("badge") or rev.get("label") or rev.get("source") or "").strip()
+            r_txt = str(rev.get("text") or "").strip()
+            if r_txt:
+                sections.append(f"[{r_lbl}] {r_txt}" if r_lbl else r_txt)
+        web_items = film.get("web_results") or []
+        if web_items:
+            w_lines = [f"- {w.get('title') or w.get('url')}: {w.get('snippet') or ''}".strip(": ") for w in web_items]
+            sections.append("[Web]\n" + "\n".join(w_lines))
+        if sections:
+            rec_text = "\n\n".join(sections)
+    elif film.get("source") == "wikipedia" and not rec_text:
+        rec_text = str(film.get("extract") or "").strip()
+
+    if film.get("source") == "unified" and isinstance(film.get("source_labels"), list) and film["source_labels"]:
+        source_label = " · ".join(str(x) for x in film["source_labels"] if x)
+
     return {
         "categoria": categoria,
         "titolo": str(film.get("titolo_it") or "(Senza titolo)").strip(),
@@ -166,9 +209,9 @@ def _extract_film_record(film: dict[str, Any], categoria: str = "") -> dict[str,
         "durata": str(dur).strip() if dur else "",
         "colore": str(film.get("colore") or "").strip(),
         "regia": str(film.get("regista") or "").strip(),
-        "voto": _format_rating_text(film),
+        "voto": voto_text,
         "cast": str(film.get("cast") or "").strip(),
-        "recensione": str(film.get("recensione") or "").strip(),
+        "recensione": rec_text,
         "sorgente": source_label,
     }
 

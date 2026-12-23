@@ -23,10 +23,12 @@
     </form>
 
     <div class="adv-toggle-row">
-      <div class="source-toggle" role="group" aria-label="Fonte di ricerca">
-        <button type="button" id="sourceLocalBtn" class="source-btn active" onclick="setSearchSource('local')">Mereghetti 2011 (fatto male)</button>
-        <button type="button" id="sourceTmdbBtn" class="source-btn" onclick="setSearchSource('tmdb')">TMDB</button>
-        <button type="button" id="sourceOmdbBtn" class="source-btn" onclick="setSearchSource('omdb')">OMDb</button>
+      <div class="source-toggle" role="tablist" aria-label="Modalità di ricerca">
+        <button type="button" id="sourceAllBtn" class="source-btn active" role="tab" aria-selected="true" onclick="setSearchSource('all')">Tutte le fonti</button>
+        <button type="button" id="sourceLocalBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('local')">Mereghetti 2011</button>
+        <button type="button" id="sourceTmdbBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('tmdb')">TMDB</button>
+        <button type="button" id="sourceOmdbBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('omdb')">OMDb</button>
+        <button type="button" id="sourceWikiBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('wiki')">Wikipedia</button>
       </div>
       <button type="button" id="advToggle" class="btn-link" style="display:none;">Filtri avanzati ▾</button>
       <button type="button" id="mainAskAiBtn" class="btn-link ai-pill">Chiedi a AI</button>
@@ -34,7 +36,109 @@
     </div>
 
     <div id="advPanel" class="adv-panel">
-      <div id="advLocalFilters">
+      <div id="advAllFilters">
+        <div class="adv-grid">
+          <div class="adv-field">
+            <label for="allStarsMin">Stelle minime <span class="filter-src-badge">solo Mereghetti</span></label>
+            <select id="allStarsMin">
+              <option value="">Qualsiasi</option>
+              <option value="0.5">0.5 ★</option>
+              <option value="1">1.0 ★</option>
+              <option value="1.5">1.5 ★</option>
+              <option value="2">2.0 ★</option>
+              <option value="2.5">2.5 ★</option>
+              <option value="3">3.0 ★</option>
+              <option value="3.5">3.5 ★</option>
+              <option value="4">4.0 ★</option>
+            </select>
+          </div>
+          <div class="adv-field">
+            <label for="allStarsMax">Stelle massime <span class="filter-src-badge">solo Mereghetti</span></label>
+            <select id="allStarsMax">
+              <option value="">Qualsiasi</option>
+              <option value="0.5">0.5 ★</option>
+              <option value="1">1.0 ★</option>
+              <option value="1.5">1.5 ★</option>
+              <option value="2">2.0 ★</option>
+              <option value="2.5">2.5 ★</option>
+              <option value="3">3.0 ★</option>
+              <option value="3.5">3.5 ★</option>
+              <option value="4">4.0 ★</option>
+            </select>
+          </div>
+          <div class="adv-field">
+            <label for="allYearMin">Anno da <span class="filter-src-badge" id="badgeAllYearMin">Mereghetti · TMDB · OMDb</span></label>
+            <input id="allYearMin" type="number" placeholder="es. 1980" min="1895" max="2027" />
+          </div>
+          <div class="adv-field">
+            <label for="allYearMax">Anno a <span class="filter-src-badge" id="badgeAllYearMax">Mereghetti · TMDB · OMDb</span></label>
+            <input id="allYearMax" type="number" placeholder="es. 2025" min="1895" max="2027" />
+          </div>
+          <div class="adv-field">
+            <label for="allDurMin">Durata min (minuti) <span class="filter-src-badge" id="badgeAllDurMin">Mereghetti · TMDB</span></label>
+            <input id="allDurMin" type="number" placeholder="es. 60" min="1" max="999" />
+          </div>
+          <div class="adv-field">
+            <label for="allDurMax">Durata max (minuti) <span class="filter-src-badge" id="badgeAllDurMax">Mereghetti · TMDB</span></label>
+            <input id="allDurMax" type="number" placeholder="es. 150" min="1" max="999" />
+          </div>
+          <div class="adv-field">
+            <label for="allColore">Colore <span class="filter-src-badge">solo Mereghetti</span></label>
+            <select id="allColore">
+              <option value="">Tutti</option>
+              <option value="col">Colori (col)</option>
+              <option value="b/n">Bianco e nero (b/n)</option>
+            </select>
+          </div>
+          <div class="adv-field">
+            <label for="allPaese">Paese <span class="filter-src-badge" id="badgeAllPaese">Mereghetti · TMDB</span></label>
+            <input id="allPaese" type="text" placeholder="es. Italia, Usa, IT..." />
+          </div>
+          <div class="adv-field" id="fieldAllGenre">
+            <label for="allTmdbGenre">Genere <span class="filter-src-badge">solo TMDB</span></label>
+            <select id="allTmdbGenre">
+              <option value="">Tutti i generi</option>
+              <option value="28">Azione</option>
+              <option value="12">Avventura</option>
+              <option value="16">Animazione</option>
+              <option value="35">Commedia</option>
+              <option value="80">Crime</option>
+              <option value="99">Documentario</option>
+              <option value="18">Dramma</option>
+              <option value="10751">Famiglia</option>
+              <option value="14">Fantasy</option>
+              <option value="36">Storia</option>
+              <option value="27">Horror</option>
+              <option value="10402">Musica</option>
+              <option value="9648">Mistero</option>
+              <option value="10749">Romance</option>
+              <option value="878">Fantascienza</option>
+              <option value="53">Thriller</option>
+              <option value="10752">Guerra</option>
+              <option value="37">Western</option>
+            </select>
+          </div>
+          <div class="adv-field" id="fieldAllVoteMin">
+            <label for="allTmdbVoteMin">Voto minimo (TMDB) <span class="filter-src-badge">solo TMDB</span></label>
+            <select id="allTmdbVoteMin">
+              <option value="">Qualsiasi</option>
+              <option value="5">5.0+</option>
+              <option value="6">6.0+</option>
+              <option value="6.5">6.5+</option>
+              <option value="7">7.0+</option>
+              <option value="7.5">7.5+</option>
+              <option value="8">8.0+</option>
+              <option value="8.5">8.5+</option>
+            </select>
+          </div>
+          <div class="adv-field" id="fieldAllPerson">
+            <label for="allTmdbPerson">Regista / Attore <span class="filter-src-badge">solo TMDB</span></label>
+            <input id="allTmdbPerson" type="text" placeholder="es. Scorsese, De Niro..." />
+          </div>
+        </div>
+      </div>
+
+      <div id="advLocalFilters" style="display:none;">
         <div class="adv-grid">
         <div class="adv-field">
           <label for="starsMin">Stelle minime</label>

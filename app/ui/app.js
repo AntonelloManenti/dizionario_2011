@@ -1,3 +1,32 @@
+const API_ENDPOINTS = Object.freeze({
+  startup: '/api/startup',
+  settings: '/api/settings',
+  search: '/api/search',
+  unifiedSearch: '/api/unified-search',
+  wikiSearch: '/api/wiki/search',
+  tmdbSearch: '/api/tmdb/search',
+  tmdbGenres: '/api/tmdb/genres',
+  tmdbMovie: '/api/tmdb/movie',
+  omdbSearch: '/api/omdb/search',
+  export: '/api/export',
+  verifyWiki: '/api/verify-wiki',
+  update: '/api/update',
+  markVerified: '/api/mark-verified',
+  aiChat: '/api/ai/chat',
+  aiChatReformulate: '/api/ai/chat-reformulate',
+  aiChatProgress: '/api/ai/chat-progress',
+  aiCancel: '/api/ai/cancel',
+  aiDiscover: '/api/ai/discover',
+  aiDiscoverCloud: '/api/ai/discover-cloud',
+  aiHardware: '/api/ai/hardware',
+  systemRam: '/api/system/ram',
+  appUpdateCheck: '/api/app-update/check',
+  appUpdateProgress: '/api/app-update/progress',
+  appUpdateInstall: '/api/app-update/install',
+  appUpdateStageOnExit: '/api/app-update/stage-on-exit',
+  appUninstall: '/api/app/uninstall',
+});
+
 const form = document.getElementById('searchForm');
 const input = document.getElementById('q');
 const resultsEl = document.getElementById('results');
@@ -29,12 +58,16 @@ let appSettings = {
   fallback_order: [],
   sql_provider_id: '',
   text_provider_id: '',
+  setup_mode: 'recommended',
+  pending_custom_models: {},
   local_engines: { colibri_url: '' },
   context_length: 0,
   tmdb_api_key: '',
   omdb_api_key: '',
   allow_ai_web_search: false,
 };
+let settingsLoadedFromServer = false;
+let startupReadyPromise = null;
 let hardwareInfo = null;
 let localEnginesStatus = [];
 let discoveredLocalModels = [];
@@ -206,54 +239,142 @@ function formatFilmRating(f, detailed = false) {
   return formatStars(f ? f.stelle : null);
 }
 
-let searchSource = 'local';
+let searchSource = 'all';
 let tmdbGenresLoaded = false;
+let omdbQuotaStatus = { count: 0, limit: 1000, rate_limited: false, rate_limited_until: '' };
+const OMDB_RATE_LIMIT_TOOLTIP = 'Limite giornaliero OMDb raggiunto (1.000/1.000). Si riattiva a mezzanotte UTC.';
 
 async function ensureTmdbGenresLoaded() {
   if (tmdbGenresLoaded) return;
   const sel = document.getElementById('tmdbGenre');
-  if (!sel) return;
+  const allSel = document.getElementById('allTmdbGenre');
+  if (!sel && !allSel) return;
   try {
     const resp = await fetch('/api/tmdb/genres');
     const data = await resp.json();
     if (data.ok && Array.isArray(data.genres) && data.genres.length > 0) {
-      const prev = sel.value;
-      sel.innerHTML = '<option value="">Tutti i generi</option>' +
+      const optsHtml = '<option value="">Tutti i generi</option>' +
         data.genres.map(g => `<option value="${escHtml(g.id)}">${escHtml(g.name)}</option>`).join('');
-      sel.value = prev;
+      if (sel) {
+        const prev = sel.value;
+        sel.innerHTML = optsHtml;
+        sel.value = prev;
+      }
+      if (allSel) {
+        const prevAll = allSel.value;
+        allSel.innerHTML = optsHtml;
+        allSel.value = prevAll;
+      }
       tmdbGenresLoaded = true;
     }
   } catch { /* fallback static genres already present */ }
 }
 
-window.setSearchSource = function(src) {
-  searchSource = (src === 'tmdb') ? 'tmdb' : (src === 'omdb' ? 'omdb' : 'local');
+function syncSourceButtonsAndFilters() {
+  const hasTmdb = Boolean((appSettings.tmdb_api_key || '').trim());
+  const hasOmdb = Boolean((appSettings.omdb_api_key || '').trim());
+
+  const allBtn = document.getElementById('sourceAllBtn');
   const localBtn = document.getElementById('sourceLocalBtn');
   const tmdbBtn = document.getElementById('sourceTmdbBtn');
   const omdbBtn = document.getElementById('sourceOmdbBtn');
-  if (localBtn) localBtn.classList.toggle('active', searchSource === 'local');
-  if (tmdbBtn) tmdbBtn.classList.toggle('active', searchSource === 'tmdb');
-  if (omdbBtn) omdbBtn.classList.toggle('active', searchSource === 'omdb');
+  const wikiBtn = document.getElementById('sourceWikiBtn');
 
+  if (tmdbBtn) {
+    tmdbBtn.disabled = !hasTmdb;
+    tmdbBtn.title = hasTmdb ? '' : 'Richiede chiave TMDB';
+  }
+  if (omdbBtn) {
+    const omdbLimited = hasOmdb && Boolean(omdbQuotaStatus && omdbQuotaStatus.rate_limited);
+    omdbBtn.disabled = !hasOmdb || omdbLimited;
+    omdbBtn.title = !hasOmdb ? 'Richiede chiave OMDb' : (omdbLimited ? OMDB_RATE_LIMIT_TOOLTIP : '');
+  }
+
+  // If currently on a source whose key was removed or OMDb rate-limited, fall back gracefully to 'all'
+  if (searchSource === 'tmdb' && !hasTmdb) searchSource = 'all';
+  if (searchSource === 'omdb' && (!hasOmdb || (omdbQuotaStatus && omdbQuotaStatus.rate_limited))) searchSource = 'all';
+
+  const map = [
+    [allBtn, 'all'],
+    [localBtn, 'local'],
+    [tmdbBtn, 'tmdb'],
+    [omdbBtn, 'omdb'],
+    [wikiBtn, 'wiki'],
+  ];
+  for (const [btn, key] of map) {
+    if (!btn) continue;
+    const isActive = (searchSource === key);
+    btn.classList.toggle('active', isActive);
+    btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+  }
+
+  const allFilters = document.getElementById('advAllFilters');
   const localFilters = document.getElementById('advLocalFilters');
   const tmdbFilters = document.getElementById('advTmdbFilters');
+  if (allFilters) allFilters.style.display = (searchSource === 'all') ? '' : 'none';
   if (localFilters) localFilters.style.display = (searchSource === 'local') ? '' : 'none';
   if (tmdbFilters) tmdbFilters.style.display = (searchSource === 'tmdb') ? '' : 'none';
 
-  if (searchSource === 'tmdb') {
-    ensureTmdbGenresLoaded();
-    if (!(appSettings.tmdb_api_key || '').trim()) {
-      renderMissingApiKeyPrompt('tmdb');
-      return;
+  // Opzione B: keep exclusive TMDB filters visible but disabled with tooltip when key missing
+  const tmdbOnlyFields = [
+    ['fieldAllGenre', 'allTmdbGenre'],
+    ['fieldAllVoteMin', 'allTmdbVoteMin'],
+    ['fieldAllPerson', 'allTmdbPerson'],
+  ];
+  for (const [wrapId, inputId] of tmdbOnlyFields) {
+    const wrap = document.getElementById(wrapId);
+    const el = document.getElementById(inputId);
+    if (wrap) {
+      wrap.classList.toggle('disabled-filter', !hasTmdb);
+      wrap.title = hasTmdb ? '' : 'Richiede chiave TMDB';
     }
-  } else if (searchSource === 'omdb') {
-    if (!(appSettings.omdb_api_key || '').trim()) {
-      renderMissingApiKeyPrompt('omdb');
-      return;
+    if (el) {
+      el.disabled = !hasTmdb;
+      if (!hasTmdb) el.value = '';
     }
   }
 
-  if (input.value.trim() || (searchSource === 'tmdb' && hasActiveTmdbFilters())) {
+  // Tooltips on shared badges when optional keys are missing
+  const missingBoth = (!hasTmdb && !hasOmdb)
+    ? 'Richiede chiave TMDB/OMDb per filtrare anche le fonti esterne'
+    : (!hasTmdb ? 'Richiede chiave TMDB per filtrare anche TMDB' : (!hasOmdb ? 'Richiede chiave OMDb per filtrare anche OMDb' : ''));
+  const missingTmdb = !hasTmdb ? 'Richiede chiave TMDB per filtrare anche TMDB' : '';
+
+  ['badgeAllYearMin', 'badgeAllYearMax'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.title = missingBoth;
+  });
+  ['badgeAllDurMin', 'badgeAllDurMax', 'badgeAllPaese'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.title = missingTmdb;
+  });
+}
+
+window.setSearchSource = function(src) {
+  const allowed = ['all', 'local', 'tmdb', 'omdb', 'wiki'];
+  searchSource = allowed.includes(src) ? src : 'all';
+  syncSourceButtonsAndFilters();
+
+  if (searchSource === 'tmdb' || searchSource === 'all') {
+    if ((appSettings.tmdb_api_key || '').trim()) {
+      ensureTmdbGenresLoaded();
+    }
+  }
+
+  if (searchSource === 'tmdb' && !(appSettings.tmdb_api_key || '').trim()) {
+    renderMissingApiKeyPrompt('tmdb');
+    return;
+  }
+  if (searchSource === 'omdb' && !(appSettings.omdb_api_key || '').trim()) {
+    renderMissingApiKeyPrompt('omdb');
+    return;
+  }
+
+  if (
+    input.value.trim()
+    || (searchSource === 'tmdb' && hasActiveTmdbFilters())
+    || (searchSource === 'all' && hasActiveAllFilters())
+  ) {
     runSearch(false);
   } else {
     resultsEl.innerHTML = '';
@@ -394,9 +515,23 @@ function hasActiveTmdbFilters() {
   });
 }
 
+function hasActiveAllFilters() {
+  const allIds = [
+    'allStarsMin', 'allStarsMax', 'allYearMin', 'allYearMax',
+    'allDurMin', 'allDurMax', 'allColore', 'allPaese',
+    'allTmdbGenre', 'allTmdbVoteMin', 'allTmdbPerson',
+  ];
+  return allIds.some(id => {
+    const el = document.getElementById(id);
+    return el && !el.disabled && String(el.value || '').trim() !== '';
+  });
+}
+
 function resetFiltersOnly() {
   ['starsMin', 'starsMax', 'yearMin', 'yearMax', 'durMin', 'durMax', 'colore', 'paese',
-   'tmdbYearMin', 'tmdbYearMax', 'tmdbGenre', 'tmdbCountry', 'tmdbVoteMin', 'tmdbPerson', 'tmdbDurMin', 'tmdbDurMax']
+   'tmdbYearMin', 'tmdbYearMax', 'tmdbGenre', 'tmdbCountry', 'tmdbVoteMin', 'tmdbPerson', 'tmdbDurMin', 'tmdbDurMax',
+   'allStarsMin', 'allStarsMax', 'allYearMin', 'allYearMax', 'allDurMin', 'allDurMax', 'allColore', 'allPaese',
+   'allTmdbGenre', 'allTmdbVoteMin', 'allTmdbPerson']
     .forEach(id => {
       const el = document.getElementById(id);
       if (el) el.value = '';
@@ -621,7 +756,7 @@ window.exportResults = async function(fmt) {
       query: lastQuery,
       source: lastSearchSource,
       filters,
-      export_all: true,
+      export_all: lastSearchSource !== 'all' && lastSearchSource !== 'wiki',
       groups: lastSearchGroups,
     },
     'exportListStatus',
@@ -668,6 +803,318 @@ window.closeResultSection = function(btnEl) {
   }
 };
 
+const SOURCE_BADGE_MAP = {
+  local: { label: 'Mereghetti', cls: 'local' },
+  tmdb: { label: 'TMDB', cls: 'tmdb' },
+  omdb: { label: 'OMDb', cls: 'omdb' },
+  wikipedia: { label: 'Wikipedia', cls: 'wikipedia' },
+  web: { label: 'Web', cls: 'web' },
+};
+
+const DISCREPANCY_LABELS = {
+  anno: 'Anno',
+  durata_min: 'Durata',
+  regista: 'Regia',
+  titolo_orig: 'Titolo orig.',
+};
+
+function renderSourceBadge(src) {
+  const info = SOURCE_BADGE_MAP[src] || { label: src, cls: '' };
+  return `<span class="src-badge ${escHtml(info.cls)}">${escHtml(info.label)}</span>`;
+}
+
+function renderDiscrepanciesHtml(discrepancies) {
+  if (!discrepancies || typeof discrepancies !== 'object') return '';
+  const keys = Object.keys(discrepancies);
+  if (keys.length === 0) return '';
+  const lines = keys.map(k => {
+    const entries = discrepancies[k] || [];
+    const formatted = entries.map(e => `${escHtml(e.value)} ${renderSourceBadge(e.source)}`).join(' / ');
+    return `<div class="unified-discrepancy-line"><strong>${escHtml(DISCREPANCY_LABELS[k] || k)}:</strong> ${formatted}</div>`;
+  }).join('');
+  return `<div class="unified-discrepancies">${lines}</div>`;
+}
+
+function renderUnifiedRatingsHtml(ratings) {
+  if (!Array.isArray(ratings) || ratings.length === 0) return '';
+  const chips = ratings.map(r => {
+    let valHtml = '';
+    if (r.kind === 'stars' && r.value !== undefined && r.value !== null) {
+      valHtml = `<strong>${escHtml(formatStars(r.value))}</strong>`;
+    } else {
+      valHtml = `<strong>${escHtml(r.display || '')}</strong>`;
+    }
+    const extraLbl = (r.source === 'omdb' && r.label && r.label !== 'OMDb')
+      ? `<span style="color:var(--muted);font-size:0.76rem;">${escHtml(r.label.replace(/^OMDb\s*·\s*/i, ''))}</span>`
+      : '';
+    return `<span class="unified-rating-chip">${renderSourceBadge(r.source)} ${extraLbl} ${valHtml}</span>`;
+  }).join('');
+  return `<div class="unified-ratings-row">${chips}</div>`;
+}
+
+const UNIFIED_CATEGORY_LABELS = {
+  titolo: 'Titolo',
+  regista: 'Regista',
+  cast: 'Cast',
+  recensione: 'Recensione',
+  trama: 'Trama',
+  altro: 'Altro',
+};
+const UNIFIED_CATEGORY_ORDER = ['titolo', 'regista', 'cast', 'recensione', 'trama', 'altro'];
+let activeUnifiedCategory = 'all';
+let lastUnifiedData = null;
+let lastUnifiedQuery = '';
+let skipSuggestionsForQuery = '';
+
+window.applySuggestedQuery = function(qNew) {
+  input.value = qNew;
+  skipSuggestionsForQuery = qNew;
+  runSearch(false);
+};
+
+window.dismissSuggestedQuery = function(qOrig) {
+  skipSuggestionsForQuery = qOrig;
+  const b = document.getElementById('didYouMeanBanner');
+  if (b) b.remove();
+};
+
+window.setUnifiedCategory = function(cat) {
+  if (!lastUnifiedData) return;
+  activeUnifiedCategory = (cat && cat === activeUnifiedCategory && cat !== 'all') ? 'all' : (cat || 'all');
+  renderUnifiedResults(lastUnifiedData, lastUnifiedQuery, false);
+};
+
+function renderUnifiedResults(data, q, resetCategory = true) {
+  if (resetCategory) {
+    activeUnifiedCategory = 'all';
+  }
+  lastUnifiedData = data;
+  lastUnifiedQuery = q;
+
+  const allItems = Array.isArray(data.items) ? data.items : [];
+  const st = data.sources_status || {};
+  if (st.omdb && st.omdb.quota) {
+    omdbQuotaStatus = { ...omdbQuotaStatus, ...st.omdb.quota };
+    syncSourceButtonsAndFilters();
+  }
+
+  // Compute category counts (use backend summary if present, else compute client-side)
+  const catCounts = {};
+  for (const cat of UNIFIED_CATEGORY_ORDER) catCounts[cat] = 0;
+  if (data.category_counts && typeof data.category_counts === 'object') {
+    for (const [k, v] of Object.entries(data.category_counts)) {
+      if (UNIFIED_CATEGORY_ORDER.includes(k)) catCounts[k] = Number(v || 0);
+    }
+  } else {
+    for (const f of allItems) {
+      const cats = Array.isArray(f.match_categories) ? f.match_categories : [];
+      for (const c of cats) {
+        if (UNIFIED_CATEGORY_ORDER.includes(c)) catCounts[c] += 1;
+      }
+    }
+  }
+
+  const items = (activeUnifiedCategory === 'all')
+    ? allItems
+    : allItems.filter(f => Array.isArray(f.match_categories) && f.match_categories.includes(activeUnifiedCategory));
+
+  const statusChips = ['local', 'tmdb', 'omdb', 'wikipedia', 'web'].map(key => {
+    const s = st[key];
+    if (!s || !s.active) return '';
+    const countTxt = s.error ? 'errore' : String(s.count ?? 0);
+    const titleAttr = s.error ? ` title="${escHtml(s.error)}"` : '';
+    return `<span class="unified-rating-chip" style="padding:2px 8px;font-size:0.76rem;"${titleAttr}>${renderSourceBadge(key)} <span>${escHtml(countTxt)}</span></span>`;
+  }).filter(Boolean).join('');
+
+  const catPillsHtml = allItems.length > 0
+    ? [
+        `<button type="button" class="unified-cat-pill${activeUnifiedCategory === 'all' ? ' active' : ''}" onclick="setUnifiedCategory('all')">Tutte <span class="unified-cat-count">${allItems.length}</span></button>`,
+        ...UNIFIED_CATEGORY_ORDER
+          .filter(cat => (catCounts[cat] || 0) > 0)
+          .map(cat => `<button type="button" class="unified-cat-pill${activeUnifiedCategory === cat ? ' active' : ''}" onclick="setUnifiedCategory('${cat}')">${escHtml(UNIFIED_CATEGORY_LABELS[cat])} <span class="unified-cat-count">${catCounts[cat]}</span></button>`),
+      ].join('')
+    : '';
+
+  const suggestions = Array.isArray(data.suggestions) ? data.suggestions : [];
+  const dymHtml = (suggestions.length > 0 && q && skipSuggestionsForQuery !== q)
+    ? `<div id="didYouMeanBanner" class="did-you-mean-banner">
+         <strong>Forse cercavi:</strong>
+         ${suggestions.map(s => `<button type="button" class="did-you-mean-pill" onclick="applySuggestedQuery(decodeURIComponent('${encodeURIComponent(s)}'))">${escHtml(s)}</button>`).join('')}
+         <button type="button" class="did-you-mean-skip" onclick="dismissSuggestedQuery(decodeURIComponent('${encodeURIComponent(q)}'))">Cerca comunque "${escHtml(q)}"</button>
+       </div>`
+    : '';
+
+  let html = dymHtml + ((statusChips || catPillsHtml)
+    ? `<div class="unified-sources-summary">
+         ${statusChips ? `<div class="unified-sources-row"><strong style="color:var(--ink-teal-dark);">Fonti interrogate:</strong> ${statusChips}</div>` : ''}
+         ${catPillsHtml ? `<div class="unified-categories-row"><strong style="color:var(--ink-teal-dark);">Trovato in:</strong> ${catPillsHtml}</div>` : ''}
+       </div>`
+    : '');
+
+  if (items.length === 0) {
+    lastSearchGroups = [];
+    const errored = ['local', 'tmdb', 'omdb', 'wikipedia', 'web']
+      .filter(k => st[k] && st[k].active && st[k].error)
+      .map(k => (SOURCE_BADGE_MAP[k] ? SOURCE_BADGE_MAP[k].label : k));
+    const msg = allItems.length > 0 && activeUnifiedCategory !== 'all'
+      ? `Nessun risultato nella categoria «${UNIFIED_CATEGORY_LABELS[activeUnifiedCategory] || activeUnifiedCategory}».`
+      : (errored.length > 0
+          ? `Nessun risultato trovato. Errore su: ${errored.join(', ')}.`
+          : 'Nessun risultato trovato nelle fonti attive.');
+    resultsEl.innerHTML = html + `<div class="empty-msg">${escHtml(msg)}</div>`;
+    return;
+  }
+
+  lastSearchGroups = [{
+    field: 'unified',
+    label: 'Risultati (Tutte le fonti)',
+    color: '#115e63',
+    items,
+    total_count: items.length,
+    truncated: false,
+  }];
+
+  html += `
+    <div class="export-bar">
+      <span class="export-bar-label">Esporta elenco:</span>
+      <button type="button" class="btn-std export-btn" onclick="exportResults('xlsx')">Excel (.xlsx)</button>
+      <button type="button" class="btn-std export-btn" onclick="exportResults('pdf')">PDF (.pdf)</button>
+      <button type="button" class="btn-std export-btn" onclick="exportResults('docx')">Word (.docx)</button>
+      <span id="exportListStatus" class="export-status"></span>
+    </div>
+  `;
+
+  let idx = 0;
+  for (const f of items) {
+    const key = 'item_' + (idx++);
+    currentItemsMap[key] = f;
+    const isDubious = f.local_match_status === 'dubious';
+    const badges = (f.sources || []).map(renderSourceBadge).join('');
+    const posterHtml = f.poster_url
+      ? `<img class="unified-poster" src="${escHtml(f.poster_url)}" alt="${escHtml(f.titolo_it || '')}" loading="lazy" />`
+      : '';
+
+    const metaParts = [];
+    if (f.titolo_orig) metaParts.push(escHtml(f.titolo_orig));
+    if (f.paese) metaParts.push(escHtml(f.paese));
+    if (f.anno) metaParts.push(escHtml(String(f.anno)));
+    if (f.colore) metaParts.push(escHtml(f.colore));
+    if (f.durata_min) metaParts.push(escHtml(f.durata_min + "'"));
+
+    const alertHtml = isDubious && f.dubious_alert
+      ? `<div class="match-alert-dubious">⚠ ${escHtml(f.dubious_alert)}</div>`
+      : '';
+
+    const ratingsHtml = renderUnifiedRatingsHtml(f.ratings);
+    const discHtml = renderDiscrepanciesHtml(f.discrepancies);
+
+    const reviewsHtml = (f.reviews || []).map(rev => {
+      const revAlert = (rev.dubious && f.dubious_alert)
+        ? `<div class="match-alert-dubious" style="margin:4px 0 6px;">⚠ ${escHtml(f.dubious_alert)}</div>`
+        : '';
+      return `
+        <div class="unified-review-block">
+          <div class="unified-review-header">${renderSourceBadge(rev.source)} <span>${escHtml(rev.label || '')}</span></div>
+          ${revAlert}
+          <div class="unified-review-snippet">${highlight(rev.text || '', q)}</div>
+        </div>
+      `;
+    }).join('');
+
+    const webHtml = (Array.isArray(f.web_results) && f.web_results.length > 0)
+      ? `<div class="unified-review-block">
+           <div class="unified-review-header">${renderSourceBadge('web')} <span>Approfondimenti Web</span></div>
+           <ul class="unified-web-list">
+             ${f.web_results.map(w => `<li><a href="${escHtml(w.url)}" target="_blank" rel="noopener">${escHtml(w.title || w.url)}</a>${w.snippet ? ` — ${escHtml(w.snippet)}` : ''}</li>`).join('')}
+           </ul>
+         </div>`
+      : '';
+
+    html += `
+      <article class="card unified-card${isDubious ? ' is-dubious' : ''}" onclick="openCardFromList('${key}')">
+        <div class="unified-card-layout">
+          ${posterHtml}
+          <div class="unified-card-main">
+            <div class="unified-badges-row">${badges}</div>
+            <div class="card-top">
+              <h2 class="film-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
+            </div>
+            ${metaParts.length ? `<div class="meta">${metaParts.join(' &middot; ')}</div>` : ''}
+            ${f.regista ? `<div class="meta"><strong>Regia:</strong> ${highlight(f.regista, q)}</div>` : ''}
+            ${alertHtml}
+            ${discHtml}
+            ${ratingsHtml}
+            ${(reviewsHtml || webHtml) ? `<div class="unified-reviews-list">${reviewsHtml}${webHtml}</div>` : ''}
+          </div>
+        </div>
+      </article>
+    `;
+  }
+  resultsEl.innerHTML = html;
+}
+
+function renderWikiResults(data, q) {
+  const items = Array.isArray(data.items) ? data.items : [];
+  if (data.error) {
+    resultsEl.innerHTML = `<div class="error-msg">${escHtml(data.error)}</div>`;
+    return;
+  }
+  if (items.length === 0) {
+    lastSearchGroups = [];
+    resultsEl.innerHTML = '<div class="empty-msg">Nessuna voce trovata su Wikipedia.</div>';
+    return;
+  }
+  lastSearchGroups = [{
+    field: 'wikipedia',
+    label: 'Risultati (Wikipedia)',
+    color: '#334155',
+    items,
+    total_count: items.length,
+    truncated: false,
+  }];
+  let html = `
+    <div class="export-bar">
+      <span class="export-bar-label">Esporta elenco:</span>
+      <button type="button" class="btn-std export-btn" onclick="exportResults('xlsx')">Excel (.xlsx)</button>
+      <button type="button" class="btn-std export-btn" onclick="exportResults('pdf')">PDF (.pdf)</button>
+      <button type="button" class="btn-std export-btn" onclick="exportResults('docx')">Word (.docx)</button>
+      <span id="exportListStatus" class="export-status"></span>
+    </div>
+  `;
+  let idx = 0;
+  for (const f of items) {
+    const key = 'item_' + (idx++);
+    currentItemsMap[key] = f;
+    const posterHtml = f.poster_url
+      ? `<img class="unified-poster" src="${escHtml(f.poster_url)}" alt="${escHtml(f.titolo_it || '')}" loading="lazy" />`
+      : '';
+    html += `
+      <article class="card unified-card" onclick="openCardFromList('${key}')">
+        <div class="unified-card-layout">
+          ${posterHtml}
+          <div class="unified-card-main">
+            <div class="unified-badges-row">${renderSourceBadge('wikipedia')}</div>
+            <div class="card-top">
+              <h2 class="film-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
+              ${f.anno ? `<span class="meta"><strong>${escHtml(String(f.anno))}</strong></span>` : ''}
+            </div>
+            ${f.extract ? `<div class="unified-review-snippet" style="margin-top:6px;">${highlight(f.extract, q)}</div>` : ''}
+          </div>
+        </div>
+      </article>
+    `;
+  }
+  resultsEl.innerHTML = html;
+}
+
+window.openLocalFromUnified = function(itemKey) {
+  const f = currentItemsMap[itemKey];
+  if (!f || !f.local_film) return;
+  const localKey = itemKey + '_local';
+  currentItemsMap[localKey] = f.local_film;
+  renderModalView(localKey);
+};
+
 async function runSearch(keepScroll = false) {
   const q = input.value.trim();
   lastQuery = q;
@@ -682,6 +1129,14 @@ async function runSearch(keepScroll = false) {
     return;
   }
 
+  if (searchSource === 'all' && !q && !hasActiveAllFilters()) {
+    resultsEl.innerHTML = '<div class="empty-msg">Inserisci un titolo, un regista, un attore o una parola per cercare in tutte le fonti attive.</div>';
+    return;
+  }
+  if (searchSource === 'wiki' && !q) {
+    resultsEl.innerHTML = '<div class="empty-msg">Inserisci un titolo o un termine per cercare su Wikipedia.</div>';
+    return;
+  }
   if (searchSource === 'tmdb' && !q && !hasActiveTmdbFilters()) {
     resultsEl.innerHTML = '<div class="empty-msg">Inserisci un titolo, un regista o un attore, oppure usa i Filtri avanzati per cercare su TMDB.</div>';
     return;
@@ -696,7 +1151,22 @@ async function runSearch(keepScroll = false) {
 
   const checkedFields = Array.from(document.querySelectorAll('input[name="fields"]:checked')).map(cb => cb.value);
 
-  if (searchSource === 'local') {
+  if (searchSource === 'all') {
+    const allIds = [
+      ['stars_min', 'allStarsMin'], ['stars_max', 'allStarsMax'],
+      ['year_min', 'allYearMin'], ['year_max', 'allYearMax'],
+      ['dur_min', 'allDurMin'], ['dur_max', 'allDurMax'],
+      ['colore', 'allColore'], ['paese', 'allPaese'],
+      ['genre', 'allTmdbGenre'], ['vote_min', 'allTmdbVoteMin'],
+      ['person', 'allTmdbPerson'],
+    ];
+    for (const [paramName, elId] of allIds) {
+      const el = document.getElementById(elId);
+      const v = (el && !el.disabled) ? el.value.trim() : '';
+      if (v) params.set(paramName, v);
+    }
+    if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
+  } else if (searchSource === 'local') {
     const ids = [
       ['stars_min', 'starsMin'], ['stars_max', 'starsMax'],
       ['year_min', 'yearMin'], ['year_max', 'yearMax'],
@@ -729,16 +1199,24 @@ async function runSearch(keepScroll = false) {
   heroEl.classList.add('compact');
   currentItemsMap = {};
 
-  if (searchSource === 'tmdb') {
+  if (searchSource === 'all') {
+    resultsEl.innerHTML = '<div class="empty-msg">Ricerca in parallelo su tutte le fonti attive...</div>';
+  } else if (searchSource === 'wiki') {
+    resultsEl.innerHTML = '<div class="empty-msg">Ricerca su Wikipedia in corso...</div>';
+  } else if (searchSource === 'tmdb') {
     resultsEl.innerHTML = '<div class="empty-msg">Ricerca su TMDB in corso...</div>';
   } else if (searchSource === 'omdb') {
     resultsEl.innerHTML = '<div class="empty-msg">Ricerca su OMDb in corso...</div>';
   }
 
   try {
-    const endpoint = searchSource === 'tmdb'
-      ? '/api/tmdb/search?'
-      : (searchSource === 'omdb' ? '/api/omdb/search?' : '/api/search?');
+    const endpoint = searchSource === 'all'
+      ? `${API_ENDPOINTS.unifiedSearch}?`
+      : (searchSource === 'wiki'
+        ? `${API_ENDPOINTS.wikiSearch}?`
+        : (searchSource === 'tmdb'
+          ? `${API_ENDPOINTS.tmdbSearch}?`
+          : (searchSource === 'omdb' ? `${API_ENDPOINTS.omdbSearch}?` : `${API_ENDPOINTS.search}?`)));
     const resp = await fetch(endpoint + params.toString());
     const data = await resp.json();
     if (!resp.ok || data.error) {
@@ -749,15 +1227,30 @@ async function runSearch(keepScroll = false) {
       resultsEl.innerHTML = `<div class="error-msg">${escHtml(data.error || 'Errore ricerca')}</div>`;
       return;
     }
+
+    lastSearchEndpoint = endpoint;
+    lastSearchParamsStr = params.toString();
+    lastSearchSource = searchSource;
+
+    if (searchSource === 'all') {
+      lastSearchGroups = [];
+      renderUnifiedResults(data, q);
+      if (!keepScroll) window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    if (searchSource === 'wiki') {
+      lastSearchGroups = [];
+      renderWikiResults(data, q);
+      if (!keepScroll) window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
     if (!data.groups || data.groups.length === 0) {
       lastSearchGroups = [];
       resultsEl.innerHTML = `<div class="empty-msg">Nessun risultato trovato.</div>`;
       return;
     }
 
-    lastSearchEndpoint = endpoint;
-    lastSearchParamsStr = params.toString();
-    lastSearchSource = searchSource;
     lastSearchGroups = data.groups;
 
     const exportBarHtml = `
@@ -790,7 +1283,7 @@ async function runSearch(keepScroll = false) {
     resultsEl.innerHTML = html;
     if (!keepScroll) window.scrollTo({ top: 0, behavior: 'smooth' });
   } catch (err) {
-    resultsEl.innerHTML = `${queryHeaderHtml}<div class="error-msg">Errore locale: ${escHtml(err.message)}</div>`;
+    resultsEl.innerHTML = `<div class="error-msg">Errore locale: ${escHtml(err.message)}</div>`;
   }
 }
 
@@ -807,6 +1300,122 @@ function renderModalView(itemKey) {
   const q = input.value.trim() ? lastQuery : '';
   const isTmdb = f.source === 'tmdb';
   const isOmdb = f.source === 'omdb';
+  const isUnified = f.source === 'unified';
+  const isWiki = f.source === 'wikipedia';
+
+  if (isUnified) {
+    const badges = (f.sources || []).map(renderSourceBadge).join('');
+    const posterHtml = f.poster_url
+      ? `<img class="unified-poster-modal" src="${escHtml(f.poster_url)}" alt="${escHtml(f.titolo_it || '')}" />`
+      : '';
+    const fs = f.field_sources || {};
+    const metaLines = [];
+    if (f.titolo_orig) metaLines.push(`<span>${highlight(f.titolo_orig, q)} ${fs.titolo_orig ? `<span class="filter-src-badge">${escHtml(fs.titolo_orig)}</span>` : ''}</span>`);
+    if (f.paese) metaLines.push(`<span>${highlight(f.paese, q)}</span>`);
+    if (f.anno) metaLines.push(`<span>${highlight(String(f.anno), q)}</span>`);
+    if (f.colore) metaLines.push(`<span>${escHtml(f.colore)}</span>`);
+    if (f.durata_min) metaLines.push(`<span>${escHtml(f.durata_min + "'")}</span>`);
+    if (f.generi) metaLines.push(`<span>${escHtml(f.generi)}</span>`);
+
+    const alertHtml = (f.local_match_status === 'dubious' && f.dubious_alert)
+      ? `<div class="match-alert-dubious">⚠ ${escHtml(f.dubious_alert)}</div>`
+      : '';
+
+    const reviewsHtml = (f.reviews || []).map(rev => {
+      const revLink = rev.url
+        ? `<a href="${escHtml(rev.url)}" target="_blank" rel="noopener" style="margin-left:auto;font-size:0.78rem;font-weight:600;color:var(--ink-teal);">Apri fonte</a>`
+        : '';
+      const revAlert = (rev.dubious && f.dubious_alert)
+        ? `<div class="match-alert-dubious" style="margin:4px 0 6px;">⚠ ${escHtml(f.dubious_alert)}</div>`
+        : '';
+      return `
+        <div class="unified-review-block">
+          <div class="unified-review-header">${renderSourceBadge(rev.source)} <span>${escHtml(rev.label || '')}</span>${revLink}</div>
+          ${revAlert}
+          <div class="unified-review-text">${highlight(rev.text || '', q)}</div>
+        </div>
+      `;
+    }).join('');
+
+    const webHtml = (Array.isArray(f.web_results) && f.web_results.length > 0)
+      ? `<div class="unified-review-block">
+           <div class="unified-review-header">${renderSourceBadge('web')} <span>Approfondimenti Web</span></div>
+           <ul class="unified-web-list">
+             ${f.web_results.map(w => `<li><a href="${escHtml(w.url)}" target="_blank" rel="noopener">${escHtml(w.title || w.url)}</a>${w.snippet ? ` — ${escHtml(w.snippet)}` : ''}</li>`).join('')}
+           </ul>
+         </div>`
+      : '';
+
+    const extLinks = [];
+    if (f.tmdb_url) extLinks.push(`<a class="btn-std" style="text-decoration:none;" href="${escHtml(f.tmdb_url)}" target="_blank" rel="noopener">TMDB</a>`);
+    if (f.omdb_url) extLinks.push(`<a class="btn-std" style="text-decoration:none;" href="${escHtml(f.omdb_url)}" target="_blank" rel="noopener">IMDb</a>`);
+    if (f.wiki_url) extLinks.push(`<a class="btn-std" style="text-decoration:none;" href="${escHtml(f.wiki_url)}" target="_blank" rel="noopener">Wikipedia</a>`);
+
+    modalBody.innerHTML = `
+      <div class="modal-top-actions">
+        <button type="button" class="btn-ai" onclick="openAiChat('${itemKey}')">Chiedi a AI</button>
+        ${f.local_film ? `<button type="button" class="btn-wiki" onclick="openLocalFromUnified('${itemKey}')">Apri scheda Mereghetti (Verifica / Edit)</button>` : ''}
+      </div>
+      <div class="unified-badges-row">${badges}</div>
+      <div class="unified-card-layout" style="margin-bottom:10px;">
+        ${posterHtml}
+        <div class="unified-card-main">
+          <h2 class="modal-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
+          ${metaLines.length ? `<div class="modal-meta">${metaLines.join(' &middot; ')}</div>` : ''}
+          ${f.regista ? `<div class="modal-meta"><strong>Regia:</strong> ${highlight(f.regista, q)}</div>` : ''}
+          ${f.cast ? `<div class="modal-meta"><strong>Cast:</strong> ${highlight(f.cast, q)}</div>` : ''}
+          ${alertHtml}
+          ${renderDiscrepanciesHtml(f.discrepancies)}
+          ${renderUnifiedRatingsHtml(f.ratings)}
+        </div>
+      </div>
+      ${(reviewsHtml || webHtml) ? `<div class="unified-reviews-list">${reviewsHtml}${webHtml}</div>` : ''}
+      <div class="modal-export-bar">
+        <span style="font-size:0.8rem;font-weight:600;color:#475569;margin-right:2px;">Esporta scheda:</span>
+        <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'xlsx')">Excel (.xlsx)</button>
+        <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'pdf')">PDF (.pdf)</button>
+        <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'docx')">Word (.docx)</button>
+        <span id="exportSingleStatus" style="font-size:0.8rem;color:#475569;margin-left:auto;"></span>
+      </div>
+      <div class="modal-footer">
+        ${extLinks.join(' ')}
+        <span style="flex:1;"></span>
+      </div>
+    `;
+    modal.classList.add('open');
+    modal.scrollTop = 0;
+    return;
+  }
+
+  if (isWiki) {
+    const posterHtml = f.poster_url
+      ? `<img class="unified-poster-modal" src="${escHtml(f.poster_url)}" alt="${escHtml(f.titolo_it || '')}" />`
+      : '';
+    modalBody.innerHTML = `
+      <div class="unified-badges-row">${renderSourceBadge('wikipedia')}</div>
+      <div class="unified-card-layout">
+        ${posterHtml}
+        <div class="unified-card-main">
+          <h2 class="modal-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
+          ${f.anno ? `<div class="modal-meta"><strong>Anno:</strong> ${escHtml(String(f.anno))}</div>` : ''}
+          ${f.extract ? `<div class="modal-review" style="margin-top:10px;padding-top:10px;">${highlight(f.extract, q)}</div>` : ''}
+        </div>
+      </div>
+      <div class="modal-export-bar">
+        <span style="font-size:0.8rem;font-weight:600;color:#475569;margin-right:2px;">Esporta scheda:</span>
+        <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'xlsx')">Excel (.xlsx)</button>
+        <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'pdf')">PDF (.pdf)</button>
+        <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'docx')">Word (.docx)</button>
+        <span id="exportSingleStatus" style="font-size:0.8rem;color:#475569;margin-left:auto;"></span>
+      </div>
+      <div class="modal-footer">
+        ${f.wiki_url ? `<a class="btn-std" style="text-decoration:none;" href="${escHtml(f.wiki_url)}" target="_blank" rel="noopener">Apri su Wikipedia</a>` : ''}
+      </div>
+    `;
+    modal.classList.add('open');
+    modal.scrollTop = 0;
+    return;
+  }
 
   if (isTmdb || isOmdb) {
     const metaChips = [];
@@ -1746,13 +2355,99 @@ function updateHomeDownloadBanner() {
   `;
 }
 
+async function loadSettingsFromServer() {
+  try {
+    const resp = await fetch('/api/settings', { cache: 'no-store' });
+    if (!resp.ok) return false;
+    const data = await resp.json();
+    if (data && data.settings && typeof data.settings === 'object') {
+      appSettings = { ...appSettings, ...data.settings };
+      settingsLoadedFromServer = true;
+      return true;
+    }
+  } catch { /* ignore transient error */ }
+  return false;
+}
+
+function getOptionalRecommendedToDownload() {
+  const rec = (hardwareInfo && hardwareInfo.recommendation) || {};
+  const seen = new Set();
+  const list = [];
+  const allCandidates = [
+    rec.sql_primary,
+    rec.sql_alternative,
+    rec.text_primary,
+    rec.text_alternative,
+    ...(Array.isArray(rec.alternatives) ? rec.alternatives : []),
+  ];
+  allCandidates.forEach(m => {
+    if (!m || !m.id || seen.has(m.id)) return;
+    seen.add(m.id);
+    if (!isCatalogModelInstalled(m)) {
+      list.push(m.label || m.ollama_tag || m.id);
+    }
+  });
+  return list;
+}
+
+window.openOllamaDownload = function() {
+  window.open('https://ollama.com/download', '_blank', 'noopener');
+};
+
+window.openCloudKeySettings = function() {
+  window.openAiSettings('ai');
+  setTimeout(() => {
+    const inp = document.getElementById('addCloudKey');
+    if (inp) {
+      inp.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      inp.focus();
+    }
+  }, 120);
+};
+
+function isOllamaInstalledOrListening() {
+  return (localEnginesStatus || []).some(e => e.id === 'ollama' && (e.state === 'listening' || e.state === 'stopped' || e.reachable || e.installed));
+}
+
+function getEngineStateForProvider(p) {
+  if (!p) return null;
+  if (p.kind === 'cloud') {
+    const shortName = String(p.name || p.engine || 'Cloud').replace(/\s*\([^)]*\)\s*/g, '').trim();
+    return { key: `cloud:${shortName.toLowerCase()}`, label: `Cloud: ${shortName} attivo`, cls: 'role-ok' };
+  }
+  const engId = (p.engine === 'ollama') ? 'ollama'
+    : ((p.endpoint && String(p.endpoint).includes('1234')) || String(p.name || '').toLowerCase().includes('lm studio') ? 'lmstudio' : (p.engine || 'local'));
+  const stObj = (localEnginesStatus || []).find(e => e.id === engId || (p.endpoint && e.url && e.url.replace(/\/+$/, '') === String(p.endpoint).replace(/\/+$/, '')));
+  const dispName = stObj ? stObj.label : (engId === 'ollama' ? 'Ollama' : (engId === 'lmstudio' ? 'LM Studio' : (p.name || engId)));
+  const listening = stObj ? (stObj.state === 'listening' || Boolean(stObj.reachable)) : (engId === 'ollama' && runningOllamaModels.length > 0);
+  return {
+    key: `local:${engId}`,
+    label: listening ? `${dispName}: In ascolto` : `${dispName}: Spento`,
+    cls: listening ? 'role-ok' : 'role-best',
+  };
+}
+
+function getChatEngineBadgesHtml(sqlProv, textProv) {
+  const seen = new Set();
+  const badges = [];
+  [sqlProv, textProv].forEach(p => {
+    const info = getEngineStateForProvider(p);
+    if (!info || seen.has(info.key)) return;
+    seen.add(info.key);
+    badges.push(`<span class="role-badge ${info.cls}">${escHtml(info.label)}</span>`);
+  });
+  return badges.length ? `<div class="chat-engine-badges">${badges.join('')}</div>` : '';
+}
+
 window.updateChatActivationPrompt = function() {
   const promptEl = document.getElementById('chatActivationPrompt');
   const sendBtn = document.getElementById('chatSendBtn');
+  const chatInp = document.getElementById('chatInput');
   const sqlSel = document.getElementById('chatSqlProviderSel');
   const textSel = document.getElementById('chatTextProviderSel');
   const sqlTagEl = document.getElementById('chatSqlSelectedTag');
   const textTagEl = document.getElementById('chatTextSelectedTag');
+  const zeroBox = document.getElementById('chatZeroPlaceholder');
   if (sqlTagEl && sqlSel) sqlTagEl.innerHTML = renderChatSelectedTagHtml(sqlSel.value, 'sql');
   if (textTagEl && textSel) textTagEl.innerHTML = renderChatSelectedTagHtml(textSel.value, 'text');
   if (!promptEl) return;
@@ -1760,67 +2455,98 @@ window.updateChatActivationPrompt = function() {
   const downloadingAssigned = getDownloadingAssignedModels();
   if (downloadingAssigned.length > 0) {
     if (sendBtn) sendBtn.disabled = true;
+    if (chatInp) chatInp.disabled = true;
     const stillDownloading = downloadingAssigned.filter(x => !x.finishedNeedsRestart);
     const needsRestart = downloadingAssigned.filter(x => x.finishedNeedsRestart);
-    const parts = [];
+    const lines = [];
     if (stillDownloading.length > 0) {
       const names = stillDownloading.map(x => `${escHtml(x.label)}${x.percent !== null && x.percent !== undefined ? ` (${x.percent}%)` : ''}`).join(', ');
-      parts.push(`<strong>Download in corso per modelli assegnati:</strong> ${names}. Attendi il completamento prima di inviare richieste.`);
+      lines.push(`<div class="chat-status-line"><span class="status-dot status-dot-warn"></span><span><strong>Download in corso:</strong> ${names}. Attendi il completamento prima di inviare richieste.</span></div>`);
     }
     if (needsRestart.length > 0) {
       const names = needsRestart.map(x => escHtml(x.label)).join(', ');
-      parts.push(`<strong>Modelli assegnati non ancora rilevati dal motore locale:</strong> ${names}. Se il download è terminato e il motore locale (Ollama / LM Studio) richiede un riavvio del PC per rilevarli, riavvia il PC o rilancia il motore.`);
+      lines.push(`<div class="chat-status-line"><span class="status-dot status-dot-warn"></span><span><strong>In attesa di rilevamento:</strong> ${names}.</span></div>`);
     }
+    promptEl.style.display = 'flex';
+    promptEl.className = 'chat-status-box';
+    promptEl.style.background = '';
+    promptEl.style.borderColor = '';
+    promptEl.innerHTML = `
+      <div class="chat-status-lines">${lines.join('')}</div>
+      <button type="button" class="btn-outline-cream" onclick="openAiSettings('ai')">Impostazioni AI &amp; Provider</button>
+    `;
+    return;
+  }
+
+  const sqlProv = (appSettings.providers || []).find(p => p.id === (sqlSel ? sqlSel.value : appSettings.sql_provider_id));
+  const textProv = (appSettings.providers || []).find(p => p.id === (textSel ? textSel.value : appSettings.text_provider_id));
+  const hasAnyActive = Boolean(sqlProv || textProv);
+  if (sqlSel) sqlSel.disabled = !hasAnyActive;
+  if (textSel) textSel.disabled = !hasAnyActive;
+  if (sendBtn) sendBtn.disabled = !hasAnyActive;
+  if (chatInp) chatInp.disabled = !hasAnyActive;
+  if (zeroBox) zeroBox.style.display = (!hasAnyActive && !chatRenderedHtml) ? 'block' : 'none';
+
+  if (!hasAnyActive) {
     promptEl.style.display = 'block';
+    promptEl.className = 'chat-status-box';
     promptEl.style.background = '#fffbeb';
     promptEl.style.borderColor = '#fcd34d';
     promptEl.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-        <span style="font-size:0.84rem;color:#92400e;">${parts.join('<br/>')}</span>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <button type="button" class="btn-std" onclick="openAiSettings('ai')">Impostazioni AI &amp; Provider</button>
-          ${renderChatWebStatusBtnHtml()}
-        </div>
+      <div class="chat-status-line" style="color:#92400e;">
+        <span class="status-dot status-dot-warn"></span>
+        <span><strong>Nessun provider AI rilevato.</strong> Per attivare la chat scegli una delle due opzioni:</span>
+      </div>
+      <div class="chat-zero-actions">
+        <button type="button" class="btn-ai" onclick="openOllamaDownload()">Installa Ollama (Locale)</button>
+        <button type="button" class="btn-outline-cream" onclick="openCloudKeySettings()">Aggiungi chiave API (Cloud)</button>
+        <button type="button" class="btn-link" onclick="openAiSettings('ai')">Apri Impostazioni</button>
       </div>
     `;
     return;
   }
 
-  if (sendBtn) sendBtn.disabled = false;
-  const selectedTags = getSelectedChatLocalOllamaModels();
-  const missingInRam = selectedTags.filter(t => !isOllamaModelInRam(t));
-  promptEl.style.display = 'block';
-  if (selectedTags.length > 0 && !missingInRam.length) {
-    promptEl.style.background = '#dcfce7';
-    promptEl.style.borderColor = '#86efac';
-    promptEl.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-        <span style="font-size:0.84rem;color:#166534;font-weight:600;">✅ Modelli in RAM: ${escHtml(selectedTags.join(', '))}</span>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <button type="button" class="btn-std" onclick="openAiSettings('ai')">Impostazioni AI &amp; Provider</button>
-          ${renderChatWebStatusBtnHtml()}
-        </div>
-      </div>
-    `;
-    return;
+  const lines = [];
+  const engineBadges = getChatEngineBadgesHtml(sqlProv, textProv);
+  const readyParts = [];
+  if (sqlProv) readyParts.push(`${sqlProv.model || sqlProv.name} (SQL)`);
+  if (textProv) readyParts.push(`${textProv.model || textProv.name} (Analisi)`);
+  const prefix = appSettings.setup_mode === 'custom'
+    ? 'Setup personalizzato pronto all\'uso:'
+    : 'Setup consigliato pronto all\'uso:';
+  lines.push(`<div class="chat-status-line"><span class="status-dot status-dot-ok"></span><span>${escHtml(prefix)} ${escHtml(readyParts.join(', '))}</span></div>`);
+
+  const toDownload = getOptionalRecommendedToDownload();
+  if (toDownload.length > 0) {
+    lines.push(`<div class="chat-status-line"><span class="status-dot status-dot-warn"></span><span>Da scaricare (opzionali consigliati): ${escHtml(toDownload.slice(0, 3).join(', '))}</span></div>`);
   }
-  promptEl.style.background = 'var(--surface-soft)';
-  promptEl.style.borderColor = 'var(--border-light)';
-  const ramNote = selectedTags.length > 0
-    ? `Modelli locali pronti all'avvio automatico su richiesta (${escHtml(selectedTags.join(', '))}).`
-    : 'Modalità Cloud attiva (0 GB RAM locale usata).';
+
+  promptEl.style.display = 'flex';
+  promptEl.className = 'chat-status-box';
+  promptEl.style.background = '';
+  promptEl.style.borderColor = '';
   promptEl.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-      <span style="font-size:0.84rem;color:var(--text);">${ramNote}</span>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-        <button type="button" class="btn-std" onclick="openAiSettings('ai')">Impostazioni AI &amp; Provider</button>
-        ${renderChatWebStatusBtnHtml()}
-      </div>
-    </div>
+    <div class="chat-status-lines">${engineBadges}${lines.join('')}</div>
+    <button type="button" class="btn-outline-cream" onclick="openAiSettings('ai')">Impostazioni AI &amp; Provider</button>
   `;
 };
 
 window.onChatProviderChanged = async function() {
+  const sqlSel = document.getElementById('chatSqlProviderSel');
+  const textSel = document.getElementById('chatTextProviderSel');
+  let changed = false;
+  if (sqlSel && sqlSel.value && sqlSel.value !== appSettings.sql_provider_id) {
+    appSettings.sql_provider_id = sqlSel.value;
+    changed = true;
+  }
+  if (textSel && textSel.value && textSel.value !== appSettings.text_provider_id) {
+    appSettings.text_provider_id = textSel.value;
+    changed = true;
+  }
+  if (changed) {
+    persistAppSettings().catch(() => {});
+  }
+
   const newTags = getSelectedChatLocalOllamaModels();
   const toUnload = (runningOllamaModels || [])
     .map(m => m.name)
@@ -1888,7 +2614,7 @@ window.endAiChatConversation = function() {
   if (mon) mon.innerHTML = renderChatRamMonitorInnerHtml();
 };
 
-window.openAiChat = function(itemKey = null) {
+window.openAiChat = async function(itemKey = null) {
   isAiChatOpen = true;
   if (itemKey) {
     const newCtx = currentItemsMap[itemKey] || null;
@@ -1897,89 +2623,197 @@ window.openAiChat = function(itemKey = null) {
     }
   }
   pendingChatConfirm = null;
-  const sqlProviders = getProvidersForRole('sql');
-  const textProviders = getProvidersForRole('text');
 
-  const hasProviders = sqlProviders.length > 0 || textProviders.length > 0;
-  let selectorHtml = '';
-  if (!hasProviders) {
-    selectorHtml = `
-      <div class="sub-panel" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-        <span>Nessun provider AI abilitato. Configuralo prima in <strong>Impostazioni</strong>.</span>
-        <button type="button" class="btn-ai" onclick="openAiSettings('ai')">Apri Impostazioni</button>
-      </div>
-    `;
-  } else {
-    const activeSqlId = appSettings.sql_provider_id || (sqlProviders[0] && sqlProviders[0].id) || '';
-    const activeTextId = appSettings.text_provider_id || (textProviders[0] && textProviders[0].id) || '';
-    const sqlOpts = sqlProviders.map(p => {
-      const isPrim = isPrimaryForRole(p, 'sql');
-      return `<option value="${escHtml(p.id)}" ${p.id === activeSqlId ? 'selected' : ''} ${isPrim ? 'style="font-weight:700;"' : ''}>${escHtml(formatChatDropdownLabel(p, 'sql'))}</option>`;
-    }).join('');
-    const textOpts = textProviders.map(p => {
-      const isPrim = isPrimaryForRole(p, 'text');
-      return `<option value="${escHtml(p.id)}" ${p.id === activeTextId ? 'selected' : ''} ${isPrim ? 'style="font-weight:700;"' : ''}>${escHtml(formatChatDropdownLabel(p, 'text'))}</option>`;
-    }).join('');
-    selectorHtml = `
-      <div class="edit-grid" style="margin-bottom:10px;">
-        <div class="edit-field">
-          <label for="chatSqlProviderSel">Modello SQL (ricerca)</label>
-          <select id="chatSqlProviderSel" onchange="onChatProviderChanged()">${sqlOpts}</select>
-          <div id="chatSqlSelectedTag" class="chat-selected-tag">${renderChatSelectedTagHtml(activeSqlId, 'sql')}</div>
-        </div>
-        <div class="edit-field">
-          <label for="chatTextProviderSel">Modello Analisi del testo (risposta)</label>
-          <select id="chatTextProviderSel" onchange="onChatProviderChanged()">${textOpts}</select>
-          <div id="chatTextSelectedTag" class="chat-selected-tag">${renderChatSelectedTagHtml(activeTextId, 'text')}</div>
-        </div>
-      </div>
-    `;
+  // Carica sempre le impostazioni persistenti dal backend prima di mostrare i controlli
+  await loadSettingsFromServer();
+  if (!hardwareInfo) {
+    try {
+      const hr = await fetch('/api/ai/hardware');
+      if (hr.ok) hardwareInfo = await hr.json();
+    } catch { /* ignore */ }
   }
+
+  let sqlProviders = getProvidersForRole('sql');
+  let textProviders = getProvidersForRole('text');
+  // Fallback: se ci sono provider salvati ma flag disallineati, includi comunque quelli abilitati/cloud
+  if (sqlProviders.length === 0 && (appSettings.providers || []).length > 0) {
+    const savedSql = (appSettings.providers || []).find(p => p.id === appSettings.sql_provider_id);
+    if (savedSql) sqlProviders = [savedSql];
+    else sqlProviders = (appSettings.providers || []).filter(p => p.enabled !== false);
+  }
+  if (textProviders.length === 0 && (appSettings.providers || []).length > 0) {
+    const savedText = (appSettings.providers || []).find(p => p.id === appSettings.text_provider_id);
+    if (savedText) textProviders = [savedText];
+    else textProviders = (appSettings.providers || []).filter(p => p.enabled !== false);
+  }
+
+  const activeSqlId = (sqlProviders.some(p => p.id === appSettings.sql_provider_id) ? appSettings.sql_provider_id : ((sqlProviders[0] && sqlProviders[0].id) || ''));
+  const activeTextId = (textProviders.some(p => p.id === appSettings.text_provider_id) ? appSettings.text_provider_id : ((textProviders[0] && textProviders[0].id) || ''));
+
+  const hasAnyProvider = sqlProviders.length > 0 || textProviders.length > 0;
+  const sqlOpts = sqlProviders.length
+    ? sqlProviders.map(p => {
+        const isPrim = isPrimaryForRole(p, 'sql');
+        return `<option value="${escHtml(p.id)}" ${p.id === activeSqlId ? 'selected' : ''} ${isPrim ? 'style="font-weight:700;"' : ''}>${escHtml(formatChatDropdownLabel(p, 'sql'))}</option>`;
+      }).join('')
+    : '<option value="">Nessun modello disponibile</option>';
+  const textOpts = textProviders.length
+    ? textProviders.map(p => {
+        const isPrim = isPrimaryForRole(p, 'text');
+        return `<option value="${escHtml(p.id)}" ${p.id === activeTextId ? 'selected' : ''} ${isPrim ? 'style="font-weight:700;"' : ''}>${escHtml(formatChatDropdownLabel(p, 'text'))}</option>`;
+      }).join('')
+    : '<option value="">Nessun modello disponibile</option>';
+
+  const selectorHtml = `
+    <div class="edit-grid" style="margin-bottom:10px;">
+      <div class="edit-field">
+        <label for="chatSqlProviderSel">Modello SQL (ricerca)</label>
+        <select id="chatSqlProviderSel" ${hasAnyProvider ? '' : 'disabled'} onchange="onChatProviderChanged()">${sqlOpts}</select>
+        <div id="chatSqlSelectedTag" class="chat-selected-tag">${renderChatSelectedTagHtml(activeSqlId, 'sql')}</div>
+      </div>
+      <div class="edit-field">
+        <label for="chatTextProviderSel">Modello Analisi del testo (risposta)</label>
+        <select id="chatTextProviderSel" ${hasAnyProvider ? '' : 'disabled'} onchange="onChatProviderChanged()">${textOpts}</select>
+        <div id="chatTextSelectedTag" class="chat-selected-tag">${renderChatSelectedTagHtml(activeTextId, 'text')}</div>
+      </div>
+    </div>
+  `;
 
   const hasTmdb = Boolean((appSettings.tmdb_api_key || '').trim());
   const hasOmdb = Boolean((appSettings.omdb_api_key || '').trim());
-  const chatSourcesHtml = hasProviders ? `
-    <div style="margin-bottom:8px;padding:7px 10px;border-radius:8px;background:var(--surface-soft);border:1px solid var(--border-light);display:flex;gap:12px;flex-wrap:wrap;align-items:center;font-size:0.82rem;">
-      <strong style="color:var(--text);">Sorgenti da interrogare:</strong>
-      <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="chatSrcMereghetti" checked /> Mereghetti 2011 (fatto male)</label>
-      ${hasTmdb ? `<label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="chatSrcTmdb" /> TMDB</label>` : ''}
-      ${hasOmdb ? `<label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="chatSrcOmdb" /> OMDb</label>` : ''}
-      <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="chatSrcWeb" ${appSettings.allow_ai_web_search ? 'checked' : ''} onchange="toggleChatWebSearchSetting(this.checked)" /> Ricerca Web online</label>
-    </div>
-  ` : '';
+  const omdbLimited = hasOmdb && Boolean(omdbQuotaStatus && omdbQuotaStatus.rate_limited);
+  const hasWeb = Boolean(appSettings.allow_ai_web_search);
+  const prefs = window._chatSourcePrefs || {
+    mereghetti: true,
+    wikipedia: true,
+    tmdb: hasTmdb,
+    omdb: hasOmdb,
+    web: hasWeb,
+  };
+  window._chatSourcePrefs = prefs;
 
-  const chatBoxInputHtml = hasProviders ? `
+  const pillHtml = (id, key, label, available, tooltip = '') => {
+    const checked = available && Boolean(prefs[key]);
+    const cls = !available ? 'chat-src-pill disabled' : (checked ? 'chat-src-pill active' : 'chat-src-pill');
+    const titleAttr = tooltip ? ` title="${escHtml(tooltip)}"` : '';
+    const disAttr = available ? '' : ' disabled';
+    const chkAttr = checked ? ' checked' : '';
+    return `<label class="${cls}"${titleAttr}><input type="checkbox" id="${id}"${chkAttr}${disAttr} onchange="onChatSourcePillToggle('${key}', this)" /><span class="chat-src-box" aria-hidden="true"></span><span>${escHtml(label)}</span></label>`;
+  };
+
+  const chatSourcesHtml = `
+    <div class="chat-sources-bar" role="group" aria-label="Sorgenti da interrogare">
+      <span class="chat-sources-title">Sorgenti da interrogare:</span>
+      <button type="button" class="chat-src-select-all" onclick="selectAllChatSources()">Seleziona tutte</button>
+      ${pillHtml('chatSrcMereghetti', 'mereghetti', 'Mereghetti 2011', true, 'DB locale SQLite in sola lettura')}
+      ${pillHtml('chatSrcWiki', 'wikipedia', 'Wikipedia', true, 'API pubblica MediaWiki (sempre disponibile)')}
+      ${pillHtml('chatSrcTmdb', 'tmdb', 'TMDB', hasTmdb, hasTmdb ? 'API REST TMDB' : 'Richiede chiave API TMDB')}
+      ${pillHtml('chatSrcOmdb', 'omdb', 'OMDb', hasOmdb && !omdbLimited, !hasOmdb ? 'Richiede chiave API OMDb' : (omdbLimited ? OMDB_RATE_LIMIT_TOOLTIP : 'API REST OMDb'))}
+      ${pillHtml('chatSrcWeb', 'web', 'Ricerca Web', hasWeb, hasWeb ? 'Ricerca Web abilitata in Impostazioni' : 'Abilita la ricerca web in Impostazioni')}
+      <span class="chat-sources-hint">(clicca per attivare/disattivare)</span>
+    </div>
+  `;
+
+  const filmContextChipHtml = chatFilmContext
+    ? `<div id="chatFilmContextChip" class="chat-context-chip">
+         <span>Contesto scheda: <strong>«${escHtml(chatFilmContext.titolo_it || '')}»</strong>${chatFilmContext.anno ? ` (${escHtml(String(chatFilmContext.anno))})` : ''}</span>
+         <button type="button" class="chat-context-clear" title="Rimuovi contesto scheda" aria-label="Rimuovi contesto scheda" onclick="clearChatFilmContext()">×</button>
+       </div>`
+    : '';
+
+  const chatBoxInputHtml = `
+    ${filmContextChipHtml}
+    <div id="chatZeroPlaceholder" class="chat-empty-zero" style="display:${(!hasAnyProvider && !chatRenderedHtml) ? 'block' : 'none'};">
+      Configura un modello locale (es. Ollama o LM Studio) oppure una chiave API Cloud per iniziare una conversazione sui film.
+    </div>
     <div id="chatMessages" class="chat-box" style="display:${chatRenderedHtml ? 'flex' : 'none'};">${chatRenderedHtml}</div>
     <div id="chatStatusBar" class="chat-status-bar" style="display:${chatIsThinking ? 'flex' : 'none'};">
       ${chatIsThinking ? `<span id="chatStatusText">${escHtml(chatStatusText || 'Elaborazione in corso...')}</span><button type="button" class="btn-stop" onclick="stopActiveAiRequest('chat')">Interrompi</button>` : ''}
     </div>
     ${chatSourcesHtml}
     <div class="edit-field" style="display:flex;flex-direction:row;gap:8px;">
-      <input id="chatInput" type="text" placeholder="Fai una domanda sui film o chiedi un confronto..." onkeydown="if(event.key==='Enter')sendAiChat()" />
-      <button type="button" id="chatSendBtn" class="btn-ai" onclick="sendAiChat()">Invia</button>
+      <input id="chatInput" type="text" ${hasAnyProvider ? '' : 'disabled'} placeholder="Fai una domanda sui film o chiedi un confronto..." onkeydown="if(event.key==='Enter')sendAiChat()" />
+      <button type="button" id="chatSendBtn" class="btn-ai" ${hasAnyProvider ? '' : 'disabled'} onclick="sendAiChat()">Invia</button>
     </div>
-  ` : '';
+  `;
 
   const ctxLabel = chatFilmContext
     ? `<p style="font-size:0.88rem;color:#475569;margin:0 0 8px;">Contesto scheda: <strong>${escHtml(chatFilmContext.titolo_it)}</strong> (${escHtml(chatFilmContext.anno || '')})</p>`
     : `<p style="font-size:0.88rem;color:#475569;margin:0 0 8px;">Accesso in sola lettura ai database selezionati.</p>`;
 
   modalBody.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding-right:38px;">
-      <h2 class="modal-title" style="margin:0 0 4px;">Chiedi a AI</h2>
-      ${hasProviders ? `<button type="button" class="btn-danger" onclick="endAiChatConversation()">Termina conversazione</button>` : ''}
+    <div class="chat-modal-split">
+      <div class="chat-modal-top">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding-right:38px;">
+          <h2 class="modal-title" style="margin:0 0 4px;">Chiedi a AI</h2>
+          <button type="button" class="btn-danger" onclick="endAiChatConversation()">Termina conversazione</button>
+        </div>
+        ${ctxLabel}
+        <div id="chatRamMonitor" style="margin-bottom:10px;padding:8px 10px;border-radius:8px;background:#f8fafc;border:1px solid var(--border-light);">${renderChatRamMonitorInnerHtml()}</div>
+        ${selectorHtml}
+        <div id="chatActivationPrompt" class="chat-status-box"></div>
+      </div>
+      <div class="chat-modal-divider" aria-hidden="true"></div>
+      <div class="chat-modal-bottom">
+        <div class="chat-section-label">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+          <span>Conversazione</span>
+        </div>
+        ${chatBoxInputHtml}
+      </div>
     </div>
-    ${ctxLabel}
-    <div id="chatRamMonitor" style="margin-bottom:10px;padding:8px 10px;border-radius:8px;background:#f8fafc;border:1px solid var(--border-light);">${renderChatRamMonitorInnerHtml()}</div>
-    ${selectorHtml}
-    <div id="chatActivationPrompt" style="display:none;margin-bottom:10px;padding:10px 12px;border-radius:8px;background:#fffbeb;border:1px solid #fcd34d;"></div>
-    ${chatBoxInputHtml}
   `;
   modal.classList.add('open');
   const boxEl = document.getElementById('chatMessages');
   if (boxEl && chatRenderedHtml) boxEl.scrollTop = boxEl.scrollHeight;
   window.updateChatActivationPrompt();
   startRamMonitor();
+};
+
+window.onChatSourcePillToggle = function(key, cbEl) {
+  if (!cbEl || cbEl.disabled) return;
+  const active = Boolean(cbEl.checked);
+  if (!window._chatSourcePrefs) window._chatSourcePrefs = {};
+  window._chatSourcePrefs[key] = active;
+  const pill = cbEl.closest('.chat-src-pill');
+  if (pill) pill.classList.toggle('active', active);
+};
+
+window.selectAllChatSources = function() {
+  if (!window._chatSourcePrefs) window._chatSourcePrefs = {};
+  [
+    ['chatSrcMereghetti', 'mereghetti'],
+    ['chatSrcWiki', 'wikipedia'],
+    ['chatSrcTmdb', 'tmdb'],
+    ['chatSrcOmdb', 'omdb'],
+    ['chatSrcWeb', 'web'],
+  ].forEach(([id, key]) => {
+    const cb = document.getElementById(id);
+    if (!cb || cb.disabled) return;
+    cb.checked = true;
+    window._chatSourcePrefs[key] = true;
+    const pill = cb.closest('.chat-src-pill');
+    if (pill) pill.classList.add('active');
+  });
+};
+
+window.clearChatFilmContext = function() {
+  chatFilmContext = null;
+  const chip = document.getElementById('chatFilmContextChip');
+  if (chip) chip.remove();
+};
+
+window.sendDisambiguatedAiChat = function(origPhrase, chosen, origQuestion) {
+  const inp = document.getElementById('chatInput');
+  if (!inp) return;
+  let nextQ = String(origQuestion || '');
+  if (origPhrase && chosen && origPhrase.toLowerCase() !== chosen.toLowerCase()) {
+    const rx = new RegExp(escapeRegex(origPhrase), 'i');
+    nextQ = nextQ.replace(rx, chosen);
+  }
+  window._nextChatSkipDisamb = true;
+  inp.value = nextQ;
+  window.sendAiChat();
 };
 
 mainAskAiBtn.addEventListener('click', () => window.openAiChat(null));
@@ -2003,10 +2837,17 @@ window.sendAiChat = async function() {
 
   const chatSources = [];
   if (document.getElementById('chatSrcMereghetti')?.checked) chatSources.push('mereghetti');
-  if (document.getElementById('chatSrcTmdb')?.checked) chatSources.push('tmdb');
-  if (document.getElementById('chatSrcOmdb')?.checked) chatSources.push('omdb');
-  const chatWebSearch = Boolean(document.getElementById('chatSrcWeb')?.checked);
-  if (!chatSources.length && !chatWebSearch) chatSources.push('mereghetti');
+  if (document.getElementById('chatSrcWiki')?.checked) chatSources.push('wikipedia');
+  const tmdbCb = document.getElementById('chatSrcTmdb');
+  if (tmdbCb && !tmdbCb.disabled && tmdbCb.checked) chatSources.push('tmdb');
+  const omdbCb = document.getElementById('chatSrcOmdb');
+  if (omdbCb && !omdbCb.disabled && omdbCb.checked) chatSources.push('omdb');
+  const webCb = document.getElementById('chatSrcWeb');
+  const chatWebSearch = Boolean(webCb && !webCb.disabled && webCb.checked);
+  if (!chatSources.length && !chatWebSearch) {
+    appendChatHtml(`<div class="chat-msg ai"><em>Seleziona almeno una sorgente da interrogare prima di inviare la domanda.</em></div>`);
+    return;
+  }
 
   if (activeAiController) activeAiController.abort();
   activeAiController = new AbortController();
@@ -2017,11 +2858,66 @@ window.sendAiChat = async function() {
   chatHistory.push({ role: 'user', content: text });
   appendChatHtml(`<div class="chat-msg user">${escHtml(text)}</div>`);
 
+  const preflightSteps = [];
+  const renderPreflightHtml = () => {
+    const rows = preflightSteps.map(s => {
+      const dotCls = s.err ? 'status-dot-warn' : (s.done ? 'status-dot-ok' : 'status-dot-warn');
+      return `<div class="chat-preflight-step ${s.err ? 'err' : ''}"><span class="status-dot ${dotCls}"></span><span>${escHtml(s.text)}</span></div>`;
+    }).join('');
+    return `<div class="chat-preflight-steps">${rows}</div><button type="button" class="btn-stop" onclick="stopActiveAiRequest('chat')">Interrompi</button>`;
+  };
+  const pushStep = (textStep, opts = {}) => {
+    preflightSteps.push({ text: textStep, done: Boolean(opts.done), err: Boolean(opts.err) });
+    if (statusBar) {
+      statusBar.style.display = 'flex';
+      statusBar.innerHTML = renderPreflightHtml();
+    }
+  };
+  const updateLastStep = (textStep, opts = {}) => {
+    if (!preflightSteps.length) { pushStep(textStep, opts); return; }
+    preflightSteps[preflightSteps.length - 1] = { text: textStep, done: Boolean(opts.done), err: Boolean(opts.err) };
+    if (statusBar) {
+      statusBar.style.display = 'flex';
+      statusBar.innerHTML = renderPreflightHtml();
+    }
+  };
+
   chatIsThinking = true;
-  chatStatusText = 'Fase 1: Analisi richiesta (Orchestratore)...';
-  if (statusBar) {
-    statusBar.style.display = 'flex';
-    statusBar.innerHTML = `<span id="chatStatusText">${escHtml(chatStatusText)}</span><button type="button" class="btn-stop" onclick="stopActiveAiRequest('chat')">Interrompi</button>`;
+  const sqlProvObj = (appSettings.providers || []).find(p => p.id === sqlSel.value);
+  const textProvObj = (appSettings.providers || []).find(p => p.id === textSel.value);
+  const localTagsToWarm = getSelectedChatLocalOllamaModels().filter(t => !isOllamaModelInRam(t));
+  const needsPreflight = Boolean((sqlProvObj && sqlProvObj.kind === 'local') || (textProvObj && textProvObj.kind === 'local'));
+
+  if (needsPreflight && statusBar) {
+    const engInfo = getEngineStateForProvider(sqlProvObj || textProvObj);
+    const engName = (engInfo && engInfo.label.split(':')[0]) || 'motore locale';
+    pushStep(`Verifica motore ${engName}...`);
+    if (localTagsToWarm.length > 0) {
+      const sqlTag = (sqlProvObj && sqlProvObj.kind === 'local' && sqlProvObj.engine === 'ollama') ? sqlProvObj.model : '';
+      const txtTag = (textProvObj && textProvObj.kind === 'local' && textProvObj.engine === 'ollama') ? textProvObj.model : '';
+      for (const tag of localTagsToWarm) {
+        const roleName = (tag === sqlTag && tag === txtTag) ? 'SQL/Analisi' : (tag === sqlTag ? 'SQL' : 'Analisi');
+        updateLastStep(`Caricamento modello ${roleName} (${tag}) in RAM...`);
+        const loadRes = await window.loadOllamaModelsInRam([tag], 'chat');
+        if (!loadRes || !loadRes.ok) {
+          const errMsg = (loadRes && loadRes.errors && loadRes.errors.join(', ')) || (loadRes && loadRes.error) || `Errore caricamento ${tag}`;
+          updateLastStep(`${roleName} (${tag}): ${errMsg}`, { err: true });
+        } else {
+          updateLastStep(`Caricamento modello ${roleName} (${tag}) in RAM → Pronto`, { done: true });
+        }
+      }
+      await refreshLiveRamInfo();
+      window.updateChatActivationPrompt();
+    } else {
+      updateLastStep(`Motore ${engName} pronto`, { done: true });
+    }
+    pushStep('Invio della richiesta...');
+  } else {
+    chatStatusText = 'Fase 1: Analisi richiesta (Orchestratore)...';
+    if (statusBar) {
+      statusBar.style.display = 'flex';
+      statusBar.innerHTML = `<span id="chatStatusText">${escHtml(chatStatusText)}</span><button type="button" class="btn-stop" onclick="stopActiveAiRequest('chat')">Interrompi</button>`;
+    }
   }
 
   let polling = true;
@@ -2051,38 +2947,60 @@ window.sendAiChat = async function() {
   };
 
   try {
-    const resp = await fetch('/api/ai/chat-reformulate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        text_provider_id: textSel.value,
-        sql_provider_id: sqlSel.value,
-        question: text,
-        chat_sources: chatSources,
-        chat_web_search: chatWebSearch,
-        film_id: (chatFilmContext && chatFilmContext.source !== 'tmdb') ? chatFilmContext.id : null,
-        request_id: activeAiRequestId,
-      }),
-      signal,
-    });
-    const orch = await resp.json();
+    let orch = { stato: 'ok', istruzioni_sql: text, richiede_calcolo: false, cerca_web_se_manca: false, sorgenti: chatSources };
+    const hasFilmContext = Boolean(chatFilmContext);
+    if (!hasFilmContext) {
+      const skipDisamb = Boolean(window._nextChatSkipDisamb);
+      window._nextChatSkipDisamb = false;
+      const resp = await fetch('/api/ai/chat-reformulate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text_provider_id: textSel.value,
+          sql_provider_id: sqlSel.value,
+          question: text,
+          chat_sources: chatSources,
+          chat_web_search: chatWebSearch,
+          skip_disambiguation: skipDisamb,
+          film_id: null,
+          request_id: activeAiRequestId,
+        }),
+        signal,
+      });
+      orch = await resp.json();
 
-    if (orch.cancelled) {
-      hideStatus();
-      activeAiController = null;
-      activeAiRequestId = null;
-      chatHistory.pop();
-      appendChatHtml(`<div class="chat-msg ai"><em>Richiesta interrotta dall'utente.</em></div>`);
-      return;
-    }
+      if (orch.cancelled) {
+        hideStatus();
+        activeAiController = null;
+        activeAiRequestId = null;
+        chatHistory.pop();
+        appendChatHtml(`<div class="chat-msg ai"><em>Richiesta interrotta dall'utente.</em></div>`);
+        return;
+      }
 
-    if (orch.stato === 'chiarimento' && orch.domanda_utente) {
-      hideStatus();
-      activeAiController = null;
-      activeAiRequestId = null;
-      chatHistory.push({ role: 'assistant', content: orch.domanda_utente });
-      appendChatHtml(`<div class="chat-msg ai"><div class="md-body">${renderSafeMarkdown(orch.domanda_utente)}</div></div>`);
-      return;
+      if (orch.stato === 'disambiguazione' && Array.isArray(orch.suggestions) && orch.suggestions.length > 0) {
+        hideStatus();
+        activeAiController = null;
+        activeAiRequestId = null;
+        const encOrig = encodeURIComponent(orch.original_phrase || '');
+        const encQ = encodeURIComponent(text);
+        const pills = orch.suggestions.map(s => {
+          const encS = encodeURIComponent(s);
+          return `<button type="button" class="did-you-mean-pill" onclick="sendDisambiguatedAiChat(decodeURIComponent('${encOrig}'), decodeURIComponent('${encS}'), decodeURIComponent('${encQ}'))">${escHtml(s)}</button>`;
+        }).join('');
+        const proceedBtn = `<button type="button" class="unified-cat-pill" onclick="sendDisambiguatedAiChat(decodeURIComponent('${encOrig}'), decodeURIComponent('${encOrig}'), decodeURIComponent('${encQ}'))">Procedi comunque con "${escHtml(orch.original_phrase || text)}"</button>`;
+        appendChatHtml(`<div class="chat-msg ai"><div class="md-body">${escHtml(orch.domanda_utente || 'Intendevi uno di questi?')}</div><div class="chat-disamb-pills">${pills}${proceedBtn}</div></div>`);
+        return;
+      }
+
+      if (orch.stato === 'chiarimento' && orch.domanda_utente) {
+        hideStatus();
+        activeAiController = null;
+        activeAiRequestId = null;
+        chatHistory.push({ role: 'assistant', content: orch.domanda_utente });
+        appendChatHtml(`<div class="chat-msg ai"><div class="md-body">${renderSafeMarkdown(orch.domanda_utente)}</div></div>`);
+        return;
+      }
     }
 
     // Fase 2 (SQL) -> Fase 3 (Analisi Sintetizzatore)
@@ -2100,7 +3018,8 @@ window.sendAiChat = async function() {
         chat_sources: chatSources,
         chat_web_search: chatWebSearch,
         messages: chatHistory,
-        film_id: (chatFilmContext && chatFilmContext.source !== 'tmdb') ? chatFilmContext.id : null,
+        film_id: (chatFilmContext && chatFilmContext.source !== 'tmdb' && chatFilmContext.source !== 'unified' && chatFilmContext.source !== 'wikipedia') ? chatFilmContext.id : null,
+        film_context: hasFilmContext ? chatFilmContext : null,
         search_source: searchSource,
         tmdb_film: (chatFilmContext && chatFilmContext.source === 'tmdb') ? chatFilmContext : null,
         request_id: activeAiRequestId,
@@ -2129,10 +3048,10 @@ window.sendAiChat = async function() {
       : `${sqlUsedNote}${usedLabel}`;
     const dbCount = Number(data.db_context_count ?? 0);
     const tmdbCount = Number(data.tmdb_context_count ?? 0);
-    const dbNote = data.db_context_summary
-      ? data.db_context_summary
-      : (dbCount > 0 ? `Basato su ${dbCount} ${dbCount === 1 ? 'scheda' : 'schede'} di mereghetti_full.db` : 'Risposta generale del modello (nessun dato estratto da mereghetti_full.db)');
-    const tmdbNote = tmdbCount > 0 ? ` &middot; TMDB: ${tmdbCount} risultati` : '';
+    const queriedList = Array.isArray(data.queried_sources) ? data.queried_sources : [];
+    const dbNote = queriedList.length > 0
+      ? `Fonti interrogate: ${queriedList.join(' · ')}`
+      : (data.db_context_summary || 'Nessuna sorgente interrogata');
     const webSources = Array.isArray(data.web_sources) ? data.web_sources : [];
     const webHtml = webSources.length > 0
       ? `<div class="chat-meta" style="margin-top:6px;"><strong>Fonti Web:</strong> ${webSources.map(s => `<a href="${escHtml(s.url)}" target="_blank" rel="noopener">${escHtml(s.title || s.url)}</a>`).join(' &middot; ')}</div>`
@@ -2140,7 +3059,7 @@ window.sendAiChat = async function() {
     const sqlHtml = data.executed_sql
       ? `<details class="sql-details"><summary>Query eseguita (${dbCount} righe)</summary><code class="sql-code">${escHtml(data.executed_sql)}</code></details>`
       : '';
-    appendChatHtml(`<div class="chat-msg ai"><div class="md-body">${renderSafeMarkdown(data.text)}</div><div class="chat-meta">${escHtml(dbNote)}${tmdbNote} &middot; ${escHtml(fb)}</div>${webHtml}${sqlHtml}</div>`);
+    appendChatHtml(`<div class="chat-msg ai"><div class="md-body">${renderSafeMarkdown(data.text)}</div><div class="chat-meta">${escHtml(dbNote)} &middot; ${escHtml(fb)}</div>${webHtml}${sqlHtml}</div>`);
   } catch (err) {
     hideStatus();
     activeAiController = null;
@@ -2413,10 +3332,10 @@ window.confirmTextOperationAndAnswer = async function() {
       : `${sqlUsedNote}${usedLabel}`;
     const dbCount = Number(data.db_context_count ?? 0);
     const tmdbCount = Number(data.tmdb_context_count ?? 0);
-    const dbNote = data.db_context_summary
-      ? data.db_context_summary
-      : (dbCount > 0 ? `Basato su ${dbCount} ${dbCount === 1 ? 'scheda' : 'schede'} di mereghetti_full.db` : 'Risposta generale del modello (nessun dato estratto da mereghetti_full.db)');
-    const tmdbNote = tmdbCount > 0 ? ` &middot; TMDB: ${tmdbCount} risultati` : '';
+    const queriedList = Array.isArray(data.queried_sources) ? data.queried_sources : [];
+    const dbNote = queriedList.length > 0
+      ? `Fonti interrogate: ${queriedList.join(' · ')}`
+      : (data.db_context_summary || 'Nessuna sorgente interrogata');
     const webSources = Array.isArray(data.web_sources) ? data.web_sources : [];
     const webHtml = webSources.length > 0
       ? `<div class="chat-meta" style="margin-top:6px;"><strong>Fonti Web:</strong> ${webSources.map(s => `<a href="${escHtml(s.url)}" target="_blank" rel="noopener">${escHtml(s.title || s.url)}</a>`).join(' &middot; ')}</div>`
@@ -2424,7 +3343,7 @@ window.confirmTextOperationAndAnswer = async function() {
     const sqlHtml = data.executed_sql
       ? `<details class="sql-details"><summary>Query eseguita (${dbCount} righe)</summary><code class="sql-code">${escHtml(data.executed_sql)}</code></details>`
       : '';
-    replyEl.innerHTML = `<div class="md-body">${renderSafeMarkdown(data.text)}</div><div class="chat-meta">${escHtml(dbNote)}${tmdbNote} &middot; ${escHtml(fb)}</div>${webHtml}${sqlHtml}`;
+    replyEl.innerHTML = `<div class="md-body">${renderSafeMarkdown(data.text)}</div><div class="chat-meta">${escHtml(dbNote)} &middot; ${escHtml(fb)}</div>${webHtml}${sqlHtml}`;
     box.appendChild(replyEl);
     box.scrollTop = box.scrollHeight;
   } catch (err) {
@@ -2491,44 +3410,68 @@ function renderInstallStatusBoxHtml() {
   `;
 }
 
-function renderDetectedModelsHtml(enginesHtml, colibriUrl) {
+function getLocalModelRamBadgeHtml(p) {
+  const engine = (p.engine || '').toLowerCase();
+  if (engine === 'ollama') {
+    const inRam = isOllamaModelInRam(p.model);
+    return inRam
+      ? '<span class="role-badge role-ok">In RAM</span>'
+      : '<span class="role-badge role-installed-gray">Su disco (non in RAM)</span>';
+  }
+  const disc = (discoveredLocalModels || []).find(d => d.id === p.id || (normModelKey(d.model) === normModelKey(p.model) && d.engine === p.engine));
+  if (disc && disc.in_ram === true) return '<span class="role-badge role-ok">In RAM</span>';
+  if (disc && disc.in_ram === false) return '<span class="role-badge role-installed-gray">Su disco (non in RAM)</span>';
+  return '<span class="role-badge role-fallback">Stato RAM n/d</span>';
+}
+
+function renderDetectedModelsHtml(enginesHtml) {
   const allProviders = appSettings.providers || [];
   const localModels = allProviders.filter(p => p.kind === 'local');
-  const cloudModels = allProviders.filter(p => p.kind !== 'local');
+  const cloudModels = allProviders.filter(p => p.kind !== 'local' && String(p.api_key || '').trim());
 
-  const localListHtml = localModels.length
-    ? localModels.map(p => `<span class="role-badge role-installed">${escHtml(formatProviderLabel(p.name, p.model))}</span>`).join(' ')
-    : '<span style="font-size:0.84rem;color:#64748b;">Nessun modello locale rilevato.</span>';
-  const cloudListHtml = cloudModels.length
-    ? cloudModels.map(p => `<span class="role-badge role-ok">${escHtml(formatProviderLabel(p.name, p.model))}</span>`).join(' ')
-    : '<span style="font-size:0.84rem;color:#64748b;">Nessun provider cloud configurato.</span>';
+  const cloudByEngine = {};
+  cloudModels.forEach(p => {
+    const key = (p.engine || p.name || 'cloud').toLowerCase();
+    if (!cloudByEngine[key]) {
+      const shortName = String(p.name || p.engine || 'Cloud').replace(/\s*\([^)]*\)\s*/g, '').trim();
+      cloudByEngine[key] = { label: shortName, count: 0 };
+    }
+    cloudByEngine[key].count += 1;
+  });
+  const cloudBadgesHtml = Object.values(cloudByEngine).length
+    ? Object.values(cloudByEngine)
+        .map(c => `<span class="role-badge role-ok">Cloud: ${escHtml(c.label)} (${c.count})</span>`)
+        .join(' ')
+    : '<span class="role-badge role-fallback">Cloud: Nessuna chiave attiva</span>';
+
+  const localModelsRowsHtml = localModels.length
+    ? localModels.map(p => `
+        <div class="provider-row" style="padding:5px 8px;margin-bottom:4px;">
+          <span style="font-size:0.82rem;"><strong>${escHtml(p.model || p.name)}</strong> <small style="color:#64748b;">(${escHtml(p.engine || 'locale')})</small></span>
+          ${getLocalModelRamBadgeHtml(p)}
+        </div>
+      `).join('')
+    : '<div style="font-size:0.82rem;color:#64748b;">Nessun modello locale installato.</div>';
+
+  const hasAnyListening = (localEnginesStatus || []).some(e => e.state === 'listening' || e.reachable);
+  const hierarchyHint = !hasAnyListening
+    ? `<div style="margin-top:6px;font-size:0.78rem;color:#64748b;">Ordine consigliato: 1) <strong>Ollama</strong> (download automatico con % e auto-avvio), 2) <strong>LM Studio</strong> (GUI + auto-avvio <code>lms</code>), 3) altri endpoint locali OpenAI-compatible / <code>.gguf</code>.</div>`
+    : '';
 
   return `
     <div class="sub-panel">
       <h3>Modelli attualmente rilevati</h3>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">${enginesHtml || '<small>Premi Rilancia scansione per verificare.</small>'}</div>
-      <div style="margin-bottom:8px;">
-        <div style="font-size:0.82rem;font-weight:700;color:#334155;margin-bottom:4px;">Modelli locali installati sul PC:</div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">${localListHtml}</div>
-      </div>
-      <div style="margin-bottom:10px;">
-        <div style="font-size:0.82rem;font-weight:700;color:#334155;margin-bottom:4px;">Provider Cloud con chiave configurata:</div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">${cloudListHtml}</div>
-      </div>
-      <div class="edit-grid" style="margin-bottom:8px;">
-        <div class="edit-field">
-          <label for="setColibriUrl">Endpoint Colibri (opzionale)</label>
-          <input id="setColibriUrl" type="text" value="${escHtml(colibriUrl)}" placeholder="http://127.0.0.1:8000" />
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;flex:1;">
+          ${enginesHtml || '<small>Premi Rilancia scansione per verificare.</small>'}
+          ${cloudBadgesHtml}
         </div>
-        <div class="edit-field">
-          <label for="setContextLen">Context Length (0 = auto hardware)</label>
-          <input id="setContextLen" type="number" min="0" step="512" value="${escHtml(appSettings.context_length || 0)}" />
-        </div>
+        <button type="button" id="rescanBtn" class="btn-outline-cream" onclick="rescanLocalModels()">↻ Rilancia scansione</button>
       </div>
-      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-        <button type="button" id="rescanBtn" class="btn-std" onclick="rescanLocalModels()">Rilancia scansione</button>
-        <span id="rescanStatus" style="font-size:0.84rem;color:#475569;"></span>
-      </div>
+      <div style="font-size:0.8rem;font-weight:700;color:var(--muted);margin-bottom:4px;">Modelli locali installati e stato RAM:</div>
+      ${localModelsRowsHtml}
+      ${hierarchyHint}
+      <div id="rescanStatus" style="margin-top:4px;font-size:0.8rem;color:#475569;"></div>
     </div>
   `;
 }
@@ -2549,89 +3492,64 @@ function getProviderAssignedRoleLabel(p) {
 
 function renderCurrentSetupSummaryHtml() {
   const allProviders = appSettings.providers || [];
-  const setupModeLabel = appSettings.setup_mode === 'custom' ? 'Personalizzato' : 'Consigliato';
-  const configured = allProviders.filter(p => {
-    const enSql = isProviderEnabledForRole(p, 'sql');
-    const enText = isProviderEnabledForRole(p, 'text');
-    return enSql || enText || p.id === appSettings.sql_provider_id || p.id === appSettings.text_provider_id;
-  });
+  const isCustom = appSettings.setup_mode === 'custom';
+  const sqlProv = allProviders.find(p => p.id === appSettings.sql_provider_id)
+    || getProvidersForRole('sql')[0]
+    || null;
+  const textProv = allProviders.find(p => p.id === appSettings.text_provider_id)
+    || getProvidersForRole('text')[0]
+    || null;
+  const hasAnySetup = Boolean(sqlProv || textProv);
+  const setupModeLabel = !hasAnySetup ? 'Non configurato' : (isCustom ? 'Setup personalizzato' : 'Setup consigliato attivo');
+  const setupBadgeCls = !hasAnySetup ? 'role-fallback' : 'role-installed';
 
-  const rows = [];
-  configured.forEach(p => {
-    const roleLabel = getProviderAssignedRoleLabel(p);
-    const primSql = appSettings.sql_provider_id === p.id;
-    const primText = appSettings.text_provider_id === p.id;
-    const isPrim = primSql || primText;
-    let primBadge = '';
-    if (primSql && primText) {
-      primBadge = '<span class="role-badge role-best"><strong>Principale</strong></span>';
-    } else if (primSql) {
-      primBadge = '<span class="role-badge role-best"><strong>Principale</strong> (SQL)</span>';
-    } else if (primText) {
-      primBadge = '<span class="role-badge role-best"><strong>Principale</strong> (Analisi)</span>';
-    }
-    const kindTag = p.kind === 'cloud' ? 'cloud' : 'locale';
-    const dlJob = p.kind === 'local' ? getActiveDownloadForModel(p.model) : null;
+  const renderRoleCard = (prefix, roleBadgeText, roleBadgeCls, primaryBadgeText, prov) => {
+    const label = prov
+      ? `${formatProviderLabel(prov.name, prov.model)} — Principale (${getKindShortLabel(prov)})`
+      : 'Non assegnato';
+    const dlJob = (prov && prov.kind === 'local') ? getActiveDownloadForModel(prov.model) : null;
     const dlBadge = dlJob
       ? `<span class="role-badge role-warn">Download ${dlJob.percent !== null && dlJob.percent !== undefined ? `${dlJob.percent}%` : 'in corso...'}</span>`
       : '';
-    rows.push(`
-      <div class="provider-row">
-        <div>
-          <strong>${escHtml(formatProviderLabel(p.name, p.model))}</strong>
-          <small>(${kindTag})</small>
-        </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-          <span class="role-badge ${isPrim ? 'role-ok' : ''}">${escHtml(roleLabel)}</span>
-          ${primBadge}
+    return `
+      <div class="setup-role-card">
+        <div class="setup-role-title"><strong>${escHtml(prefix)}:</strong> ${escHtml(label)}</div>
+        <div class="setup-role-badges">
+          <span class="role-badge ${roleBadgeCls}">${escHtml(roleBadgeText)}</span>
+          ${prov ? `<span class="role-badge role-best">${escHtml(primaryBadgeText)}</span>` : ''}
           ${dlBadge}
         </div>
       </div>
-    `);
-  });
+    `;
+  };
 
-  // Also show any pending custom models assigned while downloading and not yet in providers
-  const pendingMap = appSettings.pending_custom_models || {};
-  Object.entries(pendingMap).forEach(([modelKey, info]) => {
-    if (!info || !info.assignment || info.assignment === 'none') return;
-    const alreadyShown = configured.some(p => {
-      if (p.kind !== 'local') return false;
-      const pm = normModelKey(p.model);
-      return pm && (pm === normModelKey(modelKey) || (info.ollama_tag && pm === normModelKey(info.ollama_tag)));
-    });
-    if (alreadyShown) return;
-    const roleLabel = info.role === 'sql' ? 'SQL' : (info.role === 'text' ? 'Analisi del testo' : 'Entrambi');
-    const isPrim = info.assignment === 'primary';
-    const dlJob = getActiveDownloadForModel(info.ollama_tag || modelKey, info.gguf_file || '');
-    const dlBadge = dlJob
-      ? `<span class="role-badge role-warn">Download ${dlJob.percent !== null && dlJob.percent !== undefined ? `${dlJob.percent}%` : 'in corso...'}</span>`
-      : '<span class="role-badge role-warn">In attesa di rilevamento</span>';
-    rows.push(`
-      <div class="provider-row">
-        <div>
-          <strong>${escHtml(info.label || modelKey)}</strong>
-          <small>(locale)</small>
-        </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-          <span class="role-badge ${isPrim ? 'role-ok' : ''}">${escHtml(roleLabel)}</span>
-          ${isPrim ? '<span class="role-badge role-best"><strong>Principale</strong></span>' : ''}
-          ${dlBadge}
-        </div>
-      </div>
-    `);
+  const cloudFallbacks = [];
+  const seenFb = new Set();
+  allProviders.forEach(p => {
+    if (p.kind !== 'local' && p.enabled !== false && String(p.api_key || '').trim()) {
+      const shortName = String(p.name || p.engine || 'Cloud').replace(/\s*\([^)]*\)\s*/g, '').trim();
+      const key = shortName.toLowerCase();
+      if (!seenFb.has(key)) {
+        seenFb.add(key);
+        cloudFallbacks.push(`${shortName} (cloud)`);
+      }
+    }
   });
-
-  const bodyHtml = rows.length
-    ? rows.join('')
-    : '<p style="font-size:0.84rem;color:#64748b;margin:0;">Nessun modello configurato. Usa <strong>Applica setup consigliato</strong> o <strong>Setup personalizzato</strong>.</p>';
+  const fallbackNote = cloudFallbacks.length
+    ? `<div style="margin-top:8px;font-size:0.8rem;color:#475569;">Fallback cloud attivi: ${escHtml(cloudFallbacks.join(', '))}</div>`
+    : '';
 
   return `
     <div id="currentSetupPanel" class="sub-panel">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
         <h3 style="margin:0;">Setup corrente</h3>
-        <span class="role-badge ${appSettings.setup_mode === 'custom' ? 'role-installed' : 'role-ok'}">${setupModeLabel}</span>
+        <span class="role-badge ${setupBadgeCls}">${setupModeLabel}</span>
       </div>
-      ${bodyHtml}
+      <div class="setup-roles-grid">
+        ${renderRoleCard('SQL', 'SQL', 'role-sql', 'Principale (SQL)', sqlProv)}
+        ${renderRoleCard('Analisi', 'Analisi del testo', 'role-ok', 'Principale (Analisi)', textProv)}
+      </div>
+      ${fallbackNote}
     </div>
   `;
 }
@@ -3154,8 +4072,8 @@ function renderRecommendedSetupHtml(hwData, engines) {
     return `
       <div id="setupAssistantPanel" class="sub-panel">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
-          <h3 style="margin:0;">Setup consigliato</h3>
-          <button type="button" class="btn-std" onclick="enterCustomSetupMode()">Setup personalizzato</button>
+          <h3 style="margin:0;">Modelli consigliati e stato download</h3>
+          <button type="button" class="btn-outline-cream" onclick="enterCustomSetupMode()">Setup personalizzato</button>
         </div>
         <p style="font-size:0.88rem;color:#b91c1c;margin:0;">
           Il sistema non raggiunge i requisiti minimi per l'AI locale. Puoi comunque usare provider <strong>Cloud</strong> oppure la ricerca deterministica integrata.
@@ -3166,8 +4084,14 @@ function renderRecommendedSetupHtml(hwData, engines) {
   const rec = (hwData && hwData.recommendation) || {};
   const allAlts = Array.isArray(rec.alternatives) ? rec.alternatives : [];
   const ollamaReachable = (engines || []).some(e => e.id === 'ollama' && e.reachable);
+  const ollamaInstalled = isOllamaInstalledOrListening();
   const busy = Boolean(activeInstallJob && !activeInstallJob.done);
-  if (setupCustomMode) initCustomSetupSelection(hwData);
+  const ollamaMissingBanner = !ollamaInstalled ? `
+    <div class="ollama-missing-banner">
+      <span>Ollama non rilevato: per scaricare i modelli con 1 clic installa prima Ollama sul PC.</span>
+      <button type="button" class="btn-ai" onclick="openOllamaDownload()">Scarica Ollama</button>
+    </div>
+  ` : '';
 
   const renderRoleList = (roleKey, primary, alt) => {
     const seen = new Set();
@@ -3181,74 +4105,65 @@ function renderRecommendedSetupHtml(hwData, engines) {
     if (!list.length) {
       return '<p style="font-size:0.84rem;color:#475569;margin:4px 0 8px;">Nessun modello locale disponibile per questo hardware.</p>';
     }
-    return list.map(m => {
+    const enriched = list.map(m => {
       const installed = isCatalogModelInstalled(m);
-      const j = getSetupJudgment(m, primary, gate.passed);
-      const statusBadge = installed
-        ? '<span class="role-badge role-installed">Già installato</span>'
-        : (setupCustomMode ? '' : '<span class="role-badge">Non installato</span>');
-
-      let actionBadgeOrBtn = '';
-      let installBtn = '';
-      if (setupCustomMode) {
-        const cState = customSetupSelection[m.id] || 'none';
-        const btnCls = cState === 'primary' ? 'btn-save' : (cState === 'recommended' ? 'btn-ai' : 'btn-std');
-        const btnLabel = cState === 'primary' ? 'Usa: Principale' : (cState === 'recommended' ? 'Usa: Consigliato' : 'Usa: Non usare');
-        actionBadgeOrBtn = `<button type="button" class="${btnCls}" data-keep-enabled="1" onclick="cycleCustomModelState('${escHtml(m.id)}', '${escHtml(roleKey)}')">${btnLabel}</button>`;
+      let rank = 2;
+      let recBadgeHtml = '<span class="role-badge role-err" title="Troppo pesante per la RAM / hardware rilevato">Sconsigliato</span>';
+      if (gate.passed && m.fits_hardware) {
+        if (primary && m.id === primary.id) {
+          rank = 0;
+          recBadgeHtml = '<span class="role-badge role-best">★ Consigliato principale</span>';
+        } else {
+          rank = 1;
+          recBadgeHtml = '<span class="role-badge role-installed">Consigliato secondario</span>';
+        }
+      }
+      return { m, installed, rank, recBadgeHtml };
+    });
+    enriched.sort((a, b) => {
+      if (a.rank !== b.rank) return a.rank - b.rank;
+      if (a.installed !== b.installed) return a.installed ? -1 : 1;
+      return 0;
+    });
+    return enriched.map(({ m, installed, recBadgeHtml }) => {
+      let rightControls = '';
+      if (installed) {
+        rightControls = `${recBadgeHtml}<span class="role-badge role-ok">Pronto all'uso</span>`;
       } else {
-        actionBadgeOrBtn = `<span class="role-badge ${j.cls}">${j.label}</span>`;
-        installBtn = (!installed && j.label !== 'Non usare')
-          ? (ollamaReachable
-              ? `<button type="button" class="btn-ai" ${busy ? 'disabled' : ''} onclick="installLocalModel('ollama', '${escHtml(m.ollama_tag)}', '${escHtml(m.role)}')">Installa con Ollama</button>`
-              : (m.gguf_repo && m.gguf_file
-                  ? `<button type="button" class="btn-std" ${busy ? 'disabled' : ''} onclick="installLocalModel('llama_cpp', '${escHtml(m.ollama_tag)}', '${escHtml(m.role)}', 'https://huggingface.co/${escHtml(m.gguf_repo)}/resolve/main/${escHtml(m.gguf_file)}', '${escHtml(m.gguf_file)}')">Scarica GGUF</button>`
-                  : ''))
-          : '';
+        const installBtn = ollamaReachable
+          ? `<button type="button" class="btn-install-soft" ${busy ? 'disabled' : ''} onclick="installLocalModel('ollama', '${escHtml(m.ollama_tag)}', '${escHtml(m.role)}')">Installa</button>`
+          : (m.gguf_repo && m.gguf_file && ollamaInstalled
+              ? `<button type="button" class="btn-install-soft" ${busy ? 'disabled' : ''} onclick="installLocalModel('llama_cpp', '${escHtml(m.ollama_tag)}', '${escHtml(m.role)}', 'https://huggingface.co/${escHtml(m.gguf_repo)}/resolve/main/${escHtml(m.gguf_file)}', '${escHtml(m.gguf_file)}')">Installa</button>`
+              : `<button type="button" class="btn-install-soft" disabled title="Installa prima Ollama">Installa</button>`);
+        rightControls = `${recBadgeHtml}<span class="role-badge role-best">Da scaricare</span>${installBtn}`;
       }
       return `
         <div class="provider-row">
           <div>
             <strong>${escHtml(m.label)}</strong>
             <small>(${escHtml(m.quant || '')}, ~${escHtml(m.size_gb)} GB)</small>
-            ${m.note ? `<div style="font-size:0.78rem;color:#475569;">${escHtml(m.note)}</div>` : ''}
           </div>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-            ${statusBadge}
-            ${actionBadgeOrBtn}
-            ${installBtn}
+            ${rightControls}
           </div>
         </div>
       `;
     }).join('');
   };
 
-  const panelTitle = setupCustomMode ? 'Setup personalizzato' : 'Setup consigliato';
-  const footerControls = setupCustomMode
-    ? `
-      <span style="font-size:0.8rem;color:#475569;">Clicca su <strong>Usa</strong> per scegliere Principale (max 1 per categoria), Consigliato o Non usare. Puoi salvare anche mentre un modello sta scaricando.</span>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button type="button" class="btn-std" data-keep-enabled="1" onclick="exitCustomSetupMode()">Torna a Setup consigliato</button>
-        <button type="button" class="btn-save" data-keep-enabled="1" onclick="saveCustomSetup()">Salva setup personalizzato</button>
-      </div>
-    `
-    : `
-      <span style="font-size:0.8rem;color:#475569;">Attiva i modelli consigliati già installati per SQL e Analisi (chiede conferma prima di scaricare eventuali modelli mancanti).</span>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button type="button" class="btn-std" ${busy ? 'disabled' : ''} onclick="enterCustomSetupMode()">Setup personalizzato</button>
-        <button type="button" class="btn-ai" ${busy ? 'disabled' : ''} onclick="applyRecommendedSetup()">Applica setup consigliato</button>
-      </div>
-    `;
-
   return `
     <div id="setupAssistantPanel" class="sub-panel">
-      <h3>${panelTitle}</h3>
-      <div id="localInstallStatus" style="margin:0 0 10px;font-size:0.84rem;color:#334155;">${renderInstallStatusBoxHtml()}</div>
-      <h4 style="margin:6px 0;font-size:0.92rem;color:#1e293b;">SQL (riformulazione + generazione query)</h4>
+      <h3 style="margin:0 0 4px;">Modelli consigliati e stato download</h3>
+      <p style="font-size:0.8rem;color:#475569;margin:0 0 10px;">Modelli raccomandati per l'hardware rilevato. I modelli non presenti possono essere installati con un clic.</p>
+      <div id="localInstallStatus" style="margin:0 0 8px;font-size:0.84rem;color:#334155;">${renderInstallStatusBoxHtml()}</div>
+      ${ollamaMissingBanner}
+      <h4 style="margin:6px 0 6px;font-size:0.88rem;color:var(--text);">Modelli per SQL (riformulazione + query)</h4>
       ${renderRoleList('sql', rec.sql_primary, rec.sql_alternative)}
-      <h4 style="margin:12px 0 6px;font-size:0.92rem;color:#1e293b;">Analisi del testo (riassunto e risposta)</h4>
+      <h4 style="margin:12px 0 6px;font-size:0.88rem;color:var(--text);">Modelli per Analisi del testo (riassunto e risposta)</h4>
       ${renderRoleList('text', rec.text_primary, rec.text_alternative)}
-      <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border-light);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-        ${footerControls}
+      <div style="margin-top:12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <button type="button" class="btn-outline-cream" ${busy ? 'disabled' : ''} onclick="enterCustomSetupMode()">Setup personalizzato</button>
+        <button type="button" class="btn-ai" ${busy ? 'disabled' : ''} onclick="applyRecommendedSetup()">Applica setup consigliato</button>
       </div>
     </div>
   `;
@@ -3385,6 +4300,7 @@ window.ignoreAllNewModels = async function() {
   const list = window._newLocalModels || [];
   appSettings.ignored_local_models = Array.from(new Set([...(appSettings.ignored_local_models || []), ...list.map(m => m.id)]));
   await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(appSettings) });
+  syncSourceButtonsAndFilters();
   closeModal();
 };
 
@@ -3401,6 +4317,7 @@ window.acceptNewLocalModels = async function() {
     }
   });
   await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(appSettings) });
+  syncSourceButtonsAndFilters();
   closeModal();
 };
 
@@ -3938,6 +4855,7 @@ window.saveApiKeyFromCard = async function(kind, inputId, context = 'settings') 
   const val = inp ? inp.value.trim() : '';
   appSettings[keyField] = val;
   await persistAppSettings();
+  syncSourceButtonsAndFilters();
 
   if (context === 'settings') {
     window.openAiSettings('databases');
@@ -3962,6 +4880,7 @@ window.removeApiKeyFromCard = async function(kind, context = 'settings') {
   const keyField = kind === 'tmdb' ? 'tmdb_api_key' : 'omdb_api_key';
   appSettings[keyField] = '';
   await persistAppSettings();
+  syncSourceButtonsAndFilters();
   if (context === 'settings') {
     window.openAiSettings('databases');
   } else {
@@ -3978,13 +4897,98 @@ function renderMissingApiKeyPrompt(kind, customError = '') {
   `;
 }
 
+function renderCloudProvidersCardHtml() {
+  const cloudProviders = (appSettings.providers || []).filter(p => p.kind !== 'local' && String(p.api_key || '').trim());
+  const groups = [];
+  const groupMap = new Map();
+  cloudProviders.forEach(p => {
+    const key = `${p.engine || p.name}::${p.api_key}`;
+    if (!groupMap.has(key)) {
+      const grp = {
+        key,
+        engine: p.engine || '',
+        api_key: p.api_key,
+        name: p.name || p.engine || 'Cloud',
+        models: [],
+      };
+      groupMap.set(key, grp);
+      groups.push(grp);
+    }
+    if (p.model) groupMap.get(key).models.push(p.model);
+  });
+
+  const savedKeysHtml = groups.length
+    ? groups.map(g => {
+        const modelsStr = g.models.length ? ` — ${g.models.join(', ')}` : '';
+        const encEngine = encodeURIComponent(g.engine);
+        const encKey = encodeURIComponent(g.api_key);
+        return `
+          <div class="provider-row">
+            <div>
+              <strong>${escHtml(g.name)}</strong>${escHtml(modelsStr)}
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <span class="role-badge role-ok">Chiave attiva</span>
+              <button type="button" class="btn-danger" onclick="removeCloudKeyGroup(decodeURIComponent('${encEngine}'), decodeURIComponent('${encKey}'))">Rimuovi</button>
+            </div>
+          </div>
+        `;
+      }).join('')
+    : '<p style="font-size:0.84rem;color:#64748b;margin:0 0 8px;">Nessuna chiave API cloud configurata.</p>';
+
+  return `
+    <div class="sub-panel">
+      <h3 style="margin:0 0 4px;">Provider Cloud e Chiavi API</h3>
+      <p style="font-size:0.8rem;color:#475569;margin:0 0 10px;">Configura le chiavi per i modelli cloud attivi</p>
+      ${savedKeysHtml}
+      <div class="cloud-inline-row">
+        <span class="cloud-inline-label">Aggiungi nuova chiave:</span>
+        <select id="addCloudPreset" class="cloud-inline-select">
+          <option value="gemini">Provider: Gemini (Google)</option>
+          <option value="openai">Provider: ChatGPT (OpenAI)</option>
+          <option value="anthropic">Provider: Claude (Anthropic)</option>
+        </select>
+        <input id="addCloudKey" class="cloud-inline-input" type="password" placeholder="Incolla qui la tua API Key..." />
+        <button type="button" id="addCloudBtn" class="btn-ai" onclick="addProviderFromSettings()">Aggiungi e verifica</button>
+      </div>
+      <div id="cloudAddStatus" style="margin-top:6px;font-size:0.82rem;color:#475569;"></div>
+    </div>
+  `;
+}
+
+window.removeCloudKeyGroup = async function(engine, apiKey) {
+  const removedIds = new Set();
+  appSettings.providers = (appSettings.providers || []).filter(p => {
+    const match = p.kind !== 'local' && (p.engine || '') === engine && (p.api_key || '') === apiKey;
+    if (match) removedIds.add(p.id);
+    return !match;
+  });
+  appSettings.fallback_order = (appSettings.fallback_order || []).filter(id => !removedIds.has(id));
+  if (removedIds.has(appSettings.sql_provider_id)) {
+    const nextSql = getProvidersForRole('sql')[0];
+    appSettings.sql_provider_id = nextSql ? nextSql.id : '';
+  }
+  if (removedIds.has(appSettings.text_provider_id)) {
+    const nextText = getProvidersForRole('text')[0];
+    appSettings.text_provider_id = nextText ? nextText.id : '';
+  }
+  await persistAppSettings();
+  window.openAiSettings('ai');
+};
+
 window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
   isAiChatOpen = false;
   activeSettingsTab = tabName;
-  const enginesHtml = (localEnginesStatus || []).map(e =>
-    `<span class="role-badge ${e.reachable ? 'role-ok' : ''}">${escHtml(e.label)}: ${e.reachable ? `${e.model_count} modelli` : 'non rilevato'}</span>`
-  ).join(' ');
-  const colibriUrl = (appSettings.local_engines && appSettings.local_engines.colibri_url) || '';
+  const enginesHtml = (localEnginesStatus || []).map(e => {
+    const state = e.state || (e.reachable ? 'listening' : (e.installed ? 'stopped' : 'missing'));
+    if (state === 'listening') {
+      return `<span class="role-badge role-ok">${escHtml(e.label)}: In ascolto · ${e.model_count} modelli</span>`;
+    }
+    if (state === 'stopped') {
+      return `<span class="role-badge role-best">${escHtml(e.label)}: Spento (non in ascolto)</span>`;
+    }
+    return `<span class="role-badge role-fallback">${escHtml(e.label)}: Non rilevato</span>`;
+  }).join(' ');
 
   const updStatusText = lastUpdateCheck
     ? (lastUpdateCheck.update_available
@@ -3999,49 +5003,10 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
   if (activeSettingsTab === 'ai') {
     tabBody = `
       ${renderHardwareSummaryHtml(hardwareInfo)}
-      ${renderDetectedModelsHtml(enginesHtml, colibriUrl)}
+      ${renderDetectedModelsHtml(enginesHtml)}
       ${renderCurrentSetupSummaryHtml()}
       ${renderRecommendedSetupHtml(hardwareInfo, localEnginesStatus)}
-      ${renderModelManagementHtml()}
-      <div class="sub-panel">
-        <h3>Aggiungi provider (Cloud o Locale)</h3>
-        <div class="edit-grid">
-          <div class="edit-field">
-            <label for="addCloudPreset">Provider</label>
-            <select id="addCloudPreset">
-              <option value="gemini">Gemini (Google)</option>
-              <option value="openai">ChatGPT (OpenAI)</option>
-              <option value="anthropic">Claude (Anthropic)</option>
-            </select>
-          </div>
-          <div class="edit-field">
-            <label for="addCloudKey">API Key</label>
-            <input id="addCloudKey" type="password" placeholder="Incolla qui la tua API Key..." />
-          </div>
-        </div>
-        <button type="button" id="addCloudBtn" class="btn-ai" style="margin-top:10px;" onclick="addProviderFromSettings()">Rileva modelli e aggiungi</button>
-        <div id="cloudAddStatus" style="margin-top:8px;font-size:0.86rem;color:#475569;"></div>
-
-        <details id="advProviderDetails" class="adv-provider-details">
-          <summary>Avanzate / Modello locale (Ollama, LM Studio, Colibri, llama.cpp)</summary>
-          <div class="edit-grid" style="margin-top:10px;">
-            <div class="edit-field"><label>Tipo</label><select id="addKind"><option value="local">Locale</option><option value="cloud">Cloud</option></select></div>
-            <div class="edit-field"><label>Motore</label><select id="addEngine"><option value="ollama">Ollama</option><option value="openai_compat">OpenAI / LM Studio / Colibri</option><option value="llama_cpp">Standalone llama.cpp (GGUF)</option><option value="gemini">Google Gemini</option><option value="anthropic">Anthropic</option></select></div>
-            <div class="edit-field"><label>Ruolo</label><select id="addRole"><option value="both">Entrambi (SQL + Analisi)</option><option value="sql">Solo SQL</option><option value="text">Solo Analisi del testo</option></select></div>
-            <div class="edit-field"><label>Nome</label><input id="addName" type="text" placeholder="es. Ollama Qwen2.5-Coder" /></div>
-            <div class="edit-field"><label>Modello</label><input id="addModel" type="text" placeholder="es. qwen2.5-coder:3b" /></div>
-            <div class="edit-field"><label>Endpoint URL / Percorso GGUF</label><input id="addEndpoint" type="text" placeholder="http://127.0.0.1:11434" /></div>
-            <div class="edit-field"><label>API Key (opz. per locali)</label><input id="addKey" type="password" /></div>
-          </div>
-          <button type="button" class="btn-ai" style="margin-top:10px;" onclick="addAdvancedProviderFromSettings()">Aggiungi modello avanzato / locale</button>
-        </details>
-      </div>
-      <div class="sub-panel">
-        <label style="display:flex;gap:8px;align-items:center;font-size:0.9rem;color:#1e293b;cursor:pointer;">
-          <input type="checkbox" id="setAllowWebSearch" ${appSettings.allow_ai_web_search ? 'checked' : ''} />
-          Consenti all'AI di cercare su internet (Google Search / Web Search nativo)
-        </label>
-      </div>
+      ${renderCloudProvidersCardHtml()}
       <div class="modal-footer">
         <button type="button" class="btn-save" onclick="saveSettingsModal()">Salva impostazioni</button>
       </div>
@@ -4073,8 +5038,11 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
           <div>
             <strong>OMDb</strong>
             <div style="font-size:0.8rem;color:#475569;">Sorgente live Open Movie Database</div>
+            <div style="font-size:0.78rem;margin-top:3px;color:${omdbQuotaStatus.rate_limited ? '#92400e' : '#64748b'};font-weight:${omdbQuotaStatus.rate_limited ? '600' : '400'};">
+              OMDb oggi: ${Number(omdbQuotaStatus.count || 0)} / ${Number(omdbQuotaStatus.limit || 1000).toLocaleString('it-IT')} richieste${omdbQuotaStatus.rate_limited ? ' — limite raggiunto, pausa fino a mezzanotte UTC' : ''}
+            </div>
           </div>
-          <span class="role-badge role-installed">Configurato</span>
+          <span class="role-badge ${omdbQuotaStatus.rate_limited ? 'role-best' : 'role-installed'}">${omdbQuotaStatus.rate_limited ? 'In pausa (limite)' : 'Configurato'}</span>
         </div>
         ` : ''}
       </div>
@@ -4191,22 +5159,24 @@ window.toggleProvider = (idx, val, roleKey = '') => {
   }
   window.openAiSettings('ai');
 };
-window.removeProvider = (idx) => {
+window.removeProvider = async (idx) => {
   const removed = appSettings.providers.splice(idx, 1)[0];
   if (removed) {
     appSettings.fallback_order = (appSettings.fallback_order || []).filter(id => id !== removed.id);
     if (appSettings.sql_provider_id === removed.id) appSettings.sql_provider_id = '';
     if (appSettings.text_provider_id === removed.id) appSettings.text_provider_id = '';
   }
-  window.openAiSettings();
+  await persistAppSettings();
+  window.openAiSettings('ai');
 };
-window.moveProvider = (idx, delta) => {
+window.moveProvider = async (idx, delta) => {
   const target = idx + delta;
   if (target < 0 || target >= appSettings.providers.length) return;
   const arr = appSettings.providers;
   [arr[idx], arr[target]] = [arr[target], arr[idx]];
   appSettings.fallback_order = arr.map(p => p.id);
-  window.openAiSettings();
+  await persistAppSettings();
+  window.openAiSettings('ai');
 };
 const CLOUD_PROVIDER_PRESETS = {
   gemini: {
@@ -4294,10 +5264,14 @@ window.addProviderFromSettings = async () => {
     appSettings.fallback_order.push(id);
   });
 
-  window.openAiSettings();
+  appSettings.fallback_order = (appSettings.providers || []).map(p => p.id);
+  await persistAppSettings();
+  window.openAiSettings('ai');
+  const stAfter = document.getElementById('cloudAddStatus');
+  if (stAfter) stAfter.innerHTML = `<span style="color:#15803d;font-weight:600;">Chiave API validata e salvata: ${modelsToAdd.length} modell${modelsToAdd.length === 1 ? 'o aggiunto' : 'i aggiunti'}.</span>`;
 };
 
-window.addAdvancedProviderFromSettings = () => {
+window.addAdvancedProviderFromSettings = async () => {
   const model = document.getElementById('addModel').value.trim();
   if (!model) return;
   const kind = document.getElementById('addKind').value;
@@ -4312,7 +5286,8 @@ window.addAdvancedProviderFromSettings = () => {
     model, enabled: true,
   });
   appSettings.fallback_order.push(id);
-  window.openAiSettings();
+  await persistAppSettings();
+  window.openAiSettings('ai');
 };
 window.rescanLocalModels = async () => {
   const btn = document.getElementById('rescanBtn');
@@ -4385,6 +5360,7 @@ window.saveSettingsModal = async () => {
   }
   appSettings.fallback_order = appSettings.providers.map(p => p.id);
   await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(appSettings) });
+  syncSourceButtonsAndFilters();
   closeModal();
 };
 
@@ -4569,12 +5545,16 @@ function runBackgroundUpdateCheck() {
     });
 }
 
-(async function initApp() {
+startupReadyPromise = (async function initApp() {
   try {
     const resp = await fetch('/api/startup');
     const data = await resp.json();
     currentAppVersion = data.app_version || currentAppVersion;
-    appSettings = data.settings || appSettings;
+    appSettings = { ...appSettings, ...(data.settings || {}) };
+    if (data.omdb_quota) omdbQuotaStatus = { ...omdbQuotaStatus, ...data.omdb_quota };
+    settingsLoadedFromServer = true;
+    syncSourceButtonsAndFilters();
+    if ((appSettings.tmdb_api_key || '').trim()) ensureTmdbGenresLoaded();
     hardwareInfo = data.hardware || null;
     localEnginesStatus = data.local_engines_status || [];
     discoveredLocalModels = data.discovered_local_models || [];

@@ -617,9 +617,25 @@ def gather_online_sources_for_ai(
     }
 
 
-def search_web_for_ai(query: str, max_results: int = 4) -> list[dict[str, str]]:
-    """Lightweight web search fallback for local AI models without native web search tools."""
+_CINEMA_QUERY_RE = re.compile(
+    r"\b(?:film|cinema|cinematograf\w*|regista|registi|regia|attore|attori|attrice|attrici|movie|movies|cast|sceneggiat\w*|pellicola)\b",
+    re.IGNORECASE,
+)
+
+
+def enrich_cinema_web_query(query: str) -> str:
+    """Append 'film' to ambiguous web search queries lacking cinema context, without duplicating keywords."""
     q = str(query or "").strip()
+    if not q:
+        return ""
+    if _CINEMA_QUERY_RE.search(q):
+        return q
+    return f"{q} film"
+
+
+def search_web_for_ai(query: str, max_results: int = 4) -> list[dict[str, str]]:
+    """Lightweight web search fallback scoped to cinema for local AI models without native web search tools."""
+    q = enrich_cinema_web_query(query)
     if not q:
         return []
     results: list[dict[str, str]] = []

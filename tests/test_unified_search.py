@@ -1,0 +1,263 @@
+"""Unit tests for unified multi-source search, matching, and discrepancies."""
+
+from __future__ import annotations
+
+import unittest
+
+from app.omdb import _normalize_omdb_movie
+from app.tmdb import _normalize_tmdb_movie
+from app.unified_search import (
+    DUBIOUS_ALERT_MESSAGE,
+    build_discrepancies,
+    classify_match,
+    levenshtein_distance,
+    normalize_title,
+    title_similarity,
+    unify_results,
+)
+
+
+class TestUnifiedSearchMatching(unittest.TestCase):
+    def test_normalize_title_and_levenshtein(self) -> None:
+        self.assertEqual(normalize_title("Il Padrino"), "padrino")
+        self.assertEqual(normalize_title("L'Avventura (film 1960)"), "avventura")
+        self.assertEqual(normalize_title("Amélie"), "amelie")
+        self.assertEqual(levenshtein_distance("padrino", "padrino"), 0)
+        self.assertEqual(levenshtein_distance("padrino", "padroni"), 2)
+        self.assertGreater(title_similarity("Il Padrino", "Padrino"), 0.99)
+
+    def test_exact_match_and_discrepancies(self) -> None:
+        local = {
+            "id": 1,
+            "source": "local",
+            "titolo_it": "Il padrino",
+            "titolo_orig": "The Godfather",
+            "anno": 1973,
+            "durata_min": 175,
+            "regista": "Francis Ford Coppola",
+            "stelle": 4.0,
+            "recensione": "Capolavoro assoluto.",
+        }
+        tmdb = _normalize_tmdb_movie({
+            "id": 238,
+            "title": "Il padrino",
+            "original_title": "The Godfather",
+            "release_date": "1972-03-14",
+            "runtime": 175,
+            "vote_average": 8.7,
+            "vote_count": 19000,
+            "poster_path": "/abc.jpg",
+            "overview": "La saga della famiglia Corleone.",
+            "credits": {"crew": [{"job": "Director", "name": "Francis Ford Coppola"}], "cast": []},
+        })
+        st, _ = classify_match(local, tmdb)
+        self.assertEqual(st, "exact")
+
+        disc = build_discrepancies({"local": local, "tmdb": tmdb})
+        self.assertIn("anno", disc)
+        self.assertEqual([e["label"] for e in disc["anno"]], ["TMDB", "Mereghetti"])
+        self.assertEqual([e["value"] for e in disc["anno"]], ["1972", "1973"])
+
+    def test_dubious_match_keeps_local_review_with_alert(self) -> None:
+        local = {
+            "id": 10,
+            "source": "local",
+            "titolo_it": "Solaris",
+            "anno": 1972,
+            "regista": "Andrej Tarkovskij",
+            "stelle": 3.5,
+            "recensione": "Riflessione metafisica.",
+        }
+        tmdb = {
+            "id": 593,
+            "source": "tmdb",
+            "titolo_it": "Solaris",
+            "anno": 2002,
+            "regista": "Steven Soderbergh",
+            "tmdb_vote": 6.2,
+            "tmdb_vote_count": 1200,
+            "recensione": "Remake americano.",
+        }
+        unified = unify_results("Solaris", [local], [tmdb], [], [])
+        self.assertEqual(len(unified), 1)
+        card = unified[0]
+        self.assertEqual(card["local_match_status"], "dubious")
+        self.assertEqual(card["dubious_alert"], DUBIOUS_ALERT_MESSAGE)
+        self.assertEqual(card["stelle"], 3.5)
+        self.assertIn("anno", card["discrepancies"])
+        self.assertIn("regista", card["discrepancies"])
+        self.assertTrue(any(r["source"] == "local" and r["dubious"] for r in card["reviews"]))
+
+    def test_omdb_ratings_and_unmatched_fallbacks(self) -> None:
+        omdb = _normalize_omdb_movie({
+            "imdbID": "tt1375666",
+            "Title": "Inception",
+            "Year": "2010",
+            "Runtime": "148 min",
+            "Director": "Christopher Nolan",
+            "imdbRating": "8.8",
+            "Ratings": [
+                {"Source": "Internet Movie Database", "Value": "8.8/10"},
+                {"Source": "Rotten Tomatoes", "Value": "87%"},
+                {"Source": "Metacritic", "Value": "74/100"},
+            ],
+            "Plot": "A thief who steals corporate secrets.",
+            "Poster": "https://example.com/inception.jpg",
+        })
+        self.assertEqual(omdb["rotten_tomatoes"], "87%")
+        self.assertEqual(omdb["metacritic"], "74/100")
+        self.assertEqual(omdb["poster_url"], "https://example.com/inception.jpg")
+
+        only_local = {
+            "id": 99,
+            "source": "local",
+            "titolo_it": "Film dimenticato",
+            "anno": 1955,
+            "stelle": 2.0,
+            "recensione": "Raro.",
+        }
+        only_tmdb = {
+            "id": 999999,
+            "source": "tmdb",
+            "titolo_it": "Oppenheimer",
+            "anno": 2023,
+            "tmdb_vote": 8.1,
+            "tmdb_vote_count": 8000,
+            "recensione": "Biopic 2023.",
+        }
+        unified = unify_results("film", [only_local], [only_tmdb], [omdb], [])
+        self.assertEqual(len(unified), 3)
+        sources_sets = [set(c["sources"]) for c in unified]
+        self.assertIn({"local"}, sources_sets)
+        self.assertIn({"tmdb"}, sources_sets)
+        self.assertIn({"omdb"}, sources_sets)
+
+    def test_allowlist_dubious_check_and_empty_collection(self) -> None:
+        from app.main import _check_dubious_local_match, _collect_allowlisted_external_context
+
+        ext_empty = _collect_allowlisted_external_context(
+            "Solaris",
+            {"tmdb_api_key": "", "omdb_api_key": ""},
+            use_wiki=False,
+            use_tmdb=False,
+            use_omdb=False,
+            use_web=False,
+            has_native_web=False,
+            is_local=True,
+        )
+        self.assertEqual(ext_empty["labeled_text"], "")
+        self.assertEqual(ext_empty["wiki_items"], [])
+        self.assertEqual(ext_empty["tmdb_items"], [])
+
+        local_rows = [{"titolo_it": "Solaris", "anno": 1972, "regista": "Andrej Tarkovskij"}]
+        ext_dub = {"tmdb_items": [{"titolo_it": "Solaris", "anno": 2002, "regista": "Steven Soderbergh"}]}
+        self.assertTrue(_check_dubious_local_match(local_rows, ext_dub))
+
+    def test_wikipedia_and_web_cinema_filters(self) -> None:
+        from unittest.mock import patch
+        from app.unified_search import _is_cinema_wiki_page, search_wikipedia_entries
+        from app.wiki import enrich_cinema_web_query
+
+        self.assertTrue(_is_cinema_wiki_page("Il padrino (film)", "", []))
+        self.assertTrue(_is_cinema_wiki_page("Brandon Lee", "È stato un attore statunitense.", []))
+        self.assertTrue(_is_cinema_wiki_page("Solaris", "Opera celebre.", [{"title": "Categoria:Film del 1972"}]))
+        self.assertFalse(_is_cinema_wiki_page("Il padrino (romanzo)", "Romanzo di Mario Puzo.", []))
+        self.assertFalse(_is_cinema_wiki_page("Brandon (disambigua)", "Può riferirsi a:", []))
+        self.assertFalse(_is_cinema_wiki_page("Brandon (album)", "Album musicale.", []))
+
+        fake_payload = {
+            "query": {
+                "pages": [
+                    {"index": 1, "pageid": 1, "title": "Il padrino (romanzo)", "extract": "Romanzo di Mario Puzo.", "categories": []},
+                    {"index": 2, "pageid": 2, "title": "Il padrino (disambigua)", "extract": "Il padrino può riferirsi a:", "categories": []},
+                    {"index": 3, "pageid": 3, "title": "Mario Puzo", "extract": "Scrittore e sceneggiatore statunitense.", "categories": []},
+                    {"index": 4, "pageid": 4, "title": "Il padrino (film)", "extract": "Il padrino è un film del 1972 diretto da Francis Ford Coppola.", "categories": [{"title": "Categoria:Film del 1972"}]},
+                ]
+            }
+        }
+        with patch("app.unified_search._http_get_json", return_value=fake_payload):
+            res = search_wikipedia_entries("il padrino", limit=10)
+        titles = [it["wiki_title"] for it in res["items"]]
+        self.assertEqual(titles, ["Il padrino (film)", "Mario Puzo"])
+
+        self.assertEqual(enrich_cinema_web_query("brandon"), "brandon film")
+        self.assertEqual(enrich_cinema_web_query("il padrino"), "il padrino film")
+        self.assertEqual(enrich_cinema_web_query("il padrino film"), "il padrino film")
+        self.assertEqual(enrich_cinema_web_query("miglior regista anni 70"), "miglior regista anni 70")
+        self.assertEqual(enrich_cinema_web_query("cinema italiano"), "cinema italiano")
+
+    def test_match_categories_for_local_and_external(self) -> None:
+        from app.unified_search import unify_results
+
+        local = {
+            "id": 1,
+            "source": "local",
+            "titolo_it": "Gli spietati",
+            "anno": 1992,
+            "regista": "Clint Eastwood",
+            "cast": "Clint Eastwood, Gene Hackman",
+            "stelle": 4.0,
+            "recensione": "Western crepuscolare di Eastwood.",
+            "_matched_group_fields": {"regista", "cast"},
+        }
+        tmdb = {
+            "id": 2,
+            "source": "tmdb",
+            "titolo_it": "Gran Torino",
+            "anno": 2008,
+            "regista": "Clint Eastwood",
+            "cast": "Clint Eastwood",
+            "recensione": "Dramma diretto da Eastwood.",
+        }
+        unified = unify_results("eastwood", [local], [tmdb], [], [])
+        by_title = {c["titolo_it"]: c["match_categories"] for c in unified}
+        self.assertIn("regista", by_title["Gli spietati"])
+        self.assertIn("cast", by_title["Gli spietati"])
+        self.assertIn("recensione", by_title["Gli spietati"])
+        self.assertIn("regista", by_title["Gran Torino"])
+        self.assertIn("trama", by_title["Gran Torino"])
+        # Ensure output is strictly JSON-serializable (no stray Python sets)
+        import json
+        json.dumps(unified, ensure_ascii=False)
+
+    def test_omdb_rate_limit_circuit_breaker(self) -> None:
+        from pathlib import Path
+        from unittest.mock import patch
+        from app.omdb import get_omdb_quota_status, reset_omdb_quota_state_for_tests, search_omdb
+        from app.unified_search import search_all_sources
+
+        reset_omdb_quota_state_for_tests(persist=False)
+        calls = 0
+
+        def fake_http(url: str, timeout: float = 4.0):
+            nonlocal calls
+            calls += 1
+            return {"Response": "False", "Error": "Request limit reached!"}
+
+        with patch("app.omdb._http_get_json", side_effect=fake_http):
+            r1 = search_omdb("matrix", "fake_key")
+            self.assertTrue(r1.get("rate_limited"))
+            self.assertEqual(calls, 1)
+            st = get_omdb_quota_status()
+            self.assertTrue(st["rate_limited"])
+            self.assertTrue(st["rate_limited_until"].endswith("T00:00:00Z"))
+
+            # Subsequent call must NOT hit HTTP
+            r2 = search_omdb("inception", "fake_key")
+            self.assertTrue(r2.get("rate_limited"))
+            self.assertEqual(calls, 1)
+
+            # Tutte le fonti must still return local DB results cleanly with no error
+            db = Path("data/db/mereghetti_full.db")
+            if db.is_file():
+                u = search_all_sources(db, "eastwood", {}, {"omdb_api_key": "fake_key", "tmdb_api_key": ""})
+                self.assertGreater(len(u["items"]), 0)
+                self.assertEqual(u["sources_status"]["omdb"]["reason"], "rate_limited")
+                self.assertNotIn("error", u["sources_status"]["omdb"])
+                self.assertEqual(calls, 1)
+
+        reset_omdb_quota_state_for_tests(persist=False)
+
+
+if __name__ == "__main__":
+    unittest.main()
