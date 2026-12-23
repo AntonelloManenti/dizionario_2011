@@ -108,8 +108,7 @@ def call_single_provider_meta(
         ctx_len = int(provider.get("context_length") or 0)
         if ctx_len > 0:
             payload_ollama["options"] = {"num_ctx": ctx_len}
-        if keep_alive is not None:
-            payload_ollama["keep_alive"] = keep_alive
+        payload_ollama["keep_alive"] = 0 if keep_alive is None else keep_alive
         data = _post_json(
             f"{base}/api/chat",
             payload_ollama,
@@ -406,14 +405,27 @@ def call_with_fallback(
                 ok_ready, ready_err = ensure_local_engine_ready(prov, progress_cb=progress_cb)
                 if not ok_ready:
                     raise ProviderError(ready_err)
+                if prov.get("engine") == "ollama":
+                    try:
+                        from app.ai.discovery import list_running_ollama_models
+                        from app.ai.standalone import unload_ollama_model
+
+                        base_url = (prov.get("endpoint") or "http://127.0.0.1:11434").rstrip("/")
+                        target_model = str(prov.get("model") or "").strip()
+                        for rm in list_running_ollama_models(base_url=base_url):
+                            rm_name = str(rm.get("name") or "").strip()
+                            if rm_name and rm_name != target_model:
+                                unload_ollama_model(rm_name, base_url=base_url)
+                    except Exception:
+                        pass
             web_sources: list[dict[str, str]] = []
-            if (enable_web_search or (keep_alive is not None and prov.get("engine") == "ollama")) and caller is call_single_provider:
+            if (enable_web_search or prov.get("engine") == "ollama") and caller is call_single_provider:
                 meta_res = call_single_provider_meta(
                     prov,
                     messages,
                     system_prompt,
                     enable_web_search=enable_web_search,
-                    keep_alive=keep_alive if prov.get("engine") == "ollama" else None,
+                    keep_alive=(0 if keep_alive is None else keep_alive) if prov.get("engine") == "ollama" else None,
                 )
                 reply = meta_res["text"]
                 web_sources = meta_res.get("web_sources") or []

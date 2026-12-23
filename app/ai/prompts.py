@@ -66,7 +66,7 @@ def build_chat_system_prompt(
         "- Se sono presenti statistiche aggregate per un soggetto (es. totale film, media stelle, voto min/max), usa quei numeri per l'analisi complessiva.",
         "- Rispondi sempre ai quesiti dell'utente in italiano usando i dati forniti; non rispondere mai con un'altra domanda o ripetendo la richiesta.",
         "- Quando ricevi un ELENCO COMPLETO compatto, riporta TUTTI i titoli forniti nell'ordine richiesto, senza fermarti ai primi 3.",
-        "- NON inventare mai voti, film, registi o recensioni assenti dalle fonti fornite.",
+        "- DIVIETO ASSOLUTO: cita SOLO film effettivamente presenti nel contesto fornito; non integrare MAI con conoscenze proprie e non inventare titoli, anni, registi, voti o elenchi.",
         "- Puoi organizzare la risposta con elenchi o tabelle Markdown chiare.",
     ]
     if current_film:
@@ -96,6 +96,25 @@ def build_chat_system_prompt(
     return "\n".join(parts)
 
 
+_SQL_LEAK_RE = re.compile(
+    r"\b(?:SELECT|FROM|WHERE|JOIN|LIMIT|ORDER\s+BY|GROUP\s+BY)\b",
+    re.IGNORECASE,
+)
+
+
+def contains_sql_keywords(text: str) -> bool:
+    """Return True if natural-language rewritten text leaked SQL syntax."""
+    return bool(_SQL_LEAK_RE.search(str(text or "")))
+
+
+def sanitize_rewritten_question(text: str, fallback: str) -> str:
+    """Discard any SQL-like output from the query rewriter and fall back to the original question."""
+    cleaned = str(text or "").strip()
+    if not cleaned or contains_sql_keywords(cleaned):
+        return str(fallback or "").strip()
+    return cleaned
+
+
 def build_orchestrator_prompts(
     question: str,
     active_sources: list[str],
@@ -114,11 +133,22 @@ def build_orchestrator_prompts(
         "1) Solo se la richiesta è un semplice saluto (es. 'ciao', 'salve') o priva di qualsiasi soggetto cinematografico:\n"
         '{ "stato": "chiarimento", "domanda_utente": "Ciao! Cosa vorresti cercare o chiedere sui film?" }\n'
         "2) Per qualsiasi domanda su film, registi, attori, voti, confronti o calcoli (anche con più domande insieme), rispondi SEMPRE con stato ok:\n"
-        '{ "stato": "ok", "sorgenti": ["mereghetti"], "istruzioni_sql": "descrizione precisa dei dati da estrarre includendo sempre titolo, anno e valori richiesti", "richiede_calcolo": true/false, "cerca_web_se_manca": true/false }\n'
-        "Regole: in 'domanda_utente' scrivi SEMPRE una domanda naturale e contestuale rivolta all'utente (non copiare mai frasi segnaposto o istruzioni).\n"
-        "In 'sorgenti' usa solo nomi tra quelli attivi (es. 'mereghetti', 'tmdb', 'omdb'). "
-        "Se la domanda riguarda dati o statistiche generali su sorgenti esterne (es. 'quanti film ha TMDB?') e NON il catalogo locale, NON includere 'mereghetti' in 'sorgenti'.\n"
-        "In 'istruzioni_sql' specifica sempre di estrarre titolo, anno e i campi necessari (mai solo un numero isolato)."
+        '{ "stato": "ok", "sorgenti": ["mereghetti"], "istruzioni_sql": "frase in italiano naturale che descrive cosa cercare", "richiede_calcolo": true/false, "cerca_web_se_manca": true/false }\n'
+        "REGOLE TASSATIVE PER 'istruzioni_sql':\n"
+        "- Scrivi ESCLUSIVAMENTE una frase in italiano naturale, chiara e sintetica (1-2 frasi).\n"
+        "- Mantieni sempre eventuali numeri/limiti presenti nella domanda (es. \"10 migliori\", \"primi 5\").\n"
+        "- Rispetta SEMPRE il verso di ordinamento richiesto:\n"
+        "  * 'migliori' / 'più belli' / 'più votati' -> ordinati per valutazione decrescente.\n"
+        "  * 'peggiori' / 'più brutti' / 'meno votati' -> ordinati per valutazione crescente (dal voto più basso al più alto).\n"
+        "- VIETATO scrivere codice SQL, query, nomi di tabelle o colonne (MAI SELECT, FROM, WHERE, LIMIT, ORDER BY, LIKE, JOIN).\n"
+        "- Esempi:\n"
+        "  Input: i 10 migliori film koreani del 2009\n"
+        '  Output per istruzioni_sql: "Elenca i 10 film del 2009 con paese di produzione Corea, ordinati per valutazione decrescente."\n'
+        "  Input: mi dici i peggiori film messicani del 2003?\n"
+        '  Output per istruzioni_sql: "Elenca i film del 2003 con paese di produzione Messico, ordinati per valutazione crescente (dal voto più basso)."\n'
+        "- In 'domanda_utente' scrivi SEMPRE una domanda naturale e contestuale rivolta all'utente (non copiare mai frasi segnaposto o istruzioni).\n"
+        "- In 'sorgenti' usa solo nomi tra quelli attivi (es. 'mereghetti', 'tmdb', 'omdb'). "
+        "Se la domanda riguarda dati o statistiche generali su sorgenti esterne (es. 'quanti film ha TMDB?') e NON il catalogo locale, NON includere 'mereghetti' in 'sorgenti'."
     )
     user_parts = []
     if current_film:
@@ -165,7 +195,9 @@ def parse_orchestrator_response(
                 return {
                     "stato": "ok",
                     "sorgenti": [str(s).strip().lower() for s in sorgenti if str(s).strip()],
-                    "istruzioni_sql": str(parsed.get("istruzioni_sql") or fallback_question).strip(),
+                    "istruzioni_sql": sanitize_rewritten_question(
+                        parsed.get("istruzioni_sql") or "", fallback_question
+                    ),
                     "richiede_calcolo": bool(parsed.get("richiede_calcolo", False)),
                     "cerca_web_se_manca": bool(parsed.get("cerca_web_se_manca", web_search_enabled)),
                 }
@@ -231,7 +263,8 @@ def build_text_to_sql_prompts(
         "- OBBLIGO DI INCLUDERE I TITOLI: ogni volta che la richiesta riguarda un film (es. il più lungo, il più corto, primo, ultimo, confronto), NON restituire mai solo valori aggregati isolati (es. solo MIN(durata_min) o MAX(durata_min)), ma usa subquery o ORDER BY ... LIMIT 1 / UNION ALL per estrarre sempre titolo_it, anno, regista (se utile) e il valore numerico richiesto.\n"
         "- CALCOLI IN SQL: quando l'utente chiede differenze, somme, medie o conteggi, falli calcolare direttamente alla query SQLite (es. max_durata - min_durata AS differenza_minuti) mantenendo comunque i titoli e i singoli valori quando riguarda film.\n"
         "- Se è citato un ID numerico (es. id 8905, #8905), usa WHERE id = 8905 includendo recensione.\n"
-        "- Per ricerche su regista/attore/titolo usa LIKE '%nome%'.\n"
+        "- Per campi testuali o multi-valore come paese, regista, \"cast\" e titolo usa SEMPRE LIKE '%...%' (case-insensitive in SQLite), MAI uguaglianza esatta '=' (es. usa paese LIKE '%Corea%' invece di paese = 'Corea del Sud', regista LIKE '%Eastwood%', \"cast\" LIKE '%De Niro%').\n"
+        "- ORDINAMENTO PER VOTO: per valutazione decrescente / migliori usa ORDER BY stelle DESC; per valutazione crescente / peggiori / voto più basso usa ORDER BY stelle ASC (escludendo i voti mancanti con AND stelle IS NOT NULL).\n"
         "- Per elenchi cronologici seleziona colonne compatte (anno, titolo_it, titolo_orig, stelle, durata_min, paese) senza recensione.\n"
         "- Per confronti usa aggregazioni (COUNT(*), ROUND(AVG(stelle), 2), MIN(stelle), MAX(stelle)) o UNION ALL.\n"
         "- Per ricerche testuali nelle recensioni usa LIKE '%parola%' oppure JOIN films_fts ON films.id = films_fts.rowid WHERE films_fts MATCH '...'.\n"
@@ -272,6 +305,37 @@ def build_text_operation_plan_prompts(
     return system_prompt, user_prompt
 
 
+def _format_sql_rows_for_prompt(rows: list[dict[str, Any]]) -> str:
+    """Format SQL rows as a clear numbered list when film titles are present, else compact JSON."""
+    if not rows:
+        return "(nessuna riga)"
+    has_titles = any(isinstance(r, dict) and (r.get("titolo_it") or r.get("titolo")) for r in rows)
+    if not has_titles:
+        return json.dumps(rows, ensure_ascii=False)
+    lines: list[str] = []
+    for idx, r in enumerate(rows, start=1):
+        if not isinstance(r, dict):
+            lines.append(f"{idx}. {r}")
+            continue
+        title = str(r.get("titolo_it") or r.get("titolo") or "").strip()
+        if not title:
+            lines.append(f"{idx}. {json.dumps(r, ensure_ascii=False)}")
+            continue
+        year = str(r.get("anno") or "").strip()
+        head = f"{title} ({year})" if year else title
+        details: list[str] = []
+        if r.get("regista"):
+            details.append(f"Regia: {r['regista']}")
+        if r.get("stelle") not in (None, ""):
+            details.append(f"Stelle: {r['stelle']}")
+        if r.get("durata_min") not in (None, ""):
+            details.append(f"Durata: {r['durata_min']}'")
+        if r.get("paese"):
+            details.append(f"Paese: {r['paese']}")
+        lines.append(f"{idx}. {head}" + (f" — {' — '.join(details)}" if details else ""))
+    return "\n".join(lines)
+
+
 def build_sql_answer_prompts(
     question: str,
     executed_sql: str,
@@ -285,12 +349,25 @@ def build_sql_answer_prompts(
     web_results: list[dict[str, Any]] | None = None,
 ) -> tuple[str, str]:
     """Build Phase 3 Synthesizer prompt using SQLite result + optional Python calculations + TMDB + Web."""
+    db_rows = list(sql_result.get("rows", []))
+    has_db_rows = len(db_rows) >= 1 or int(sql_result.get("row_count", 0) or 0) >= 1
+    non_empty_db_rule = (
+        [
+            "- Il database locale HA RESTITUITO almeno 1 riga: VIETATO scrivere «Non ho trovato i dati richiesti dal database locale». Devi PRIMA riportare i film trovati nel database locale (titolo, anno, paese, stelle, regista se presente), e solo dopo aggiungere eventuali note da Wikipedia/Web attenendoti rigorosamente al testo fornito senza inventare o scambiare nomi di registi."
+        ]
+        if has_db_rows
+        else []
+    )
     system_prompt = "\n".join(
         [
             "Sei il sintetizzatore finale del dizionario cinematografico Il Mestolo 2011 (Mereghetti 2011).",
             *_source_hierarchy_rules(web_search_enabled),
+            *non_empty_db_rule,
             "- Rispondi sempre ai quesiti dell'utente in italiano usando i dati forniti; non rispondere mai con un'altra domanda o ripetendo la richiesta.",
             "- Rispondi in italiano naturale, diretto e completo, citando esplicitamente i titoli dei film, gli anni, i valori estratti e i calcoli richiesti.",
+            "- Quando sono presenti righe dal database e la domanda chiede un elenco o classifica, riporta SUBITO in elenco numerato o puntato i titoli reali ricevuti (con anno, regista e stelle quando disponibili), limitandoti rigorosamente ai dati forniti.",
+            "- VIETATO scrivere frasi meta o riassunti generici sui 'parametri calcolati' o sui 'dati contenuti nel testo' senza elencare i film effettivi.",
+            "- Ignora eventuali risultati o link Web palesemente non pertinenti alla richiesta.",
             "- VIETATO iniziare la risposta con etichette come 'Risposta utente:', 'Risposta:', 'Ecco la risposta:' o simili.",
             "- Indica sinteticamente la fonte dei dati (Mereghetti 2011, TMDB, OMDb, Web).",
             "- Se mancano informazioni richieste dall'utente"
@@ -300,7 +377,7 @@ def build_sql_answer_prompts(
                 else ", dichiara esplicitamente cosa non è presente nei DB attivi senza inventare nulla."
             ),
             "- Se la query SQL ha restituito un elenco o una tabella, riporta TUTTI i titoli trovati nell'ordine dei risultati senza fermarti ai primi 3.",
-            "- NON inventare mai voti, film o informazioni assenti dalle fonti fornite.",
+            "- DIVIETO ASSOLUTO: cita SOLO film effettivamente presenti nel contesto fornito; non integrare MAI con conoscenze proprie e non inventare titoli, anni, registi, voti o elenchi.",
         ]
     )
     parts = [f"Domanda originale utente: {question}", f"Query SQL eseguita:\n{executed_sql}"]
@@ -308,7 +385,7 @@ def build_sql_answer_prompts(
         parts.append("Film attualmente aperto:\n" + json.dumps(current_film, ensure_ascii=False))
     parts.append(
         f"Risultati estratti ({sql_result.get('row_count', 0)} righe):\n"
-        + json.dumps(sql_result.get("rows", []), ensure_ascii=False)
+        + _format_sql_rows_for_prompt(list(sql_result.get("rows", [])))
     )
     if computed_metrics:
         parts.append("Calcoli verificati:\n" + json.dumps(computed_metrics, ensure_ascii=False))

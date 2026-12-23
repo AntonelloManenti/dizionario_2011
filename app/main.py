@@ -32,6 +32,7 @@ from app.ai.prompts import (
     parse_and_sanitize_ai_proposals,
     parse_orchestrator_response,
     sanitize_ai_answer_text,
+    sanitize_rewritten_question,
 )
 from app.ai.providers import call_with_fallback, resolve_role_provider_id
 from app.ai.standalone import (
@@ -503,6 +504,31 @@ _IT_STOPWORDS = {
     "meno", "anno", "durata", "paese", "colore", "meglio", "peggio", "suo", "sua",
     "loro", "questo", "questa", "quello", "quella", "filmografia", "laltro", "altro",
 }
+
+
+def _filter_relevant_web_results(web_items: list[dict[str, Any]], question: str) -> list[dict[str, Any]]:
+    """Keep only web results that share meaningful query keywords/years (drops e.g. unrelated biographies)."""
+    if not web_items:
+        return []
+    q_low = str(question or "").lower()
+    years = re.findall(r"\b(?:19|20)\d{2}\b", q_low)
+    noise = {"film", "migliori", "miglior", "elenca", "primi", "quali", "cinema", "paese", "produzione", "ordinati", "valutazione", "decrescente"}
+    keywords = [w for w in re.findall(r"[a-zà-ÿ]{4,}", q_low) if w not in _IT_STOPWORDS and w not in noise]
+    kept: list[dict[str, Any]] = []
+    for w in web_items:
+        blob = f"{w.get('title') or ''} {w.get('snippet') or ''}".lower()
+        year_ok = (not years) or any(y in blob for y in years)
+        kw_ok = (not keywords) or any(k[:4] in blob for k in keywords)
+        if year_ok and kw_ok:
+            kept.append(w)
+    return kept
+
+
+def _has_relevant_external_hits(ext_ctx: dict[str, Any], question: str) -> bool:
+    """Return True if at least one external source returned a hit relevant to the query."""
+    if ext_ctx.get("tmdb_items") or ext_ctx.get("omdb_items") or ext_ctx.get("wiki_items"):
+        return True
+    return bool(_filter_relevant_web_results(ext_ctx.get("web_results") or [], question))
 
 
 def _find_question_disambiguation(db_path: Path, question: str) -> tuple[str, list[str]] | None:
@@ -1176,18 +1202,6 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                             "error": "AI momentaneamente non disponibile: nessuna connessione internet per le API cloud e nessun modello locale (es. Ollama) rilevato.",
                         })
                         return
-                    if not data.get("skip_disambiguation") and not film_id:
-                        disamb = _find_question_disambiguation(ctx.db_path, question)
-                        if disamb is not None:
-                            orig_phrase, sug_list = disamb
-                            self._send_json({
-                                "ok": True,
-                                "stato": "disambiguazione",
-                                "original_phrase": orig_phrase,
-                                "suggestions": sug_list,
-                                "domanda_utente": f"Con «{orig_phrase}» potresti intendere uno di questi. Quale vuoi approfondire?",
-                            })
-                            return
                     hw_info = analyze_hardware()
                     constraints = hw_info["recommendation"]["constraints"]
                     ctx_len = int(settings.get("context_length") or constraints.get("context_length") or 0)
@@ -1216,7 +1230,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         current_film=current_film,
                         web_search_enabled=allow_web_search,
                     )
-                    ctx.set_chat_progress(req_id, "Fase 1: Analisi richiesta (Orchestratore)...")
+                    ctx.set_chat_progress(req_id, "Riscrittura domanda in corso...")
                     res = call_with_fallback(
                         settings,
                         text_provider_id,
@@ -1226,6 +1240,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         role="text",
                         context_length=ctx_len,
                         progress_cb=lambda msg: ctx.set_chat_progress(req_id, msg),
+                        keep_alive=0,
                     )
                     if res.get("cancelled"):
                         self._send_json(res)
@@ -1255,6 +1270,10 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                             "richiede_calcolo": bool(re.search(r"\b(quant[oi]|differenz|distanz|media|pi[uù]|meno)\b", question, re.IGNORECASE)),
                             "cerca_web_se_manca": allow_web_search,
                         }
+                    if parsed.get("stato") == "ok":
+                        safe_q = sanitize_rewritten_question(parsed.get("istruzioni_sql") or "", question)
+                        parsed["istruzioni_sql"] = safe_q
+                        parsed["domanda_riscritta"] = safe_q
                     self._send_json({"ok": True, **parsed})
                 finally:
                     ctx.finish_ai_request(req_id)
@@ -1829,11 +1848,16 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         has_any_ext_hit = bool(
                             ext_ctx["wiki_items"] or ext_ctx["tmdb_items"] or ext_ctx["omdb_items"] or ext_ctx["web_results"]
                         )
-                        # If exactly one source was selected and returned 0 results, reply deterministically
-                        if len(queried_sources) == 1 and not has_any_ext_hit and not (allow_web_search and has_native_web):
+                        # If no external source returned any relevant results, reply deterministically without invoking the LLM
+                        if not has_any_ext_hit and not (allow_web_search and has_native_web):
+                            empty_msg = (
+                                f"Non trovato in {queried_sources[0]}."
+                                if len(queried_sources) == 1
+                                else "Nessun film trovato nelle fonti interrogate per questa richiesta."
+                            )
                             self._send_json({
                                 "ok": True,
-                                "text": f"Non trovato in {queried_sources[0]}.",
+                                "text": empty_msg,
                                 "used_provider_name": "Ricerca diretta",
                                 "used_model": "",
                                 "used_fallback": False,
@@ -1913,7 +1937,25 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                             tmdb_film=tmdb_film,
                         )
                         tmdb_ctx = {"items": ext_ctx["tmdb_items"]}
-                        web_results_sql = ext_ctx["web_results"]
+                        web_results_sql = _filter_relevant_web_results(ext_ctx["web_results"], f"{orig_q} {last_user_msg}")
+                        has_relevant_ext = _has_relevant_external_hits(ext_ctx, orig_q) or _has_relevant_external_hits(ext_ctx, last_user_msg)
+                        if sql_res.get("row_count", 0) == 0 and not has_relevant_ext and not (allow_web_search and has_native_web):
+                            self._send_json({
+                                "ok": True,
+                                "text": "Nessun film trovato nelle fonti interrogate per questa richiesta.",
+                                "used_provider_name": "Ricerca diretta",
+                                "used_model": "",
+                                "used_fallback": False,
+                                "sql_mode": "text_to_sql",
+                                "executed_sql": executed_sql,
+                                "used_sql_model": used_sql_model,
+                                "used_sql_provider": used_sql_provider,
+                                "db_context_count": 0,
+                                "tmdb_context_count": 0,
+                                "queried_sources": queried_sources,
+                                "db_context_summary": f"Fonti interrogate: {' · '.join(queried_sources)}",
+                            })
+                            return
                         is_dubious = _check_dubious_local_match(sql_res.get("rows", []), ext_ctx)
                         ctx.set_chat_progress(req_id, f"Fase 3: Sintesi finale con {model_label}{web_note}...")
                         ans_sys, ans_usr = build_sql_answer_prompts(
@@ -1988,6 +2030,24 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     )
                     tmdb_ctx = {"items": ext_ctx["tmdb_items"]}
                     web_results_rag = ext_ctx["web_results"]
+                    has_relevant_ext = _has_relevant_external_hits(ext_ctx, orig_q) or _has_relevant_external_hits(ext_ctx, last_user_msg)
+                    if total_cards == 0 and not has_relevant_ext and not (allow_web_search and has_native_web):
+                        self._send_json({
+                            "ok": True,
+                            "text": "Nessun film trovato nelle fonti interrogate per questa richiesta.",
+                            "used_provider_name": "Ricerca diretta",
+                            "used_model": "",
+                            "used_fallback": False,
+                            "sql_mode": "fallback_rag",
+                            "executed_sql": executed_sql,
+                            "used_sql_model": used_sql_model,
+                            "used_sql_provider": used_sql_provider,
+                            "db_context_count": 0,
+                            "tmdb_context_count": 0,
+                            "queried_sources": queried_sources,
+                            "db_context_summary": f"Fonti interrogate: {' · '.join(queried_sources)}",
+                        })
+                        return
                     is_dubious = _check_dubious_local_match(db_matches, ext_ctx)
                     ctx.set_chat_progress(req_id, f"Fase 3: Sintesi finale con {model_label}{web_note}...")
                     sys_prompt = build_chat_system_prompt(
@@ -2026,7 +2086,9 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     if web_results_rag and not result.get("web_sources"):
                         result["web_sources"] = [{"title": w["title"], "url": w["url"]} for w in web_results_rag]
                     result["sql_mode"] = "fallback_rag"
-                    result["executed_sql"] = ""
+                    result["executed_sql"] = executed_sql
+                    result["used_sql_model"] = used_sql_model
+                    result["used_sql_provider"] = used_sql_provider
                     result["db_context_count"] = total_cards
                     result["queried_sources"] = queried_sources
                     result["db_context_summary"] = f"Fonti interrogate: {' · '.join(queried_sources)}"

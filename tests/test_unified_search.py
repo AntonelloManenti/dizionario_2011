@@ -220,6 +220,78 @@ class TestUnifiedSearchMatching(unittest.TestCase):
         import json
         json.dumps(unified, ensure_ascii=False)
 
+    def test_match_categories_strict_director_no_group_inheritance(self) -> None:
+        from unittest.mock import patch
+        import urllib.error
+        from app.unified_search import (
+            compute_match_categories,
+            search_wikipedia_entries,
+            unify_results,
+        )
+
+        # 'clint': TMDB person group sets _matched_group_fields={"regista"} even for cast matches
+        tmdb_clint = [
+            {
+                "id": 101,
+                "source": "tmdb",
+                "titolo_it": "Il Grinch",
+                "regista": "Ron Howard",
+                "cast": "Jim Carrey, Clint Howard",
+                "recensione": "",
+                "_matched_group_fields": {"regista"},
+            },
+            {
+                "id": 102,
+                "source": "tmdb",
+                "titolo_it": "Il buono, il brutto, il cattivo",
+                "regista": "Sergio Leone",
+                "cast": "Clint Eastwood, Eli Wallach",
+                "recensione": "",
+                "_matched_group_fields": {"regista"},
+            },
+            {
+                "id": 103,
+                "source": "tmdb",
+                "titolo_it": "Gli spietati",
+                "regista": "Clint Eastwood",
+                "cast": "Clint Eastwood, Gene Hackman",
+                "recensione": "",
+                "_matched_group_fields": {"regista"},
+            },
+        ]
+        unified_clint = unify_results("clint", [], tmdb_clint, [], [])
+        by_title_clint = {c["titolo_it"]: c["match_categories"] for c in unified_clint}
+        self.assertNotIn("regista", by_title_clint["Il Grinch"])
+        self.assertIn("cast", by_title_clint["Il Grinch"])
+        self.assertNotIn("regista", by_title_clint["Il buono, il brutto, il cattivo"])
+        self.assertIn("cast", by_title_clint["Il buono, il brutto, il cattivo"])
+        self.assertIn("regista", by_title_clint["Gli spietati"])
+
+        # 'cuore': none of the TMDB cards have 'cuore' in regista -> zero 'regista' matches
+        tmdb_cuore = [
+            {"id": 201, "source": "tmdb", "titolo_it": "Il Kapitano", "regista": "Damiano Zaccaria", "_matched_group_fields": {"regista"}},
+            {"id": 202, "source": "tmdb", "titolo_it": "Sanremo 2023", "regista": "Leonardo Lo Frano", "_matched_group_fields": {"regista"}},
+            {"id": 203, "source": "tmdb", "titolo_it": "Per sempre il caro Jack", "regista": "Gaetano Morbioli", "_matched_group_fields": {"regista"}},
+            {"id": 204, "source": "tmdb", "titolo_it": "Viva I Romantici", "regista": "Gaetano Morbioli", "_matched_group_fields": {"regista"}},
+            {"id": 205, "source": "tmdb", "titolo_it": "Modà - La notte dei romantici", "regista": "", "_matched_group_fields": {"regista"}},
+        ]
+        unified_cuore = unify_results("cuore", [], tmdb_cuore, [], [])
+        for card in unified_cuore:
+            self.assertNotIn("regista", card["match_categories"], card["titolo_it"])
+            self.assertEqual(card["match_categories"], ["altro"], card["titolo_it"])
+
+        # Accent-insensitive matching
+        cats_accent = compute_match_categories({"titolo_it": "Test", "regista": "José Luis"}, "jose")
+        self.assertEqual(cats_accent, ["regista"])
+
+        # Wikipedia timeout must NOT mark the whole network as offline
+        with patch("app.unified_search._http_get_json", side_effect=urllib.error.URLError(TimeoutError("timed out"))), \
+             patch("app.unified_search.mark_network_offline") as mock_offline:
+            res = search_wikipedia_entries("clint", limit=8)
+        mock_offline.assert_not_called()
+        self.assertFalse(res.get("offline"))
+        self.assertIn("Errore Wikipedia", res.get("error", ""))
+
     def test_omdb_rate_limit_circuit_breaker(self) -> None:
         from pathlib import Path
         from unittest.mock import patch

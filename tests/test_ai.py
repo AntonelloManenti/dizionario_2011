@@ -368,6 +368,57 @@ class TestAI(unittest.TestCase):
             self.assertIsNotNone(t_res)
             self.assertEqual(t_res["rows"][0]["titolo_it"], "Un titolo molto lungo davvero incredibile")
 
+    def test_rewriter_sql_guardrail_and_relevant_external_hits(self) -> None:
+        from app.ai.prompts import (
+            build_orchestrator_prompts,
+            contains_sql_keywords,
+            parse_orchestrator_response,
+            sanitize_rewritten_question,
+        )
+        from app.main import _has_relevant_external_hits
+
+        sys_p, _ = build_orchestrator_prompts("i 10 migliori film koreani del 2009", ["Mereghetti 2011"])
+        self.assertIn("i 10 migliori film koreani del 2009", sys_p)
+        self.assertIn("Elenca i 10 film del 2009 con paese di produzione Corea", sys_p)
+
+        leaked_sql = "SELECT titolo, anno FROM film WHERE paese LIKE '%Corea%' AND anno = 2009 LIMIT 10"
+        self.assertTrue(contains_sql_keywords(leaked_sql))
+        self.assertEqual(
+            sanitize_rewritten_question(leaked_sql, "i 10 migliori film koreani del 2009"),
+            "i 10 migliori film koreani del 2009",
+        )
+        parsed = parse_orchestrator_response(
+            f'{{"stato": "ok", "sorgenti": ["mereghetti"], "istruzioni_sql": "{leaked_sql}"}}',
+            "i 10 migliori film koreani del 2009",
+        )
+        self.assertEqual(parsed["istruzioni_sql"], "i 10 migliori film koreani del 2009")
+
+        clean_it = "Elenca i 10 film del 2009 con paese di produzione Corea, ordinati per valutazione decrescente."
+        self.assertFalse(contains_sql_keywords(clean_it))
+        self.assertEqual(sanitize_rewritten_question(clean_it, "fallback"), clean_it)
+
+        off_topic_ext = {
+            "tmdb_items": [],
+            "omdb_items": [],
+            "wiki_items": [],
+            "web_results": [
+                {"title": "Kramer contro Kramer", "snippet": "Film drammatico del 1979."},
+                {"title": "Oasis", "snippet": "Gruppo musicale britannico."},
+                {"title": "KPop Demon Hunters", "snippet": "Film d'animazione musicale del 2025."},
+            ],
+        }
+        self.assertFalse(_has_relevant_external_hits(off_topic_ext, "i 10 migliori film koreani del 2009"))
+
+        on_topic_ext = {
+            "tmdb_items": [],
+            "omdb_items": [],
+            "wiki_items": [],
+            "web_results": [
+                {"title": "Madre (2009)", "snippet": "Film sudcoreano del 2009 diretto da Bong Joon-ho."},
+            ],
+        }
+        self.assertTrue(_has_relevant_external_hits(on_topic_ext, "Elenca i 10 film del 2009 con paese di produzione Corea"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1053,7 +1053,8 @@ function renderUnifiedResults(data, q, resetCategory = true) {
     if (f.colore) metaParts.push(escHtml(f.colore));
     if (f.durata_min) metaParts.push(escHtml(f.durata_min + "'"));
 
-    const alertHtml = isDubious && f.dubious_alert
+    const hasDubiousReview = (f.reviews || []).some(rev => rev.dubious);
+    const alertHtml = (isDubious && f.dubious_alert && !hasDubiousReview)
       ? `<div class="match-alert-dubious">⚠ ${escHtml(f.dubious_alert)}</div>`
       : '';
 
@@ -1402,7 +1403,8 @@ function renderModalView(itemKey) {
     if (f.durata_min) metaLines.push(`<span>${escHtml(f.durata_min + "'")}</span>`);
     if (f.generi) metaLines.push(`<span>${escHtml(f.generi)}</span>`);
 
-    const alertHtml = (f.local_match_status === 'dubious' && f.dubious_alert)
+    const hasDubiousReview = (f.reviews || []).some(rev => rev.dubious);
+    const alertHtml = (f.local_match_status === 'dubious' && f.dubious_alert && !hasDubiousReview)
       ? `<div class="match-alert-dubious">⚠ ${escHtml(f.dubious_alert)}</div>`
       : '';
 
@@ -2504,7 +2506,8 @@ function getEngineStateForProvider(p) {
     : ((p.endpoint && String(p.endpoint).includes('1234')) || String(p.name || '').toLowerCase().includes('lm studio') ? 'lmstudio' : (p.engine || 'local'));
   const stObj = (localEnginesStatus || []).find(e => e.id === engId || (p.endpoint && e.url && e.url.replace(/\/+$/, '') === String(p.endpoint).replace(/\/+$/, '')));
   const dispName = stObj ? stObj.label : (engId === 'ollama' ? 'Ollama' : (engId === 'lmstudio' ? 'LM Studio' : (p.name || engId)));
-  const listening = stObj ? (stObj.state === 'listening' || Boolean(stObj.reachable)) : (engId === 'ollama' && runningOllamaModels.length > 0);
+  const ollamaActiveNow = engId === 'ollama' && (runningOllamaModels.length > 0 || chatIsThinking);
+  const listening = ollamaActiveNow || (stObj ? (stObj.state === 'listening' || Boolean(stObj.reachable)) : false);
   return {
     key: `local:${engId}`,
     label: listening ? `${dispName}: In ascolto` : `${dispName}: Spento`,
@@ -2990,7 +2993,8 @@ window.sendAiChat = async function() {
   chatIsThinking = true;
   const sqlProvObj = (appSettings.providers || []).find(p => p.id === sqlSel.value);
   const textProvObj = (appSettings.providers || []).find(p => p.id === textSel.value);
-  const localTagsToWarm = getSelectedChatLocalOllamaModels().filter(t => !isOllamaModelInRam(t));
+  // Avoid pre-warming both SQL and Analysis Ollama models simultaneously in RAM (keep_alive: 0 loads one at a time)
+  const localTagsToWarm = [];
   const needsPreflight = Boolean((sqlProvObj && sqlProvObj.kind === 'local') || (textProvObj && textProvObj.kind === 'local'));
 
   if (needsPreflight && statusBar) {
@@ -3018,7 +3022,7 @@ window.sendAiChat = async function() {
     }
     pushStep('Invio della richiesta...');
   } else {
-    chatStatusText = 'Fase 1: Analisi richiesta (Orchestratore)...';
+    chatStatusText = 'Riscrittura domanda in corso...';
     if (statusBar) {
       statusBar.style.display = 'flex';
       statusBar.innerHTML = `<span id="chatStatusText">${escHtml(chatStatusText)}</span><button type="button" class="btn-stop" onclick="stopActiveAiRequest('chat')">Interrompi</button>`;
@@ -3106,28 +3110,154 @@ window.sendAiChat = async function() {
         appendChatHtml(`<div class="chat-msg ai"><div class="md-body">${renderSafeMarkdown(orch.domanda_utente)}</div></div>`);
         return;
       }
+
+      const rewritten = String(orch.domanda_riscritta || orch.istruzioni_sql || text).trim();
+      hideStatus();
+      activeAiController = null;
+      activeAiRequestId = null;
+      pendingChatConfirm = {
+        originalQuestion: text,
+        reformulatedQuestion: rewritten,
+        sqlProviderId: sqlSel.value,
+        textProviderId: textSel.value,
+        chatSources,
+        chatWebSearch,
+        orch,
+      };
+      const oldCard = document.getElementById('chatConfirmCard');
+      if (oldCard) oldCard.remove();
+      appendChatHtml(
+        `<div id="chatConfirmCard" class="chat-msg ai">
+          <div class="md-body"><strong>Ho interpretato la tua richiesta così:</strong></div>
+          <div id="chatReformulatedDisplay" class="md-body" style="margin:6px 0;padding:8px 10px;border-radius:8px;background:rgba(17,94,99,0.06);border:1px solid rgba(17,94,99,0.18);">${escHtml(rewritten)}</div>
+          <textarea id="chatReformulatedEdit" rows="2" style="display:none;width:100%;margin:6px 0;padding:6px 8px;border-radius:8px;border:1px solid rgba(17,94,99,0.3);font:inherit;">${escHtml(rewritten)}</textarea>
+          <div class="chat-disamb-pills" style="margin-top:8px;">
+            <button type="button" class="btn-ai" onclick="executeConfirmedAiChat(false)">Conferma e cerca</button>
+            <button type="button" class="btn-std" onclick="executeConfirmedAiChat(true)">Usa domanda originale</button>
+            <button type="button" class="btn-std" onclick="editChatReformulation()">Modifica</button>
+          </div>
+        </div>`
+      );
+      return;
     }
 
+    await window._runAiChatExecute({
+      originalQuestion: text,
+      confirmedQuestion: orch.istruzioni_sql || text,
+      sqlProviderId: sqlSel.value,
+      textProviderId: textSel.value,
+      chatSources,
+      chatWebSearch,
+      orch,
+      existingController: activeAiController,
+      existingRequestId: activeAiRequestId,
+      existingHideStatus: hideStatus,
+    });
+  } catch (err) {
+    hideStatus();
+    activeAiController = null;
+    activeAiRequestId = null;
+    if (err && err.name === 'AbortError') {
+      chatHistory.pop();
+      appendChatHtml(`<div class="chat-msg ai"><em>Richiesta interrotta dall'utente.</em></div>`);
+    } else {
+      appendChatHtml(`<div class="chat-msg ai">Errore di rete: ${escHtml(err.message)}</div>`);
+    }
+  }
+};
+
+window.executeConfirmedAiChat = async function(useOriginal = false) {
+  if (!pendingChatConfirm) return;
+  const ed = document.getElementById('chatReformulatedEdit');
+  const editedVal = (ed && ed.style.display !== 'none') ? ed.value.trim() : '';
+  const ctx = pendingChatConfirm;
+  pendingChatConfirm = null;
+  const card = document.getElementById('chatConfirmCard');
+  if (card) card.remove();
+
+  const chosenQuestion = useOriginal
+    ? ctx.originalQuestion
+    : (editedVal || ctx.reformulatedQuestion || ctx.originalQuestion);
+
+  await window._runAiChatExecute({
+    originalQuestion: ctx.originalQuestion,
+    confirmedQuestion: chosenQuestion,
+    sqlProviderId: ctx.sqlProviderId,
+    textProviderId: ctx.textProviderId,
+    chatSources: ctx.chatSources,
+    chatWebSearch: ctx.chatWebSearch,
+    orch: ctx.orch,
+  });
+};
+
+window._runAiChatExecute = async function(opts) {
+  const statusBar = document.getElementById('chatStatusBar');
+  const controller = opts.existingController || new AbortController();
+  const reqId = opts.existingRequestId || ('chat-' + Date.now());
+  activeAiController = controller;
+  activeAiRequestId = reqId;
+  const signal = controller.signal;
+  const orch = opts.orch || {};
+  const hasFilmContext = Boolean(chatFilmContext);
+
+  let polling = true;
+  let pollTimer = null;
+  let hideStatus = opts.existingHideStatus;
+  if (!hideStatus) {
+    chatIsThinking = true;
+    chatStatusText = 'Generazione query SQL con Modello SQL...';
+    if (typeof window.updateChatActivationPrompt === 'function') window.updateChatActivationPrompt();
+    if (statusBar) {
+      statusBar.style.display = 'flex';
+      statusBar.innerHTML = `<span id="chatStatusText">${escHtml(chatStatusText)}</span><button type="button" class="btn-stop" onclick="stopActiveAiRequest('chat')">Interrompi</button>`;
+    }
+    pollTimer = setInterval(async () => {
+      if (!polling || !activeAiRequestId) return;
+      try {
+        const pr = await fetch('/api/ai/chat-progress?request_id=' + encodeURIComponent(activeAiRequestId));
+        const pd = await pr.json();
+        if (polling && pd && pd.step) {
+          chatStatusText = pd.step;
+          const stEl = document.getElementById('chatStatusText');
+          if (stEl) stEl.textContent = pd.step;
+        }
+      } catch { /* ignore transient poll error */ }
+    }, 300);
+    hideStatus = () => {
+      polling = false;
+      if (pollTimer) clearInterval(pollTimer);
+      chatIsThinking = false;
+      chatStatusText = '';
+      if (typeof window.updateChatActivationPrompt === 'function') window.updateChatActivationPrompt();
+      const curSb = document.getElementById('chatStatusBar');
+      if (curSb) {
+        curSb.style.display = 'none';
+        curSb.innerHTML = '';
+      }
+    };
+  }
+
+  try {
     // Fase 2 (SQL) -> Fase 3 (Analisi Sintetizzatore)
     const chatResp = await fetch('/api/ai/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        sql_provider_id: sqlSel.value,
-        text_provider_id: textSel.value,
-        confirmed_question: orch.istruzioni_sql || text,
-        original_question: text,
+        sql_provider_id: opts.sqlProviderId,
+        text_provider_id: opts.textProviderId,
+        confirmed_question: opts.confirmedQuestion,
+        original_question: opts.originalQuestion,
         richiede_calcolo: Boolean(orch.richiede_calcolo),
         cerca_web_se_manca: Boolean(orch.cerca_web_se_manca),
-        sorgenti: orch.sorgenti || chatSources,
-        chat_sources: chatSources,
-        chat_web_search: chatWebSearch,
+        sorgenti: orch.sorgenti || opts.chatSources,
+        chat_sources: opts.chatSources,
+        chat_web_search: opts.chatWebSearch,
         messages: chatHistory,
         film_id: (chatFilmContext && chatFilmContext.source !== 'tmdb' && chatFilmContext.source !== 'unified' && chatFilmContext.source !== 'wikipedia') ? chatFilmContext.id : null,
         film_context: hasFilmContext ? chatFilmContext : null,
         search_source: searchSource,
         tmdb_film: (chatFilmContext && chatFilmContext.source === 'tmdb') ? chatFilmContext : null,
-        request_id: activeAiRequestId,
+        request_id: reqId,
       }),
       signal,
     });

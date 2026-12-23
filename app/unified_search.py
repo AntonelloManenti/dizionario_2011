@@ -625,11 +625,14 @@ def search_wikipedia_entries(query: str, limit: int = 10) -> dict[str, Any]:
         "formatversion": "2",
     })
     try:
-        data = _http_get_json(api_url, timeout=3.8, headers={"User-Agent": USER_AGENT})
-    except (urllib.error.URLError, socket.gaierror, ConnectionError) as exc:
-        mark_network_offline()
+        data = _http_get_json(api_url, timeout=5.5, headers={"User-Agent": USER_AGENT})
+    except (urllib.error.URLError, socket.gaierror, ConnectionError, TimeoutError) as exc:
+        reason = getattr(exc, "reason", None)
+        is_timeout = isinstance(exc, (TimeoutError, socket.timeout)) or isinstance(reason, (TimeoutError, socket.timeout))
+        if not is_timeout:
+            mark_network_offline()
         logger.warning("Wikipedia search network error for %r: %s", q, exc)
-        return {"items": [], "offline": True, "error": f"Errore Wikipedia: {exc}"}
+        return {"items": [], "offline": not is_timeout, "error": f"Errore Wikipedia: {exc}"}
     except Exception as exc:
         logger.warning("Wikipedia search failed for %r: %s", q, exc)
         return {"items": [], "error": f"Errore Wikipedia: {exc}"}
@@ -690,10 +693,20 @@ _GROUP_FIELD_TO_CATEGORY = {
 }
 
 
+def _normalize_match_text(raw: Any) -> str:
+    """Lowercase and strip accents for strict deterministic field matching."""
+    text = str(raw or "").strip().lower()
+    if not text:
+        return ""
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def _text_matches_query(text: Any, tokens: list[str]) -> bool:
     if not tokens:
         return False
-    hay = str(text or "").lower()
+    hay = _normalize_match_text(text)
     if not hay:
         return False
     return all(tok in hay for tok in tokens)
@@ -704,15 +717,11 @@ def compute_match_categories(
     query: str,
     local_fields: set[str] | None = None,
 ) -> list[str]:
-    """Deterministically compute normalized match categories for a unified card."""
-    q_clean = re.sub(r"\s+", " ", str(query or "")).strip().lower()
-    tokens = [t for t in re.findall(r"[a-z0-9à-ÿ]+", q_clean) if len(t) >= 2]
+    """Deterministically compute normalized match categories by checking actual card field text."""
+    _ = local_fields  # Kept for signature compatibility; never inherit unverified group labels
+    q_norm = _normalize_match_text(query)
+    tokens = [t for t in re.findall(r"[a-z0-9]+", q_norm) if len(t) >= 2]
     found: set[str] = set()
-
-    for lf in (local_fields or set()):
-        mapped = _GROUP_FIELD_TO_CATEGORY.get(str(lf).strip().lower())
-        if mapped:
-            found.add(mapped)
 
     if tokens:
         if _text_matches_query(card.get("titolo_it"), tokens) or _text_matches_query(card.get("titolo_orig"), tokens):
@@ -728,9 +737,8 @@ def compute_match_categories(
                 found.add("recensione")
             elif src in ("tmdb", "omdb", "wikipedia") and _text_matches_query(txt, tokens):
                 found.add("trama")
-        if not found:
-            found.add("altro")
-    elif not found:
+
+    if not found:
         found.add("altro")
 
     return [cat for cat in _MATCH_CATEGORY_ORDER if cat in found]
@@ -1080,7 +1088,7 @@ def search_all_sources(
         f_web = pool.submit(_run_web)
         all_futs = [f_local, f_tmdb, f_omdb, f_wiki, f_web]
         # Independent timeout: never let one slow external API block the others
-        futures_wait(all_futs, timeout=4.2)
+        futures_wait(all_futs, timeout=6.0)
 
         def _collect(fut: Any, default_active: bool, label: str) -> tuple[list[Any], dict[str, Any]]:
             if fut.done():
@@ -1089,8 +1097,8 @@ def search_all_sources(
                 except Exception as exc:
                     logger.warning("Unified search %s failed: %s", label, exc)
                     return [], {"active": default_active, "count": 0, "error": str(exc)}
-            logger.warning("Unified search %s timed out (>4s)", label)
-            return [], {"active": default_active, "count": 0, "error": "Timeout (>4s)"}
+            logger.warning("Unified search %s timed out (>6s)", label)
+            return [], {"active": default_active, "count": 0, "error": "Timeout (>6s)"}
 
         local_items, local_st = _collect(f_local, True, "local")
         tmdb_items, tmdb_st = _collect(f_tmdb, bool(tmdb_key), "tmdb")
