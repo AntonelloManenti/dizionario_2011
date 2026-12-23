@@ -49,7 +49,14 @@ from app.ai.standalone import (
 from app.config import DEFAULT_SETTINGS, configure_ssl_environment, get_resource_root, load_settings, save_settings
 from app.tmdb import gather_tmdb_context_for_ai, get_tmdb_genres, get_tmdb_movie_detail, search_tmdb
 from app.omdb import get_omdb_quota_status, is_omdb_rate_limited, search_omdb
-from app.unified_search import classify_match, search_all_sources, search_wikipedia_entries, suggest_typo_corrections
+from app.unified_search import (
+    classify_match,
+    is_network_online,
+    run_web_search_cached,
+    search_all_sources,
+    search_wikipedia_entries,
+    suggest_typo_corrections,
+)
 from app.exporter import generate_export_bytes
 from app.db import (
     ensure_local_db,
@@ -522,6 +529,52 @@ def _find_question_disambiguation(db_path: Path, question: str) -> tuple[str, li
     return None
 
 
+def _run_with_parallel_web(
+    primary_fn: Any,
+    query: str,
+    settings: dict[str, Any],
+) -> tuple[Any, list[dict[str, str]], dict[str, Any]]:
+    """Run a single-tab primary search concurrently with optional cinema-scoped Web search."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    web_enabled = bool(settings.get("allow_ai_web_search")) and bool(str(query or "").strip())
+    if not web_enabled:
+        return primary_fn(), [], {"active": False, "count": 0}
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_primary = pool.submit(primary_fn)
+        f_web = pool.submit(run_web_search_cached, query, settings, timeout=3.8)
+        primary_res = f_primary.result()
+        web_items, web_st = f_web.result()
+    return primary_res, web_items, web_st
+
+
+def _compute_ai_availability(
+    settings: dict[str, Any],
+    discovered_local_models: list[dict[str, Any]] | None = None,
+    *,
+    online: bool | None = None,
+) -> dict[str, Any]:
+    """Return combined offline + AI availability state for startup and chat guards."""
+    is_online = is_network_online() if online is None else bool(online)
+    providers = settings.get("providers") or []
+    has_local = any(p.get("kind") == "local" and p.get("enabled", True) for p in providers) or bool(discovered_local_models)
+    has_cloud = any(p.get("kind") != "local" and p.get("enabled", True) and str(p.get("api_key") or "").strip() for p in providers)
+    if not is_online and not has_local:
+        return {
+            "offline": True,
+            "ai_available": False,
+            "ai_unavailable_reason": "offline_no_local_models",
+            "has_local_models": False,
+        }
+    return {
+        "offline": not is_online,
+        "ai_available": bool(has_local or (is_online and has_cloud)),
+        "ai_unavailable_reason": "" if (has_local or (is_online and has_cloud)) else "no_providers",
+        "has_local_models": has_local,
+    }
+
+
 def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
     """Create a request handler bound to AppContext."""
 
@@ -578,12 +631,14 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 discovered = env["models"]
                 new_models = find_new_local_models(discovered, settings) if settings.get("wizard_completed") else []
                 hw_info = analyze_hardware()
+                ai_avail = _compute_ai_availability(settings, discovered)
                 self._send_json(
                     {
                         "app_version": __version__,
                         "wizard_completed": bool(settings.get("wizard_completed")),
                         "settings": settings,
                         "omdb_quota": get_omdb_quota_status(),
+                        **ai_avail,
                         "discovered_local_models": discovered,
                         "new_local_models": new_models,
                         "local_engines_status": env["engines"],
@@ -657,9 +712,15 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
             if path == "/api/search":
                 qs = urllib.parse.parse_qs(parsed.query)
                 flat = {k: v[0] for k, v in qs.items() if v}
+                q = flat.get("q", "")
+                settings = load_settings(ctx.settings_path)
                 try:
-                    groups = search_films(ctx.db_path, flat)
-                    self._send_json({"groups": groups})
+                    groups, web_items, web_st = _run_with_parallel_web(
+                        lambda: search_films(ctx.db_path, flat),
+                        q,
+                        settings,
+                    )
+                    self._send_json({"groups": groups, "web_results": web_items, "web_status": web_st, "offline": not is_network_online()})
                 except Exception as exc:
                     self._send_json({"groups": [], "error": str(exc)}, 500)
                 return
@@ -669,7 +730,13 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 flat = {k: v[0] for k, v in qs.items() if v}
                 q = flat.get("q", "")
                 settings = load_settings(ctx.settings_path)
-                res = search_tmdb(q, settings.get("tmdb_api_key", ""), filters=flat)
+                res, web_items, web_st = _run_with_parallel_web(
+                    lambda: search_tmdb(q, settings.get("tmdb_api_key", ""), filters=flat),
+                    q,
+                    settings,
+                )
+                res["web_results"] = web_items
+                res["web_status"] = web_st
                 status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
                 self._send_json(res, status)
                 return
@@ -679,7 +746,13 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 flat = {k: v[0] for k, v in qs.items() if v}
                 q = flat.get("q", "")
                 settings = load_settings(ctx.settings_path)
-                res = search_omdb(q, settings.get("omdb_api_key", ""), filters=flat)
+                res, web_items, web_st = _run_with_parallel_web(
+                    lambda: search_omdb(q, settings.get("omdb_api_key", ""), filters=flat),
+                    q,
+                    settings,
+                )
+                res["web_results"] = web_items
+                res["web_status"] = web_st
                 status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
                 self._send_json(res, status)
                 return
@@ -687,7 +760,14 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
             if path == "/api/wiki/search":
                 qs = urllib.parse.parse_qs(parsed.query)
                 q = (qs.get("q") or [""])[0]
-                res = search_wikipedia_entries(q, limit=12)
+                settings = load_settings(ctx.settings_path)
+                res, web_items, web_st = _run_with_parallel_web(
+                    lambda: search_wikipedia_entries(q, limit=12),
+                    q,
+                    settings,
+                )
+                res["web_results"] = web_items
+                res["web_status"] = web_st
                 self._send_json(res, 200)
                 return
 
@@ -1086,6 +1166,16 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     if not question:
                         self._send_json({"ok": False, "error": "Domanda vuota."}, 400)
                         return
+                    ai_avail = _compute_ai_availability(settings)
+                    if not ai_avail["ai_available"] and ai_avail["ai_unavailable_reason"] == "offline_no_local_models":
+                        self._send_json({
+                            "ok": False,
+                            "offline": True,
+                            "ai_available": False,
+                            "ai_unavailable_reason": "offline_no_local_models",
+                            "error": "AI momentaneamente non disponibile: nessuna connessione internet per le API cloud e nessun modello locale (es. Ollama) rilevato.",
+                        })
+                        return
                     if not data.get("skip_disambiguation") and not film_id:
                         disamb = _find_question_disambiguation(ctx.db_path, question)
                         if disamb is not None:
@@ -1450,16 +1540,29 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 req_sources = data.get("chat_sources")
                 orig_q_raw = str(data.get("original_question") or "").strip()
 
-                # Strict allow-list: query ONLY sources explicitly checked by the user
+                # Strict allow-list: query ONLY sources explicitly checked by the user (and skip external if offline)
+                online_now = is_network_online()
+                ai_avail = _compute_ai_availability(settings, online=online_now)
+                if not online_now and not ai_avail["has_local_models"]:
+                    self._send_json({
+                        "ok": False,
+                        "offline": True,
+                        "ai_available": False,
+                        "ai_unavailable_reason": "offline_no_local_models",
+                        "error": "AI momentaneamente non disponibile: nessuna connessione internet per le API cloud e nessun modello locale (es. Ollama) rilevato.",
+                    })
+                    return
+                if not online_now:
+                    allow_web_search = False
                 if isinstance(req_sources, list):
                     use_mereghetti = "mereghetti" in req_sources
-                    use_wiki = "wikipedia" in req_sources
-                    use_tmdb = ("tmdb" in req_sources) and bool(settings.get("tmdb_api_key", "").strip())
-                    use_omdb = ("omdb" in req_sources) and bool(settings.get("omdb_api_key", "").strip()) and not is_omdb_rate_limited()
+                    use_wiki = ("wikipedia" in req_sources) and online_now
+                    use_tmdb = ("tmdb" in req_sources) and online_now and bool(settings.get("tmdb_api_key", "").strip())
+                    use_omdb = ("omdb" in req_sources) and online_now and bool(settings.get("omdb_api_key", "").strip()) and not is_omdb_rate_limited()
                 else:
                     use_mereghetti = True
                     use_wiki = False
-                    use_tmdb = bool(settings.get("tmdb_api_key", "").strip()) or active_source == "tmdb"
+                    use_tmdb = online_now and (bool(settings.get("tmdb_api_key", "").strip()) or active_source == "tmdb")
                     use_omdb = False
 
                 queried_sources: list[str] = []

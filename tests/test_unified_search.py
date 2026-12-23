@@ -234,7 +234,8 @@ class TestUnifiedSearchMatching(unittest.TestCase):
             calls += 1
             return {"Response": "False", "Error": "Request limit reached!"}
 
-        with patch("app.omdb._http_get_json", side_effect=fake_http):
+        with patch("app.omdb._http_get_json", side_effect=fake_http), \
+             patch("app.omdb._save_omdb_state_locked"):
             r1 = search_omdb("matrix", "fake_key")
             self.assertTrue(r1.get("rate_limited"))
             self.assertEqual(calls, 1)
@@ -257,6 +258,51 @@ class TestUnifiedSearchMatching(unittest.TestCase):
                 self.assertEqual(calls, 1)
 
         reset_omdb_quota_state_for_tests(persist=False)
+
+    def test_offline_mode_with_and_without_local_models(self) -> None:
+        from pathlib import Path
+        from unittest.mock import patch
+        from app.main import _compute_ai_availability
+        from app.unified_search import reset_network_cache_for_tests, search_all_sources
+
+        reset_network_cache_for_tests(online=False)
+        try:
+            db = Path("data/db/mereghetti_full.db")
+            if db.is_file():
+                with patch("app.unified_search.search_tmdb", side_effect=AssertionError("Must not call TMDB offline")), \
+                     patch("app.unified_search.search_omdb", side_effect=AssertionError("Must not call OMDb offline")), \
+                     patch("app.unified_search.search_wikipedia_entries", side_effect=AssertionError("Must not call Wiki offline")), \
+                     patch("app.unified_search.search_web_for_ai", side_effect=AssertionError("Must not call Web offline")):
+                    res = search_all_sources(
+                        db,
+                        "eastwood",
+                        {},
+                        {"tmdb_api_key": "k1", "omdb_api_key": "k2", "allow_ai_web_search": True},
+                    )
+                self.assertTrue(res["offline"])
+                self.assertGreater(len(res["items"]), 0)
+                for src in ("tmdb", "omdb", "wikipedia", "web"):
+                    self.assertEqual(res["sources_status"][src]["reason"], "offline")
+
+            # Scenario 1: offline WITH local model -> AI available
+            with_local = _compute_ai_availability(
+                {"providers": [{"id": "loc1", "kind": "local", "enabled": True}]},
+                online=False,
+            )
+            self.assertTrue(with_local["offline"])
+            self.assertTrue(with_local["ai_available"])
+            self.assertTrue(with_local["has_local_models"])
+
+            # Scenario 2: offline WITHOUT local models -> offline_no_local_models
+            no_local = _compute_ai_availability(
+                {"providers": [{"id": "cld1", "kind": "cloud", "api_key": "abc", "enabled": True}]},
+                online=False,
+            )
+            self.assertTrue(no_local["offline"])
+            self.assertFalse(no_local["ai_available"])
+            self.assertEqual(no_local["ai_unavailable_reason"], "offline_no_local_models")
+        finally:
+            reset_network_cache_for_tests(online=None)
 
 
 if __name__ == "__main__":

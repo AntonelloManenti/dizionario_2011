@@ -241,8 +241,10 @@ function formatFilmRating(f, detailed = false) {
 
 let searchSource = 'all';
 let tmdbGenresLoaded = false;
+let isOffline = false;
 let omdbQuotaStatus = { count: 0, limit: 1000, rate_limited: false, rate_limited_until: '' };
 const OMDB_RATE_LIMIT_TOOLTIP = 'Limite giornaliero OMDb raggiunto (1.000/1.000). Si riattiva a mezzanotte UTC.';
+const OFFLINE_TOOLTIP = 'Connessione internet assente';
 
 async function ensureTmdbGenresLoaded() {
   if (tmdbGenresLoaded) return;
@@ -281,18 +283,23 @@ function syncSourceButtonsAndFilters() {
   const wikiBtn = document.getElementById('sourceWikiBtn');
 
   if (tmdbBtn) {
-    tmdbBtn.disabled = !hasTmdb;
-    tmdbBtn.title = hasTmdb ? '' : 'Richiede chiave TMDB';
+    tmdbBtn.disabled = !hasTmdb || isOffline;
+    tmdbBtn.title = isOffline ? OFFLINE_TOOLTIP : (hasTmdb ? '' : 'Richiede chiave TMDB');
   }
   if (omdbBtn) {
     const omdbLimited = hasOmdb && Boolean(omdbQuotaStatus && omdbQuotaStatus.rate_limited);
-    omdbBtn.disabled = !hasOmdb || omdbLimited;
-    omdbBtn.title = !hasOmdb ? 'Richiede chiave OMDb' : (omdbLimited ? OMDB_RATE_LIMIT_TOOLTIP : '');
+    omdbBtn.disabled = !hasOmdb || omdbLimited || isOffline;
+    omdbBtn.title = isOffline ? OFFLINE_TOOLTIP : (!hasOmdb ? 'Richiede chiave OMDb' : (omdbLimited ? OMDB_RATE_LIMIT_TOOLTIP : ''));
+  }
+  if (wikiBtn) {
+    wikiBtn.disabled = isOffline;
+    wikiBtn.title = isOffline ? OFFLINE_TOOLTIP : '';
   }
 
-  // If currently on a source whose key was removed or OMDb rate-limited, fall back gracefully to 'all'
-  if (searchSource === 'tmdb' && !hasTmdb) searchSource = 'all';
-  if (searchSource === 'omdb' && (!hasOmdb || (omdbQuotaStatus && omdbQuotaStatus.rate_limited))) searchSource = 'all';
+  // If currently on a source whose key was removed, OMDb rate-limited, or offline, fall back gracefully
+  if (searchSource === 'tmdb' && (!hasTmdb || isOffline)) searchSource = isOffline ? 'local' : 'all';
+  if (searchSource === 'omdb' && (!hasOmdb || isOffline || (omdbQuotaStatus && omdbQuotaStatus.rate_limited))) searchSource = isOffline ? 'local' : 'all';
+  if (searchSource === 'wiki' && isOffline) searchSource = 'local';
 
   const map = [
     [allBtn, 'all'],
@@ -861,7 +868,9 @@ const UNIFIED_CATEGORY_LABELS = {
   altro: 'Altro',
 };
 const UNIFIED_CATEGORY_ORDER = ['titolo', 'regista', 'cast', 'recensione', 'trama', 'altro'];
+const UNIFIED_SOURCE_ORDER = ['local', 'tmdb', 'omdb', 'wikipedia', 'web'];
 let activeUnifiedCategory = 'all';
+let activeUnifiedSourceFilter = 'all';
 let lastUnifiedData = null;
 let lastUnifiedQuery = '';
 let skipSuggestionsForQuery = '';
@@ -884,15 +893,26 @@ window.setUnifiedCategory = function(cat) {
   renderUnifiedResults(lastUnifiedData, lastUnifiedQuery, false);
 };
 
+window.setUnifiedSourceFilter = function(src) {
+  if (!lastUnifiedData) return;
+  activeUnifiedSourceFilter = (src && src === activeUnifiedSourceFilter && src !== 'all') ? 'all' : (src || 'all');
+  renderUnifiedResults(lastUnifiedData, lastUnifiedQuery, false);
+};
+
 function renderUnifiedResults(data, q, resetCategory = true) {
   if (resetCategory) {
     activeUnifiedCategory = 'all';
+    activeUnifiedSourceFilter = 'all';
   }
   lastUnifiedData = data;
   lastUnifiedQuery = q;
 
   const allItems = Array.isArray(data.items) ? data.items : [];
   const st = data.sources_status || {};
+  if (typeof data.offline === 'boolean' && data.offline !== isOffline) {
+    isOffline = data.offline;
+    syncSourceButtonsAndFilters();
+  }
   if (st.omdb && st.omdb.quota) {
     omdbQuotaStatus = { ...omdbQuotaStatus, ...st.omdb.quota };
     syncSourceButtonsAndFilters();
@@ -914,11 +934,26 @@ function renderUnifiedResults(data, q, resetCategory = true) {
     }
   }
 
-  const items = (activeUnifiedCategory === 'all')
-    ? allItems
-    : allItems.filter(f => Array.isArray(f.match_categories) && f.match_categories.includes(activeUnifiedCategory));
+  // Compute per-source counts from loaded items
+  const srcCounts = {};
+  for (const sKey of UNIFIED_SOURCE_ORDER) srcCounts[sKey] = 0;
+  for (const f of allItems) {
+    const srcs = Array.isArray(f.sources) ? f.sources : [];
+    for (const sKey of srcs) {
+      if (UNIFIED_SOURCE_ORDER.includes(sKey)) srcCounts[sKey] += 1;
+    }
+  }
 
-  const statusChips = ['local', 'tmdb', 'omdb', 'wikipedia', 'web'].map(key => {
+  // Combine Filtra sezione AND Filtra fonte locally (no backend calls)
+  const items = allItems.filter(f => {
+    const catOk = (activeUnifiedCategory === 'all')
+      || (Array.isArray(f.match_categories) && f.match_categories.includes(activeUnifiedCategory));
+    const srcOk = (activeUnifiedSourceFilter === 'all')
+      || (Array.isArray(f.sources) && f.sources.includes(activeUnifiedSourceFilter));
+    return catOk && srcOk;
+  });
+
+  const statusChips = UNIFIED_SOURCE_ORDER.map(key => {
     const s = st[key];
     if (!s || !s.active) return '';
     const countTxt = s.error ? 'errore' : String(s.count ?? 0);
@@ -935,6 +970,18 @@ function renderUnifiedResults(data, q, resetCategory = true) {
       ].join('')
     : '';
 
+  const srcPillsHtml = allItems.length > 0
+    ? [
+        `<button type="button" class="unified-cat-pill${activeUnifiedSourceFilter === 'all' ? ' active' : ''}" onclick="setUnifiedSourceFilter('all')">Tutte <span class="unified-cat-count">${allItems.length}</span></button>`,
+        ...UNIFIED_SOURCE_ORDER
+          .filter(sKey => (srcCounts[sKey] || 0) > 0)
+          .map(sKey => {
+            const lbl = (SOURCE_BADGE_MAP[sKey] ? SOURCE_BADGE_MAP[sKey].label : sKey);
+            return `<button type="button" class="unified-cat-pill${activeUnifiedSourceFilter === sKey ? ' active' : ''}" onclick="setUnifiedSourceFilter('${sKey}')">${escHtml(lbl)} <span class="unified-cat-count">${srcCounts[sKey]}</span></button>`;
+          }),
+      ].join('')
+    : '';
+
   const suggestions = Array.isArray(data.suggestions) ? data.suggestions : [];
   const dymHtml = (suggestions.length > 0 && q && skipSuggestionsForQuery !== q)
     ? `<div id="didYouMeanBanner" class="did-you-mean-banner">
@@ -944,20 +991,25 @@ function renderUnifiedResults(data, q, resetCategory = true) {
        </div>`
     : '';
 
-  let html = dymHtml + ((statusChips || catPillsHtml)
+  const offlineBadgeHtml = (isOffline || data.offline)
+    ? `<span class="role-badge role-best" title="${escHtml(OFFLINE_TOOLTIP)}">Offline — solo Mereghetti 2011</span>`
+    : '';
+  let html = dymHtml + ((statusChips || catPillsHtml || srcPillsHtml || offlineBadgeHtml)
     ? `<div class="unified-sources-summary">
-         ${statusChips ? `<div class="unified-sources-row"><strong style="color:var(--ink-teal-dark);">Fonti interrogate:</strong> ${statusChips}</div>` : ''}
-         ${catPillsHtml ? `<div class="unified-categories-row"><strong style="color:var(--ink-teal-dark);">Trovato in:</strong> ${catPillsHtml}</div>` : ''}
+         ${(statusChips || offlineBadgeHtml) ? `<div class="unified-sources-row"><strong style="color:var(--ink-teal-dark);">Fonti interrogate:</strong> ${offlineBadgeHtml}${statusChips}</div>` : ''}
+         ${catPillsHtml ? `<div class="unified-categories-row"><strong style="color:var(--ink-teal-dark);">Filtra sezione:</strong> ${catPillsHtml}</div>` : ''}
+         ${srcPillsHtml ? `<div class="unified-categories-row"><strong style="color:var(--ink-teal-dark);">Filtra fonte:</strong> ${srcPillsHtml}</div>` : ''}
        </div>`
     : '');
 
   if (items.length === 0) {
     lastSearchGroups = [];
-    const errored = ['local', 'tmdb', 'omdb', 'wikipedia', 'web']
+    const errored = UNIFIED_SOURCE_ORDER
       .filter(k => st[k] && st[k].active && st[k].error)
       .map(k => (SOURCE_BADGE_MAP[k] ? SOURCE_BADGE_MAP[k].label : k));
-    const msg = allItems.length > 0 && activeUnifiedCategory !== 'all'
-      ? `Nessun risultato nella categoria «${UNIFIED_CATEGORY_LABELS[activeUnifiedCategory] || activeUnifiedCategory}».`
+    const hasLocalFilter = activeUnifiedCategory !== 'all' || activeUnifiedSourceFilter !== 'all';
+    const msg = allItems.length > 0 && hasLocalFilter
+      ? 'Nessun risultato corrisponde ai filtri selezionati.'
       : (errored.length > 0
           ? `Nessun risultato trovato. Errore su: ${errored.join(', ')}.`
           : 'Nessun risultato trovato nelle fonti attive.');
@@ -1053,15 +1105,43 @@ function renderUnifiedResults(data, q, resetCategory = true) {
   resultsEl.innerHTML = html;
 }
 
+function renderSingleTabWebIntegrationHtml(data, primarySourceKey, primaryCount) {
+  const webSt = data && data.web_status;
+  const webItems = Array.isArray(data && data.web_results) ? data.web_results : [];
+  if (!webSt || !webSt.active) return { summaryHtml: '', resultsHtml: '' };
+
+  const webCountTxt = webSt.error ? 'errore' : String(webSt.count ?? webItems.length);
+  const webTitle = webSt.error ? ` title="${escHtml(webSt.error)}"` : '';
+  const summaryHtml = `
+    <div class="unified-sources-summary">
+      <div class="unified-sources-row">
+        <strong style="color:var(--ink-teal-dark);">Fonti interrogate:</strong>
+        <span class="unified-rating-chip" style="padding:2px 8px;font-size:0.76rem;">${renderSourceBadge(primarySourceKey)} <span>${escHtml(String(primaryCount))}</span></span>
+        <span class="unified-rating-chip" style="padding:2px 8px;font-size:0.76rem;"${webTitle}>${renderSourceBadge('web')} <span>${escHtml(webCountTxt)}</span></span>
+      </div>
+    </div>
+  `;
+  const resultsHtml = webItems.length > 0
+    ? `<div class="unified-review-block" style="margin-top:12px;">
+         <div class="unified-review-header">${renderSourceBadge('web')} <span>Approfondimenti Web</span></div>
+         <ul class="unified-web-list">
+           ${webItems.map(w => `<li><a href="${escHtml(w.url)}" target="_blank" rel="noopener">${escHtml(w.title || w.url)}</a>${w.snippet ? ` — ${escHtml(w.snippet)}` : ''}</li>`).join('')}
+         </ul>
+       </div>`
+    : '';
+  return { summaryHtml, resultsHtml };
+}
+
 function renderWikiResults(data, q) {
   const items = Array.isArray(data.items) ? data.items : [];
   if (data.error) {
     resultsEl.innerHTML = `<div class="error-msg">${escHtml(data.error)}</div>`;
     return;
   }
+  const webInt = renderSingleTabWebIntegrationHtml(data, 'wikipedia', items.length);
   if (items.length === 0) {
     lastSearchGroups = [];
-    resultsEl.innerHTML = '<div class="empty-msg">Nessuna voce trovata su Wikipedia.</div>';
+    resultsEl.innerHTML = webInt.summaryHtml + '<div class="empty-msg">Nessuna voce trovata su Wikipedia.</div>' + webInt.resultsHtml;
     return;
   }
   lastSearchGroups = [{
@@ -1072,7 +1152,7 @@ function renderWikiResults(data, q) {
     total_count: items.length,
     truncated: false,
   }];
-  let html = `
+  let html = webInt.summaryHtml + `
     <div class="export-bar">
       <span class="export-bar-label">Esporta elenco:</span>
       <button type="button" class="btn-std export-btn" onclick="exportResults('xlsx')">Excel (.xlsx)</button>
@@ -1104,6 +1184,7 @@ function renderWikiResults(data, q) {
       </article>
     `;
   }
+  html += webInt.resultsHtml;
   resultsEl.innerHTML = html;
 }
 
@@ -1247,11 +1328,14 @@ async function runSearch(keepScroll = false) {
 
     if (!data.groups || data.groups.length === 0) {
       lastSearchGroups = [];
-      resultsEl.innerHTML = `<div class="empty-msg">Nessun risultato trovato.</div>`;
+      const webIntEmpty = renderSingleTabWebIntegrationHtml(data, searchSource, 0);
+      resultsEl.innerHTML = webIntEmpty.summaryHtml + `<div class="empty-msg">Nessun risultato trovato.</div>` + webIntEmpty.resultsHtml;
       return;
     }
 
     lastSearchGroups = data.groups;
+    const totalPrimaryCount = data.groups.reduce((acc, g) => acc + ((g.items && g.items.length) || 0), 0);
+    const webInt = renderSingleTabWebIntegrationHtml(data, searchSource, totalPrimaryCount);
 
     const exportBarHtml = `
       <div class="export-bar">
@@ -1263,7 +1347,7 @@ async function runSearch(keepScroll = false) {
       </div>
     `;
 
-    let html = exportBarHtml;
+    let html = webInt.summaryHtml + exportBarHtml;
     const counterObj = { count: 0 };
     for (const g of data.groups) {
       const isTruncated = Boolean(g.truncated);
@@ -1280,6 +1364,7 @@ async function runSearch(keepScroll = false) {
       html += `</div>`;
       html += `</div>`;
     }
+    html += webInt.resultsHtml;
     resultsEl.innerHTML = html;
     if (!keepScroll) window.scrollTo({ top: 0, behavior: 'smooth' });
   } catch (err) {
@@ -2480,12 +2565,32 @@ window.updateChatActivationPrompt = function() {
 
   const sqlProv = (appSettings.providers || []).find(p => p.id === (sqlSel ? sqlSel.value : appSettings.sql_provider_id));
   const textProv = (appSettings.providers || []).find(p => p.id === (textSel ? textSel.value : appSettings.text_provider_id));
-  const hasAnyActive = Boolean(sqlProv || textProv);
+  const hasLocalModel = (appSettings.providers || []).some(p => p.kind === 'local' && p.enabled !== false);
+  const offlineNoLocal = isOffline && !hasLocalModel;
+  const hasAnyActive = !offlineNoLocal && Boolean(sqlProv || textProv);
   if (sqlSel) sqlSel.disabled = !hasAnyActive;
   if (textSel) textSel.disabled = !hasAnyActive;
   if (sendBtn) sendBtn.disabled = !hasAnyActive;
   if (chatInp) chatInp.disabled = !hasAnyActive;
-  if (zeroBox) zeroBox.style.display = (!hasAnyActive && !chatRenderedHtml) ? 'block' : 'none';
+  if (zeroBox) zeroBox.style.display = (!hasAnyActive && !offlineNoLocal && !chatRenderedHtml) ? 'block' : 'none';
+
+  if (offlineNoLocal) {
+    promptEl.style.display = 'block';
+    promptEl.className = 'chat-status-box';
+    promptEl.style.background = '#fffbeb';
+    promptEl.style.borderColor = '#fcd34d';
+    promptEl.innerHTML = `
+      <div class="chat-status-line" style="color:#92400e;line-height:1.45;">
+        <span class="status-dot status-dot-warn"></span>
+        <span><strong>AI momentaneamente non disponibile:</strong> nessuna connessione internet per le API cloud e nessun modello locale (es. Ollama) rilevato. Puoi comunque usare la ricerca normale su <strong>Mereghetti 2011</strong> (anche con suggerimento refusi ed esportazione), oppure riconnetterti / installare un modello locale.</span>
+      </div>
+      <div class="chat-zero-actions">
+        <button type="button" class="btn-ai" onclick="closeModal(); setSearchSource('local');">Torna alla ricerca Mereghetti</button>
+        <button type="button" class="btn-outline-cream" onclick="openAiSettings('ai')">Impostazioni AI &amp; Provider</button>
+      </div>
+    `;
+    return;
+  }
 
   if (!hasAnyActive) {
     promptEl.style.display = 'block';
@@ -2706,10 +2811,10 @@ window.openAiChat = async function(itemKey = null) {
       <span class="chat-sources-title">Sorgenti da interrogare:</span>
       <button type="button" class="chat-src-select-all" onclick="selectAllChatSources()">Seleziona tutte</button>
       ${pillHtml('chatSrcMereghetti', 'mereghetti', 'Mereghetti 2011', true, 'DB locale SQLite in sola lettura')}
-      ${pillHtml('chatSrcWiki', 'wikipedia', 'Wikipedia', true, 'API pubblica MediaWiki (sempre disponibile)')}
-      ${pillHtml('chatSrcTmdb', 'tmdb', 'TMDB', hasTmdb, hasTmdb ? 'API REST TMDB' : 'Richiede chiave API TMDB')}
-      ${pillHtml('chatSrcOmdb', 'omdb', 'OMDb', hasOmdb && !omdbLimited, !hasOmdb ? 'Richiede chiave API OMDb' : (omdbLimited ? OMDB_RATE_LIMIT_TOOLTIP : 'API REST OMDb'))}
-      ${pillHtml('chatSrcWeb', 'web', 'Ricerca Web', hasWeb, hasWeb ? 'Ricerca Web abilitata in Impostazioni' : 'Abilita la ricerca web in Impostazioni')}
+      ${pillHtml('chatSrcWiki', 'wikipedia', 'Wikipedia', !isOffline, isOffline ? OFFLINE_TOOLTIP : 'API pubblica MediaWiki (sempre disponibile)')}
+      ${pillHtml('chatSrcTmdb', 'tmdb', 'TMDB', hasTmdb && !isOffline, isOffline ? OFFLINE_TOOLTIP : (hasTmdb ? 'API REST TMDB' : 'Richiede chiave API TMDB'))}
+      ${pillHtml('chatSrcOmdb', 'omdb', 'OMDb', hasOmdb && !omdbLimited && !isOffline, isOffline ? OFFLINE_TOOLTIP : (!hasOmdb ? 'Richiede chiave API OMDb' : (omdbLimited ? OMDB_RATE_LIMIT_TOOLTIP : 'API REST OMDb')))}
+      ${pillHtml('chatSrcWeb', 'web', 'Ricerca Web', hasWeb && !isOffline, isOffline ? OFFLINE_TOOLTIP : (hasWeb ? 'Ricerca Web abilitata in Impostazioni' : 'Abilita la ricerca web in Impostazioni'))}
       <span class="chat-sources-hint">(clicca per attivare/disattivare)</span>
     </div>
   `;
@@ -5551,6 +5656,7 @@ startupReadyPromise = (async function initApp() {
     const data = await resp.json();
     currentAppVersion = data.app_version || currentAppVersion;
     appSettings = { ...appSettings, ...(data.settings || {}) };
+    if (typeof data.offline === 'boolean') isOffline = data.offline;
     if (data.omdb_quota) omdbQuotaStatus = { ...omdbQuotaStatus, ...data.omdb_quota };
     settingsLoadedFromServer = true;
     syncSourceButtonsAndFilters();

@@ -7,11 +7,13 @@ import difflib
 import logging
 from pathlib import Path
 import re
+import socket
 import sqlite3
 import threading
 import time
 from typing import Any
 import unicodedata
+import urllib.error
 import urllib.parse
 
 from app.db import search_films
@@ -422,6 +424,48 @@ _CACHE_MAX_ENTRIES = 200
 _EXT_CACHE: dict[tuple[Any, ...], tuple[float, Any]] = {}
 _CACHE_LOCK = threading.Lock()
 
+_NET_CACHE_TTL_SECONDS = 45.0
+_NET_CACHE_LOCK = threading.Lock()
+_NET_STATE: dict[str, Any] = {"online": None, "ts": 0.0}
+
+
+def is_network_online(*, force_refresh: bool = False) -> bool:
+    """Fast cached TCP connectivity check (<=0.8s timeout, cached 45s)."""
+    now = time.monotonic()
+    with _NET_CACHE_LOCK:
+        cached = _NET_STATE.get("online")
+        ts = float(_NET_STATE.get("ts") or 0.0)
+        if not force_refresh and cached is not None and (now - ts) < _NET_CACHE_TTL_SECONDS:
+            return bool(cached)
+
+    online = False
+    for host, port in (("1.1.1.1", 53), ("8.8.8.8", 53)):
+        try:
+            with socket.create_connection((host, port), timeout=0.8):
+                online = True
+                break
+        except OSError:
+            continue
+
+    with _NET_CACHE_LOCK:
+        _NET_STATE["online"] = online
+        _NET_STATE["ts"] = time.monotonic()
+    return online
+
+
+def mark_network_offline() -> None:
+    """Immediately mark network cache as offline after a connection/DNS error."""
+    with _NET_CACHE_LOCK:
+        _NET_STATE["online"] = False
+        _NET_STATE["ts"] = time.monotonic()
+
+
+def reset_network_cache_for_tests(online: bool | None = None) -> None:
+    """Override or clear network cache (used by unit tests)."""
+    with _NET_CACHE_LOCK:
+        _NET_STATE["online"] = online
+        _NET_STATE["ts"] = time.monotonic() if online is not None else 0.0
+
 _VOCAB_CACHE: dict[str, dict[str, Any]] = {}
 _VOCAB_LOCK = threading.Lock()
 
@@ -582,6 +626,10 @@ def search_wikipedia_entries(query: str, limit: int = 10) -> dict[str, Any]:
     })
     try:
         data = _http_get_json(api_url, timeout=3.8, headers={"User-Agent": USER_AGENT})
+    except (urllib.error.URLError, socket.gaierror, ConnectionError) as exc:
+        mark_network_offline()
+        logger.warning("Wikipedia search network error for %r: %s", q, exc)
+        return {"items": [], "offline": True, "error": f"Errore Wikipedia: {exc}"}
     except Exception as exc:
         logger.warning("Wikipedia search failed for %r: %s", q, exc)
         return {"items": [], "error": f"Errore Wikipedia: {exc}"}
@@ -810,6 +858,41 @@ def unify_results(
     return unified
 
 
+def run_web_search_cached(
+    query: str,
+    settings: dict[str, Any] | None,
+    *,
+    timeout: float = 3.8,
+) -> tuple[list[dict[str, str]], dict[str, Any]]:
+    """Run cinema-scoped Web search with TTL cache, offline skip, and short timeout."""
+    web_enabled = bool((settings or {}).get("allow_ai_web_search"))
+    q = str(query or "").strip()
+    if not web_enabled or not q:
+        return [], {"active": web_enabled, "count": 0}
+    if not is_network_online():
+        return [], {"active": False, "reason": "offline", "offline": True, "count": 0}
+    ckey = ("web", q.lower())
+    hit, cached = _cache_get(ckey)
+    if hit:
+        return cached
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        fut = pool.submit(search_web_for_ai, q, max_results=4)
+        futures_wait([fut], timeout=timeout)
+        if not fut.done():
+            logger.warning("Web search timed out (>%.1fs) for %r", timeout, q)
+            return [], {"active": True, "count": 0, "error": f"Timeout (>{timeout:.0f}s)"}
+        items = list(fut.result() or [])
+        out = (items, {"active": True, "count": len(items)})
+        _cache_set(ckey, out)
+        return out
+    except Exception as exc:
+        logger.warning("Web search exception for %r: %s", q, exc)
+        return [], {"active": True, "count": 0, "error": str(exc)}
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
 def search_all_sources(
     db_path: Path,
     query: str,
@@ -840,9 +923,12 @@ def search_all_sources(
     ):
         return {
             "items": [],
+            "offline": not is_network_online(),
             "sources_status": {},
             "web_results": [],
         }
+
+    online = is_network_online()
 
     # Build per-source filter dicts
     local_params: dict[str, Any] = {}
@@ -883,6 +969,8 @@ def search_all_sources(
     def _run_tmdb() -> tuple[list[dict[str, Any]], dict[str, Any]]:
         if not tmdb_key:
             return [], {"active": False, "reason": "missing_key", "count": 0}
+        if not online:
+            return [], {"active": False, "reason": "offline", "offline": True, "count": 0}
         if not q and not any(tmdb_params.get(k) for k in ("year_min", "year_max", "dur_min", "dur_max", "genre", "vote_min", "person", "country")):
             return [], {"active": True, "count": 0}
         ckey = ("tmdb", q.lower(), tuple(sorted(tmdb_params.items())))
@@ -913,6 +1001,8 @@ def search_all_sources(
                 "count": 0,
                 "quota": get_omdb_quota_status(),
             }
+        if not online:
+            return [], {"active": False, "reason": "offline", "offline": True, "count": 0}
         if not q:
             return [], {"active": True, "count": 0, "quota": get_omdb_quota_status()}
         ckey = ("omdb", q.lower(), tuple(sorted(omdb_params.items())))
@@ -943,6 +1033,8 @@ def search_all_sources(
     def _run_wiki() -> tuple[list[dict[str, Any]], dict[str, Any]]:
         if not q:
             return [], {"active": True, "count": 0}
+        if not online:
+            return [], {"active": False, "reason": "offline", "offline": True, "count": 0}
         ckey = ("wikipedia", q.lower())
         hit, cached = _cache_get(ckey)
         if hit:
@@ -964,6 +1056,8 @@ def search_all_sources(
     def _run_web() -> tuple[list[dict[str, str]], dict[str, Any]]:
         if not web_enabled or not q:
             return [], {"active": web_enabled, "count": 0}
+        if not online:
+            return [], {"active": False, "reason": "offline", "offline": True, "count": 0}
         ckey = ("web", q.lower())
         hit, cached = _cache_get(ckey)
         if hit:
@@ -1019,6 +1113,7 @@ def search_all_sources(
 
     return {
         "items": unified_items,
+        "offline": not online,
         "category_counts": category_counts,
         "suggestions": suggestions,
         "web_results": web_items,
