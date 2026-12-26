@@ -250,12 +250,6 @@ body > * {
   transition: background 0.15s ease, color 0.15s ease;
 }
 .btn-link:hover { background: var(--ink-teal-soft); color: var(--ink-teal-dark); }
-.btn-link.ai-pill {
-  border-color: var(--accent-primary-border);
-  color: var(--accent-primary);
-  background: rgba(253, 232, 237, 0.72);
-}
-.btn-link.ai-pill:hover { background: var(--accent-primary); color: #ffffff; }
 
 #aiSettingsBtn {
   color: var(--ink-teal);
@@ -791,30 +785,6 @@ mark.search-highlight {
   font-size: 0.88rem;
   border-bottom: 1px dashed var(--border-light);
 }
-
-.chat-box {
-  max-height: 320px;
-  overflow-y: auto;
-  padding: 12px;
-  border-radius: 12px;
-  border: 1px solid var(--border-mid);
-  background: var(--surface-soft);
-  margin: 12px 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.chat-msg {
-  padding: 10px 14px;
-  border-radius: 12px;
-  font-size: 0.95rem;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  user-select: text;
-  -webkit-user-select: text;
-}
-.chat-msg.user { background: #dbeafe; color: #0f172a; align-self: flex-end; max-width: 85%; }
-.chat-msg.ai { background: #ffffff; border: 1px solid var(--border-light); color: #0f172a; align-self: flex-start; max-width: 95%; white-space: normal; }
 .md-body { line-height: 1.55; }
 .md-list { margin: 4px 0 6px 18px; padding: 0; }
 .md-list li { margin-bottom: 3px; }
@@ -828,7 +798,6 @@ mark.search-highlight {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.86em;
 }
-.chat-meta { font-size: 0.78rem; color: var(--muted); margin-top: 4px; }
 
 .provider-row {
   display: flex;
@@ -989,22 +958,6 @@ mark.search-highlight {
   font-size: 0.82rem;
 }
 
-.adv-provider-details {
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border-light);
-}
-.adv-provider-details summary {
-  cursor: pointer;
-  font-size: 0.88rem;
-  font-weight: 600;
-  color: var(--muted);
-  user-select: none;
-}
-.adv-provider-details summary:hover {
-  color: var(--accent-primary);
-}
-
 .update-progress-track {
   margin-top: 8px;
   width: 100%;
@@ -1018,20 +971,6 @@ mark.search-highlight {
   width: 0%;
   background: var(--accent-primary);
   transition: width 0.2s ease;
-}
-
-.chat-status-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin: -4px 0 10px;
-  padding: 8px 12px;
-  border-radius: 10px;
-  background: var(--surface-chip);
-  border: 1px solid var(--border-mid);
-  font-size: 0.88rem;
-  color: var(--text);
 }
 
 .role-badge {
@@ -1109,61 +1048,6 @@ mark.search-highlight {
   background: var(--accent-primary);
   transition: width 0.2s ease;
 }
-
-.custom-setup-select {
-  padding: 4px 8px;
-  border-radius: 7px;
-  border: 1px solid var(--border-mid);
-  background: var(--surface-soft);
-  color: var(--text);
-  font-family: inherit;
-  font-size: 0.8rem;
-  font-weight: 600;
-  max-width: 210px;
-}
-.custom-setup-section-title {
-  margin: 12px 0 6px;
-  font-size: 0.86rem;
-  font-weight: 700;
-  color: var(--muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-.chat-selected-tag {
-  font-size: 0.78rem;
-  color: var(--muted);
-  margin-top: 2px;
-}
-
-.chat-confirm-card {
-  border-left: 4px solid var(--accent-primary) !important;
-  background: var(--surface-chip) !important;
-}
-
-.chat-status-box {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-bottom: 10px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--surface-soft);
-  border: 1px solid var(--border-mid);
-}
-.chat-status-lines {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  font-size: 0.84rem;
-  color: var(--text);
-}
-.chat-status-line {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
 .status-dot {
   width: 8px;
   height: 8px;
@@ -1173,29 +1057,6 @@ mark.search-highlight {
 }
 .status-dot-ok { background: #16a34a; }
 .status-dot-warn { background: #d97706; }
-
-.setup-roles-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 10px;
-}
-.setup-role-card {
-  padding: 10px 12px;
-  border-radius: 9px;
-  border: 1px solid var(--border-light);
-  background: #ffffff;
-}
-.setup-role-title {
-  font-size: 0.85rem;
-  color: var(--text);
-  margin-bottom: 6px;
-}
-.setup-role-badges {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  align-items: center;
-}
 .role-badge.role-sql {
   background: #16a34a;
   border-color: #16a34a;
@@ -1234,138 +1095,6 @@ mark.search-highlight {
 .btn-install-soft:disabled {
   opacity: 0.5;
   cursor: not-allowed;
-}
-
-.cloud-inline-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-top: 10px;
-}
-.cloud-inline-label {
-  font-size: 0.82rem;
-  font-weight: 700;
-  color: var(--text);
-  white-space: nowrap;
-}
-.cloud-inline-select,
-.cloud-inline-input {
-  padding: 6px 10px;
-  border: 1px solid var(--border-mid);
-  border-radius: 7px;
-  background: #ffffff;
-  color: var(--text);
-  font-family: inherit;
-  font-size: 0.84rem;
-}
-.cloud-inline-select { min-width: 170px; }
-.cloud-inline-input { flex: 1; min-width: 190px; }
-
-.chat-modal-split {
-  margin: -26px -30px -24px;
-  border-radius: 18px;
-  overflow: hidden;
-}
-.chat-modal-top {
-  background: #EFE7D1;
-  padding: 26px 30px 14px;
-}
-.chat-modal-top .chat-status-box {
-  margin-bottom: 0;
-  background: rgba(255, 253, 248, 0.72);
-}
-.chat-modal-divider {
-  height: 3px;
-  width: 100%;
-  background: linear-gradient(to right, #C02A3E 50%, #0D4F4F 50%);
-}
-.chat-modal-bottom {
-  background: #FFFDF8;
-  padding: 14px 30px 24px;
-}
-.chat-section-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 0.76rem;
-  font-weight: 700;
-  letter-spacing: 0.03em;
-  color: var(--muted);
-  margin: 0 0 8px;
-}
-.chat-modal-bottom .chat-box {
-  margin-top: 0;
-  background: #f9f6ee;
-  border-color: var(--border-mid);
-}
-.chat-modal-bottom .chat-msg.ai {
-  background: #ffffff;
-  border: 1px solid #d5cab0;
-}
-.chat-modal-bottom .edit-field input {
-  background: #ffffff;
-  border-color: #c5b693;
-}
-.chat-modal-bottom .edit-field input:focus {
-  outline: none;
-  border-color: var(--ink-teal);
-}
-
-.chat-zero-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  align-items: center;
-  margin-top: 8px;
-}
-.chat-empty-zero {
-  text-align: center;
-  padding: 22px 16px;
-  margin-bottom: 10px;
-  border-radius: 10px;
-  border: 1px dashed var(--border-mid);
-  background: #f9f6ee;
-  color: var(--muted);
-  font-size: 0.88rem;
-}
-.chat-engine-badges {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  align-items: center;
-  margin-bottom: 4px;
-}
-.chat-preflight-steps {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  font-size: 0.82rem;
-  color: var(--text);
-  width: 100%;
-}
-.chat-preflight-step {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.chat-preflight-step.err {
-  color: #b91c1c;
-  font-weight: 600;
-}
-.ollama-missing-banner {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin: 0 0 10px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  background: #fffbeb;
-  border: 1px solid #fcd34d;
-  color: #92400e;
-  font-size: 0.82rem;
 }
 
 /* Modalità "Tutte le fonti" — badge sorgenti, filtri rigorosi, schede unificate */
@@ -1697,136 +1426,6 @@ mark.search-highlight {
   color: var(--ink-teal);
   font-weight: 600;
 }
-
-/* Barra "Sorgenti da interrogare" con checkbox reali dentro pill cliccabili */
-.chat-sources-bar {
-  margin-bottom: 10px;
-  padding: 6px 9px;
-  border-radius: 10px;
-  background: #FFFDF8;
-  border: 1px solid var(--border-mid);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px 6px;
-  font-size: 0.74rem;
-}
-.chat-sources-title {
-  color: var(--ink-teal-dark);
-  font-weight: 700;
-  white-space: nowrap;
-}
-.chat-src-select-all {
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--ink-teal-border);
-  background: var(--surface-soft);
-  color: var(--ink-teal);
-  font-size: 0.7rem;
-  font-weight: 700;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 0.14s ease, color 0.14s ease;
-}
-.chat-src-select-all:hover {
-  background: var(--ink-teal-soft);
-  color: var(--ink-teal-dark);
-}
-.chat-src-pill {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: #f3f4f6;
-  border: 1.5px solid #d1d5db;
-  color: #6b7280;
-  font-size: 0.72rem;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-  user-select: none;
-  -webkit-user-select: none;
-  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
-}
-.chat-src-pill input[type="checkbox"] {
-  position: absolute;
-  opacity: 0;
-  width: 0;
-  height: 0;
-  pointer-events: none;
-}
-.chat-src-box {
-  width: 12px;
-  height: 12px;
-  border-radius: 3px;
-  background: #ffffff;
-  border: 1.5px solid #9ca3af;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  transition: background 0.14s ease, border-color 0.14s ease;
-}
-.chat-src-pill.active {
-  background: #eef6f6;
-  border-color: var(--ink-teal);
-  color: var(--ink-teal-dark);
-}
-.chat-src-pill.active .chat-src-box {
-  background: var(--ink-teal);
-  border-color: var(--ink-teal);
-}
-.chat-src-pill.active .chat-src-box::after {
-  content: "";
-  width: 3.5px;
-  height: 7px;
-  border: solid #ffffff;
-  border-width: 0 2px 2px 0;
-  transform: rotate(45deg) translate(-0.5px, -0.5px);
-}
-.chat-src-pill.disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-  background: #f3f4f6;
-  border-color: #d1d5db;
-  color: #6b7280;
-}
-.chat-sources-hint {
-  margin-left: auto;
-  font-size: 0.68rem;
-  font-style: italic;
-  color: #6b7280;
-  white-space: nowrap;
-}
-.chat-context-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 100%;
-  margin: 0 0 8px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: #eef6f6;
-  border: 1.5px solid var(--ink-teal-border);
-  color: var(--ink-teal-dark);
-  font-size: 0.78rem;
-  font-weight: 600;
-}
-.chat-context-clear {
-  border: none;
-  background: transparent;
-  color: var(--accent-primary);
-  font-size: 0.95rem;
-  font-weight: 800;
-  line-height: 1;
-  cursor: pointer;
-  padding: 0 2px;
-}
-.chat-context-clear:hover {
-  color: var(--accent-primary-hover);
-}
 .did-you-mean-banner {
   display: flex;
   flex-wrap: wrap;
@@ -1863,10 +1462,4 @@ mark.search-highlight {
   text-decoration: underline;
   cursor: pointer;
   margin-left: auto;
-}
-.chat-disamb-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
 }

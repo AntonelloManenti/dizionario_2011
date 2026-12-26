@@ -132,27 +132,6 @@ class TestUnifiedSearchMatching(unittest.TestCase):
         self.assertIn({"tmdb"}, sources_sets)
         self.assertIn({"omdb"}, sources_sets)
 
-    def test_allowlist_dubious_check_and_empty_collection(self) -> None:
-        from app.main import _check_dubious_local_match, _collect_allowlisted_external_context
-
-        ext_empty = _collect_allowlisted_external_context(
-            "Solaris",
-            {"tmdb_api_key": "", "omdb_api_key": ""},
-            use_wiki=False,
-            use_tmdb=False,
-            use_omdb=False,
-            use_web=False,
-            has_native_web=False,
-            is_local=True,
-        )
-        self.assertEqual(ext_empty["labeled_text"], "")
-        self.assertEqual(ext_empty["wiki_items"], [])
-        self.assertEqual(ext_empty["tmdb_items"], [])
-
-        local_rows = [{"titolo_it": "Solaris", "anno": 1972, "regista": "Andrej Tarkovskij"}]
-        ext_dub = {"tmdb_items": [{"titolo_it": "Solaris", "anno": 2002, "regista": "Steven Soderbergh"}]}
-        self.assertTrue(_check_dubious_local_match(local_rows, ext_dub))
-
     def test_wikipedia_and_web_cinema_filters(self) -> None:
         from unittest.mock import patch
         from app.unified_search import _is_cinema_wiki_page, search_wikipedia_entries
@@ -331,10 +310,9 @@ class TestUnifiedSearchMatching(unittest.TestCase):
 
         reset_omdb_quota_state_for_tests(persist=False)
 
-    def test_offline_mode_with_and_without_local_models(self) -> None:
+    def test_offline_mode_skips_external_sources(self) -> None:
         from pathlib import Path
         from unittest.mock import patch
-        from app.main import _compute_ai_availability
         from app.unified_search import reset_network_cache_for_tests, search_all_sources
 
         reset_network_cache_for_tests(online=False)
@@ -355,24 +333,6 @@ class TestUnifiedSearchMatching(unittest.TestCase):
                 self.assertGreater(len(res["items"]), 0)
                 for src in ("tmdb", "omdb", "wikipedia", "web"):
                     self.assertEqual(res["sources_status"][src]["reason"], "offline")
-
-            # Scenario 1: offline WITH local model -> AI available
-            with_local = _compute_ai_availability(
-                {"providers": [{"id": "loc1", "kind": "local", "enabled": True}]},
-                online=False,
-            )
-            self.assertTrue(with_local["offline"])
-            self.assertTrue(with_local["ai_available"])
-            self.assertTrue(with_local["has_local_models"])
-
-            # Scenario 2: offline WITHOUT local models -> offline_no_local_models
-            no_local = _compute_ai_availability(
-                {"providers": [{"id": "cld1", "kind": "cloud", "api_key": "abc", "enabled": True}]},
-                online=False,
-            )
-            self.assertTrue(no_local["offline"])
-            self.assertFalse(no_local["ai_available"])
-            self.assertEqual(no_local["ai_unavailable_reason"], "offline_no_local_models")
         finally:
             reset_network_cache_for_tests(online=None)
 

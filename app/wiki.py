@@ -559,65 +559,6 @@ def verify_film_wikipedia(film: dict[str, Any]) -> dict[str, Any]:
         }
 
 
-def gather_online_sources_for_ai(
-    film: dict[str, Any],
-    *,
-    omdb_key: str = "",
-    tmdb_key: str = "",
-) -> dict[str, Any]:
-    """Query Wikipedia IT/EN, Wikidata, and optional OMDb/TMDB, returning live status + collected data."""
-    titolo_it = (film.get("titolo_it") or "").strip()
-    titolo_orig = (film.get("titolo_orig") or "").strip()
-    anno = film.get("anno")
-    sources_log: list[dict[str, str]] = []
-    collected: dict[str, Any] = {}
-    any_online = False
-    discovered_qid = ""
-
-    def _run_source(name: str, fn: Any) -> dict[str, Any] | None:
-        nonlocal any_online
-        try:
-            res = fn()
-            any_online = True
-            if res.get("found"):
-                sources_log.append({"source": name, "status": "trovato", "url": res.get("url", "")})
-                collected[name] = res
-            else:
-                sources_log.append({"source": name, "status": "nessun risultato", "url": res.get("url", "")})
-            return res
-        except WikiHttpError as exc:
-            any_online = True
-            sources_log.append({"source": name, "status": f"errore HTTP {exc.status_code}: {exc}", "url": ""})
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            sources_log.append({"source": name, "status": f"errore ({exc})", "url": ""})
-        except Exception as exc:
-            sources_log.append({"source": name, "status": f"errore ({exc})", "url": ""})
-        return None
-
-    it_queries = [f"{titolo_it} {anno} film".strip() if anno else f"{titolo_it} film", f"{titolo_it} film"]
-    it_res = _run_source("Wikipedia IT", lambda: _search_wikipedia_lang("it", it_queries))
-    if it_res and it_res.get("qid"):
-        discovered_qid = it_res["qid"]
-    elif not (it_res and it_res.get("found")):
-        en_base = titolo_orig or titolo_it
-        en_queries = [f"{en_base} {anno} film".strip() if anno else f"{en_base} film", f"{en_base} film"]
-        en_res = _run_source("Wikipedia EN", lambda: _search_wikipedia_lang("en", en_queries))
-        if en_res and en_res.get("qid"):
-            discovered_qid = en_res["qid"]
-
-    _run_source("Wikidata", lambda: _fetch_wikidata(titolo_orig or titolo_it, qid=discovered_qid))
-    if omdb_key.strip():
-        _run_source("OMDb", lambda: _fetch_omdb(titolo_orig or titolo_it, anno, omdb_key.strip()))
-    if tmdb_key.strip():
-        _run_source("TMDB", lambda: _fetch_tmdb(titolo_it or titolo_orig, anno, tmdb_key.strip()))
-
-    return {
-        "online": any_online,
-        "sources": sources_log,
-        "collected": collected,
-    }
-
-
 _CINEMA_QUERY_RE = re.compile(
     r"\b(?:film|cinema|cinematograf\w*|regista|registi|regia|attore|attori|attrice|attrici|movie|movies|cast|sceneggiat\w*|pellicola)\b",
     re.IGNORECASE,
@@ -635,7 +576,7 @@ def enrich_cinema_web_query(query: str) -> str:
 
 
 def search_web_for_ai(query: str, max_results: int = 4) -> list[dict[str, str]]:
-    """Lightweight web search fallback scoped to cinema for local AI models without native web search tools."""
+    """Lightweight web search fallback scoped to cinema."""
     q = enrich_cinema_web_query(query)
     if not q:
         return []
