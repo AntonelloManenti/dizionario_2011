@@ -813,6 +813,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     q,
                     settings,
                 )
+                for g in (res.get("groups") or []):
+                    g["items"] = enrich_films_with_imdb(g.get("items") or [])
                 res["web_results"] = web_items
                 res["web_status"] = web_st
                 status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
@@ -829,6 +831,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     q,
                     settings,
                 )
+                for g in (res.get("groups") or []):
+                    g["items"] = enrich_films_with_imdb(g.get("items") or [])
                 res["web_results"] = web_items
                 res["web_status"] = web_st
                 status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)

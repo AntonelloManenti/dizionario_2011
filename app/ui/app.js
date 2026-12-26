@@ -457,7 +457,7 @@ window.checkFilmStreaming = async function(itemKey, forceRefresh = false) {
   const f = currentItemsMap[itemKey];
   const panel = document.getElementById('streamingPanel');
   if (!f || !panel) return;
-  panel.innerHTML = '<div class="wiki-box">Ricerca su streaming free in corso...</div>';
+  panel.innerHTML = '<div class="streaming-status-box"><span>Ricerca su streaming free in corso...</span></div>';
   try {
     const resp = await fetch('/api/streaming/find', {
       method: 'POST',
@@ -473,7 +473,7 @@ window.checkFilmStreaming = async function(itemKey, forceRefresh = false) {
     if (res.status === 'found' && res.url) {
       const domTxt = res.domain ? ` <small style="color:#475569;">(${escHtml(res.domain)})</small>` : '';
       panel.innerHTML = `
-        <div class="wiki-box" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div class="streaming-status-box is-found">
           <span><strong>Disponibile in streaming free</strong>${domTxt}</span>
           <a class="btn-ai" style="text-decoration:none;padding:5px 12px;font-size:0.84rem;" href="${escHtml(res.url)}" target="_blank" rel="noopener">Vedi in streaming free</a>
         </div>
@@ -481,21 +481,21 @@ window.checkFilmStreaming = async function(itemKey, forceRefresh = false) {
       return;
     }
     if (res.status === 'not_found') {
-      panel.innerHTML = `<div class="wiki-box">Questo film non è presente in streaming free al momento.</div>`;
+      panel.innerHTML = `<div class="streaming-status-box"><span>Questo film non è presente in streaming free al momento.</span></div>`;
       return;
     }
     const sid = String(res.source_id || 'streamingcommunity');
     panel.innerHTML = `
-      <div class="wiki-box" style="background:#fef2f2;border-color:#fecaca;color:#991b1b;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <div class="streaming-status-box is-offline">
         <span>${escHtml(res.message || 'Sito momentaneamente offline (probabile cambio dominio in corso). Riprova più tardi.')}</span>
-        <button type="button" class="btn-outline-cream" style="padding:3px 10px;font-size:0.78rem;" onclick="openEditStreamingSource('${escHtml(sid)}')">Aggiorna link</button>
+        <button type="button" class="btn-outline-cream" style="padding:4px 10px;font-size:0.78rem;" onclick="openEditStreamingSource('${escHtml(sid)}')">Aggiorna link</button>
       </div>
     `;
   } catch {
     panel.innerHTML = `
-      <div class="wiki-box" style="background:#fef2f2;border-color:#fecaca;color:#991b1b;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <div class="streaming-status-box is-offline">
         <span>Sito momentaneamente offline (probabile cambio dominio in corso). Riprova più tardi.</span>
-        <button type="button" class="btn-outline-cream" style="padding:3px 10px;font-size:0.78rem;" onclick="openEditStreamingSource('streamingcommunity')">Aggiorna link</button>
+        <button type="button" class="btn-outline-cream" style="padding:4px 10px;font-size:0.78rem;" onclick="openEditStreamingSource('streamingcommunity')">Aggiorna link</button>
       </div>
     `;
   }
@@ -628,8 +628,7 @@ function syncSourceButtonsAndFilters() {
   // If currently on a source whose key was removed, OMDb rate-limited, or offline, fall back gracefully
   if (searchSource === 'tmdb' && (!hasTmdb || isOffline)) searchSource = isOffline ? 'local' : 'all';
   if (searchSource === 'omdb' && (!hasOmdb || isOffline || (omdbQuotaStatus && omdbQuotaStatus.rate_limited))) searchSource = isOffline ? 'local' : 'all';
-  if (searchSource === 'imdb' && !hasImdb) searchSource = isOffline ? 'local' : 'all';
-  if (searchSource === 'wiki' && isOffline) searchSource = 'local';
+  if (searchSource === 'imdb' || searchSource === 'wiki') searchSource = isOffline ? 'local' : 'all';
 
   const map = [
     [allBtn, 'all'],
@@ -691,7 +690,7 @@ function syncSourceButtonsAndFilters() {
 }
 
 window.setSearchSource = function(src) {
-  const allowed = ['all', 'local', 'tmdb', 'omdb', 'imdb', 'wiki'];
+  const allowed = ['all', 'local', 'tmdb', 'omdb'];
   searchSource = allowed.includes(src) ? src : 'all';
   syncSourceButtonsAndFilters();
 
@@ -1234,6 +1233,82 @@ window.setUnifiedSourceFilter = function(src) {
   renderUnifiedResults(lastUnifiedData, lastUnifiedQuery, false);
 };
 
+let activeUnifiedSortField = 'relevance';
+let activeUnifiedSortDir = 'desc';
+
+function getUnifiedSortScore(f) {
+  if (!f) return null;
+  if (f.imdb_rating !== null && f.imdb_rating !== undefined && f.imdb_rating !== '') {
+    const v = Number(f.imdb_rating);
+    if (Number.isFinite(v)) return v;
+  }
+  if (f.tmdb_vote !== null && f.tmdb_vote !== undefined && f.tmdb_vote !== '') {
+    const v = Number(f.tmdb_vote);
+    if (Number.isFinite(v)) return v;
+  }
+  if (f.stelle !== null && f.stelle !== undefined && f.stelle !== '') {
+    const s = Number(f.stelle);
+    if (Number.isFinite(s)) return s * 2.5;
+  }
+  return null;
+}
+
+function getUnifiedSortNumber(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function sortUnifiedItems(list, field, dir) {
+  if (!Array.isArray(list) || list.length <= 1 || !field || field === 'relevance') {
+    return list;
+  }
+  const factor = dir === 'asc' ? 1 : -1;
+  const indexed = list.map((item, idx) => ({ item, idx }));
+  indexed.sort((a, b) => {
+    let va = null;
+    let vb = null;
+    if (field === 'title') {
+      va = String(a.item.titolo_it || a.item.titolo_orig || '').trim().toLocaleLowerCase('it-IT');
+      vb = String(b.item.titolo_it || b.item.titolo_orig || '').trim().toLocaleLowerCase('it-IT');
+      if (!va && !vb) return a.idx - b.idx;
+      if (!va) return 1;
+      if (!vb) return -1;
+      const cmp = va.localeCompare(vb, 'it-IT');
+      return cmp !== 0 ? cmp * factor : a.idx - b.idx;
+    }
+    if (field === 'year') {
+      va = getUnifiedSortNumber(a.item.anno);
+      vb = getUnifiedSortNumber(b.item.anno);
+    } else if (field === 'rating') {
+      va = getUnifiedSortScore(a.item);
+      vb = getUnifiedSortScore(b.item);
+    } else if (field === 'duration') {
+      va = getUnifiedSortNumber(a.item.durata_min);
+      vb = getUnifiedSortNumber(b.item.durata_min);
+    }
+    if (va === null && vb === null) return a.idx - b.idx;
+    if (va === null) return 1;
+    if (vb === null) return -1;
+    return va !== vb ? (va - vb) * factor : a.idx - b.idx;
+  });
+  return indexed.map(x => x.item);
+}
+
+window.setUnifiedSort = function(field) {
+  const allowed = ['relevance', 'title', 'year', 'rating', 'duration'];
+  activeUnifiedSortField = allowed.includes(field) ? field : 'relevance';
+  if (activeUnifiedSortField === 'title') activeUnifiedSortDir = 'asc';
+  else if (activeUnifiedSortField !== 'relevance') activeUnifiedSortDir = 'desc';
+  if (lastUnifiedData) renderUnifiedResults(lastUnifiedData, lastUnifiedQuery, false);
+};
+
+window.toggleUnifiedSortDir = function() {
+  if (activeUnifiedSortField === 'relevance') return;
+  activeUnifiedSortDir = activeUnifiedSortDir === 'asc' ? 'desc' : 'asc';
+  if (lastUnifiedData) renderUnifiedResults(lastUnifiedData, lastUnifiedQuery, false);
+};
+
 function renderUnifiedResults(data, q, resetCategory = true) {
   if (resetCategory) {
     activeUnifiedCategory = 'all';
@@ -1279,22 +1354,25 @@ function renderUnifiedResults(data, q, resetCategory = true) {
     }
   }
 
-  // Combine Filtra sezione AND Filtra fonte locally (no backend calls)
-  const items = allItems.filter(f => {
+  // Combine Filtra sezione AND Filtra fonte locally, then apply Ordina per
+  const filteredItems = allItems.filter(f => {
     const catOk = (activeUnifiedCategory === 'all')
       || (Array.isArray(f.match_categories) && f.match_categories.includes(activeUnifiedCategory));
     const srcOk = (activeUnifiedSourceFilter === 'all')
       || (Array.isArray(f.sources) && f.sources.includes(activeUnifiedSourceFilter));
     return catOk && srcOk;
   });
+  const items = sortUnifiedItems(filteredItems, activeUnifiedSortField, activeUnifiedSortDir);
 
-  const statusChips = UNIFIED_SOURCE_ORDER.map(key => {
-    const s = st[key];
-    if (!s || !s.active) return '';
-    const countTxt = s.error ? 'errore' : String(s.count ?? 0);
-    const titleAttr = s.error ? ` title="${escHtml(s.error)}"` : '';
-    return `<span class="unified-rating-chip" style="padding:2px 8px;font-size:0.76rem;"${titleAttr}>${renderSourceBadge(key)} <span>${escHtml(countTxt)}</span></span>`;
-  }).filter(Boolean).join('');
+  const statusChips = UNIFIED_SOURCE_ORDER
+    .filter(key => key !== 'wikipedia' && key !== 'imdb')
+    .map(key => {
+      const s = st[key];
+      if (!s || !s.active) return '';
+      const countTxt = s.error ? 'errore' : String(s.count ?? 0);
+      const titleAttr = s.error ? ` title="${escHtml(s.error)}"` : '';
+      return `<span class="unified-rating-chip" style="padding:2px 8px;font-size:0.76rem;"${titleAttr}>${renderSourceBadge(key)} <span>${escHtml(countTxt)}</span></span>`;
+    }).filter(Boolean).join('');
 
   const catPillsHtml = allItems.length > 0
     ? [
@@ -1306,13 +1384,13 @@ function renderUnifiedResults(data, q, resetCategory = true) {
     : '';
 
   const activePrimarySourcesCount = UNIFIED_SOURCE_ORDER
-    .filter(sKey => sKey !== 'web' && (srcCounts[sKey] || 0) > 0)
+    .filter(sKey => sKey !== 'web' && sKey !== 'wikipedia' && sKey !== 'imdb' && (srcCounts[sKey] || 0) > 0)
     .length;
   const srcPillsHtml = (allItems.length > 0 && activePrimarySourcesCount >= 2)
     ? [
         `<button type="button" class="unified-cat-pill${activeUnifiedSourceFilter === 'all' ? ' active' : ''}" onclick="setUnifiedSourceFilter('all')">Tutte <span class="unified-cat-count">${allItems.length}</span></button>`,
         ...UNIFIED_SOURCE_ORDER
-          .filter(sKey => sKey !== 'web' && (srcCounts[sKey] || 0) > 0)
+          .filter(sKey => sKey !== 'web' && sKey !== 'wikipedia' && sKey !== 'imdb' && (srcCounts[sKey] || 0) > 0)
           .map(sKey => {
             const lbl = (SOURCE_BADGE_MAP[sKey] ? SOURCE_BADGE_MAP[sKey].label : sKey);
             return `<button type="button" class="unified-cat-pill${activeUnifiedSourceFilter === sKey ? ' active' : ''}" onclick="setUnifiedSourceFilter('${sKey}')">${escHtml(lbl)} <span class="unified-cat-count">${srcCounts[sKey]}</span></button>`;
@@ -1329,14 +1407,31 @@ function renderUnifiedResults(data, q, resetCategory = true) {
        </div>`
     : '';
 
+  const sortDirArrow = activeUnifiedSortDir === 'asc' ? '↑' : '↓';
+  const sortDirTitle = activeUnifiedSortDir === 'asc' ? 'Ordine crescente (clicca per invertire)' : 'Ordine decrescente (clicca per invertire)';
+  const sortRowHtml = allItems.length > 0
+    ? `<div class="unified-categories-row">
+         <strong style="color:var(--ink-teal-dark);">Ordina per:</strong>
+         <select id="unifiedSortSelect" class="unified-sort-select" aria-label="Ordina per" onchange="setUnifiedSort(this.value)">
+           <option value="relevance"${activeUnifiedSortField === 'relevance' ? ' selected' : ''}>Rilevanza</option>
+           <option value="title"${activeUnifiedSortField === 'title' ? ' selected' : ''}>Titolo</option>
+           <option value="year"${activeUnifiedSortField === 'year' ? ' selected' : ''}>Anno</option>
+           <option value="rating"${activeUnifiedSortField === 'rating' ? ' selected' : ''}>Voto</option>
+           <option value="duration"${activeUnifiedSortField === 'duration' ? ' selected' : ''}>Durata</option>
+         </select>
+         <button type="button" id="unifiedSortDirBtn" class="unified-sort-dir-btn" ${activeUnifiedSortField === 'relevance' ? 'disabled' : ''} title="${escHtml(sortDirTitle)}" aria-label="${escHtml(sortDirTitle)}" onclick="toggleUnifiedSortDir()">${sortDirArrow}</button>
+       </div>`
+    : '';
+
   const offlineBadgeHtml = (isOffline || data.offline)
     ? `<span class="role-badge role-best" title="${escHtml(OFFLINE_TOOLTIP)}">Offline — solo Mereghetti 2011</span>`
     : '';
-  let html = dymHtml + ((statusChips || catPillsHtml || srcPillsHtml || offlineBadgeHtml)
+  let html = dymHtml + ((statusChips || catPillsHtml || srcPillsHtml || sortRowHtml || offlineBadgeHtml)
     ? `<div class="unified-sources-summary">
          ${(statusChips || offlineBadgeHtml) ? `<div class="unified-sources-row"><strong style="color:var(--ink-teal-dark);">Fonti interrogate:</strong> ${offlineBadgeHtml}${statusChips}</div>` : ''}
          ${catPillsHtml ? `<div class="unified-categories-row"><strong style="color:var(--ink-teal-dark);">Filtra sezione:</strong> ${catPillsHtml}</div>` : ''}
          ${srcPillsHtml ? `<div class="unified-categories-row"><strong style="color:var(--ink-teal-dark);">Filtra fonte:</strong> ${srcPillsHtml}</div>` : ''}
+         ${sortRowHtml}
        </div>`
     : '');
 
@@ -1885,6 +1980,12 @@ function renderModalView(itemKey) {
     if (f.tmdb_url) extLinks.push(`<a class="btn-std" style="text-decoration:none;" href="${escHtml(f.tmdb_url)}" target="_blank" rel="noopener">TMDB</a>`);
     if (f.omdb_url) extLinks.push(`<a class="btn-std" style="text-decoration:none;" href="${escHtml(f.omdb_url)}" target="_blank" rel="noopener">IMDb</a>`);
     if (f.wiki_url) extLinks.push(`<a class="btn-std" style="text-decoration:none;" href="${escHtml(f.wiki_url)}" target="_blank" rel="noopener">Wikipedia</a>`);
+    if (f.imdb_rating) {
+      const imdbDet = formatImdbBadgeHtml(f, true);
+      if (imdbDet && !extLinks.some(l => l.includes('>IMDb<'))) {
+        extLinks.push(imdbDet);
+      }
+    }
 
     modalBody.innerHTML = `
       <div class="modal-top-actions">
@@ -1972,7 +2073,8 @@ function renderModalView(itemKey) {
       <div class="status-badges"><span class="status-pill">${sourceBadge}</span></div>
       <h2 class="modal-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
     `;
-    if (ratingText) html += `<div class="modal-stars">${escHtml(ratingText)}</div>`;
+    if (ratingText) html += `<div class="modal-stars" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span>${escHtml(ratingText)}</span>${formatImdbBadgeHtml(f, true)}</div>`;
+    else if (f.imdb_rating) html += `<div class="modal-stars">${formatImdbBadgeHtml(f, true)}</div>`;
     if (metaChips.length) html += `<div class="modal-meta">${metaChips.join(' &middot; ')}</div>`;
     if (f.regista) html += `<div class="modal-meta"><strong>Regia:</strong> ${highlight(f.regista, q)}</div>`;
     if (f.cast) html += `<div class="modal-meta"><strong>Cast:</strong> ${highlight(f.cast, q)}</div>`;
