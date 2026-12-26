@@ -56,7 +56,7 @@ class TestExporter(unittest.TestCase):
             cell.text for tbl in doc.tables for row in tbl.rows for cell in row.cells
         )
         full_text = "\n".join(p.text for p in doc.paragraphs) + "\n" + table_text
-        self.assertIn("IL MESTOLO 2011", full_text)
+        self.assertIn("MESTOLO 2011", full_text)
         self.assertIn("Trovato nel titolo (1)", full_text)
         self.assertIn("Federico Fellini", full_text)
         footer_xml = doc.sections[0].footer._element.xml

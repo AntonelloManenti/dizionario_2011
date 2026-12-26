@@ -33,11 +33,11 @@ jobs:
       - name: Inject GitHub repository for auto-updater
         shell: pwsh
         run: |
-          (Get-Content app/updater.py) -replace '<owner>/dizionario_2011', '${{ github.repository }}' | Set-Content app/updater.py -Encoding UTF8
+          (Get-Content app/updater.py) -replace '<owner>/mestolo-2011', '${{ github.repository }}' | Set-Content app/updater.py -Encoding UTF8
 
       - name: Build Windows x64 executable
         run: |
-          pyinstaller --noconfirm --windowed --onedir --name "Il Mestolo 2011" `
+          pyinstaller --noconfirm --windowed --onedir --name "Mestolo 2011" `
             --icon assets/icon.ico `
             --hidden-import certifi `
             --collect-data certifi `
@@ -53,12 +53,12 @@ jobs:
           if (-not $ver -or $ver -eq "main" -or $ver -eq "dev") { $ver = "0.1.0" }
           $iss = @"
           [Setup]
-          AppName=Il Mestolo 2011
+          AppName=Mestolo 2011
           AppVersion=$ver
-          DefaultDirName={autopf}\Il Mestolo 2011
-          DefaultGroupName=Il Mestolo 2011
+          DefaultDirName={autopf}\Mestolo 2011
+          DefaultGroupName=Mestolo 2011
           OutputDir=dist
-          OutputBaseFilename=dizionario_2011-windows-x64-setup
+          OutputBaseFilename=mestolo-2011-windows-x64-setup
           SetupIconFile=assets\icon.ico
           Compression=lzma
           SolidCompression=yes
@@ -68,14 +68,14 @@ jobs:
           RestartApplications=yes
 
           [Files]
-          Source: "dist\Il Mestolo 2011\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+          Source: "dist\Mestolo 2011\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
           [Icons]
-          Name: "{group}\Il Mestolo 2011"; Filename: "{app}\Il Mestolo 2011.exe"
-          Name: "{autodesktop}\Il Mestolo 2011"; Filename: "{app}\Il Mestolo 2011.exe"; Check: ShouldCreateDesktopIcon
+          Name: "{group}\Mestolo 2011"; Filename: "{app}\Mestolo 2011.exe"
+          Name: "{autodesktop}\Mestolo 2011"; Filename: "{app}\Mestolo 2011.exe"; Check: ShouldCreateDesktopIcon
 
           [Run]
-          Filename: "{app}\Il Mestolo 2011.exe"; Description: "Avvia Il Mestolo 2011"; Flags: nowait postinstall runasoriginaluser; Check: ShouldRelaunch
+          Filename: "{app}\Mestolo 2011.exe"; Description: "Avvia Mestolo 2011"; Flags: nowait postinstall runasoriginaluser; Check: ShouldRelaunch
 
           [Code]
           var
@@ -84,9 +84,9 @@ jobs:
           function InitializeSetup(): Boolean;
           begin
             WasAlreadyInstalled :=
-              FileExists(ExpandConstant('{autopf}\Il Mestolo 2011\Il Mestolo 2011.exe'))
-              or RegKeyExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Il Mestolo 2011_is1')
-              or RegKeyExists(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Il Mestolo 2011_is1');
+              FileExists(ExpandConstant('{autopf}\Mestolo 2011\Mestolo 2011.exe'))
+              or RegKeyExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Mestolo 2011_is1')
+              or RegKeyExists(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Mestolo 2011_is1');
             Result := True;
           end;
 
@@ -113,13 +113,13 @@ jobs:
         run: |
           [IO.File]::WriteAllBytes("cert.pfx", [Convert]::FromBase64String($env:WINDOWS_CERT_PFX))
           $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Select-Object -Last 1
-          & $signtool.FullName sign /f cert.pfx /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 dist\dizionario_2011-windows-x64-setup.exe
+          & $signtool.FullName sign /f cert.pfx /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 dist\mestolo-2011-windows-x64-setup.exe
           Remove-Item cert.pfx
 
       - uses: actions/upload-artifact@v4
         with:
-          name: dizionario_2011-windows-x64
-          path: dist/dizionario_2011-windows-x64-setup.exe
+          name: mestolo-2011-windows-x64
+          path: dist/mestolo-2011-windows-x64-setup.exe
 
   build-macos:
     runs-on: macos-15
@@ -138,12 +138,12 @@ jobs:
 
       - name: Inject GitHub repository for auto-updater
         run: |
-          python3 -c "p='app/updater.py'; s=open(p).read().replace('<owner>/dizionario_2011', '${{ github.repository }}'); open(p,'w').write(s)"
+          python3 -c "p='app/updater.py'; s=open(p).read().replace('<owner>/mestolo-2011', '${{ github.repository }}'); open(p,'w').write(s)"
 
       - name: Build macOS arm64 (M4) app
         run: |
           pyinstaller --noconfirm --windowed --onedir --target-architecture arm64 \
-            --name "Il Mestolo 2011" \
+            --name "Mestolo 2011" \
             --icon assets/icon.icns \
             --hidden-import certifi \
             --collect-data certifi \
@@ -151,7 +151,7 @@ jobs:
             --add-data "assets/icon.png:assets" \
             --add-data "data/db/mereghetti_full.db:data/db" \
             app/main.py
-          find "dist/Il Mestolo 2011.app" -name "cacert.pem" | grep -q .
+          find "dist/Mestolo 2011.app" -name "cacert.pem" | grep -q .
 
       - name: Optional macOS code signing
         if: env.APPLE_CERTIFICATE != ''
@@ -166,20 +166,20 @@ jobs:
           security unlock-keychain -p actions build.keychain
           security import cert.p12 -k build.keychain -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k actions build.keychain
-          codesign --deep --force --options runtime --sign "$APPLE_SIGNING_IDENTITY" "dist/Il Mestolo 2011.app"
+          codesign --deep --force --options runtime --sign "$APPLE_SIGNING_IDENTITY" "dist/Mestolo 2011.app"
           rm -f cert.p12
 
       - name: Package .dmg
         run: |
           mkdir -p dmg_stage
-          cp -R "dist/Il Mestolo 2011.app" dmg_stage/
+          cp -R "dist/Mestolo 2011.app" dmg_stage/
           ln -s /Applications dmg_stage/Applications
-          hdiutil create -volname "Il Mestolo 2011" -srcfolder dmg_stage -ov -format UDZO dist/dizionario_2011-macos-arm64.dmg
+          hdiutil create -volname "Mestolo 2011" -srcfolder dmg_stage -ov -format UDZO dist/mestolo-2011-macos-arm64.dmg
 
       - uses: actions/upload-artifact@v4
         with:
-          name: dizionario_2011-macos-arm64
-          path: dist/dizionario_2011-macos-arm64.dmg
+          name: mestolo-2011-macos-arm64
+          path: dist/mestolo-2011-macos-arm64.dmg
 
   release:
     needs: [build-windows, build-macos]
@@ -202,8 +202,8 @@ jobs:
           repo = os.environ["GITHUB_REPOSITORY"]
           base_url = f"https://github.com/{repo}/releases/download/{tag}"
 
-          win_file = "artifacts/dizionario_2011-windows-x64/dizionario_2011-windows-x64-setup.exe"
-          mac_file = "artifacts/dizionario_2011-macos-arm64/dizionario_2011-macos-arm64.dmg"
+          win_file = "artifacts/mestolo-2011-windows-x64/mestolo-2011-windows-x64-setup.exe"
+          mac_file = "artifacts/mestolo-2011-macos-arm64/mestolo-2011-macos-arm64.dmg"
 
           def sha256_of(path):
               assert os.path.isfile(path) and os.path.getsize(path) > 0, f"File mancante o vuoto: {path}"
@@ -215,15 +215,15 @@ jobs:
 
           manifest = {
               "version": version,
-              "notes": f"Release {tag} di dizionario_2011",
+              "notes": f"Release {tag} di mestolo-2011",
               "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "platforms": {
                   "windows-x86_64": {
-                      "url": f"{base_url}/dizionario_2011-windows-x64-setup.exe",
+                      "url": f"{base_url}/mestolo-2011-windows-x64-setup.exe",
                       "sha256": sha256_of(win_file),
                   },
                   "macos-aarch64": {
-                      "url": f"{base_url}/dizionario_2011-macos-arm64.dmg",
+                      "url": f"{base_url}/mestolo-2011-macos-arm64.dmg",
                       "sha256": sha256_of(mac_file),
                   },
               },
@@ -236,6 +236,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            artifacts/dizionario_2011-windows-x64/dizionario_2011-windows-x64-setup.exe
-            artifacts/dizionario_2011-macos-arm64/dizionario_2011-macos-arm64.dmg
+            artifacts/mestolo-2011-windows-x64/mestolo-2011-windows-x64-setup.exe
+            artifacts/mestolo-2011-macos-arm64/mestolo-2011-macos-arm64.dmg
             artifacts/latest.json

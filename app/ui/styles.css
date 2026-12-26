@@ -1565,7 +1565,7 @@ mark.search-highlight {
   cursor: pointer;
 }
 .unified-card.is-dubious {
-  border-left-color: #d97706;
+  border-left-color: var(--ink-teal);
 }
 .unified-card-layout {
   display: flex;

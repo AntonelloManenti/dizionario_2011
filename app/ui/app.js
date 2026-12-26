@@ -1237,6 +1237,27 @@ const UNIFIED_CATEGORY_LABELS = {
   altro: 'Altro',
 };
 const UNIFIED_CATEGORY_ORDER = ['titolo', 'regista', 'cast', 'recensione', 'trama', 'altro'];
+const UNIFIED_CATEGORY_COLORS = Object.freeze({
+  titolo: '#1d4ed8',
+  regista: '#0f766e',
+  cast: '#b45309',
+  recensione: '#be123c',
+  trama: '#6d28d9',
+  altro: '#115e63',
+});
+
+function getUnifiedCardBorderColor(f, activeCat) {
+  if (activeCat && activeCat !== 'all' && UNIFIED_CATEGORY_COLORS[activeCat]) {
+    return UNIFIED_CATEGORY_COLORS[activeCat];
+  }
+  const cats = Array.isArray(f && f.match_categories) ? f.match_categories : [];
+  for (const cat of UNIFIED_CATEGORY_ORDER) {
+    if (cats.includes(cat) && UNIFIED_CATEGORY_COLORS[cat]) {
+      return UNIFIED_CATEGORY_COLORS[cat];
+    }
+  }
+  return '#115e63';
+}
 const UNIFIED_SOURCE_ORDER = ['local', 'tmdb', 'omdb', 'wikipedia', 'web'];
 let activeUnifiedCategory = 'all';
 let activeUnifiedSourceFilter = 'all';
@@ -1553,8 +1574,9 @@ function renderUnifiedResults(data, q, resetCategory = true) {
          </div>`
       : '';
 
+    const borderColor = getUnifiedCardBorderColor(f, activeUnifiedCategory);
     html += `
-      <article class="card unified-card${isDubious ? ' is-dubious' : ''}" onclick="openCardFromList('${key}')">
+      <article class="card unified-card${isDubious ? ' is-dubious' : ''}" style="border-left-color:${borderColor};" onclick="openCardFromList('${key}')">
         <div class="unified-card-layout">
           ${posterHtml}
           <div class="unified-card-main">
@@ -5744,7 +5766,7 @@ function renderApiKeyCardHtml(kind, context = 'settings') {
           <li><strong>Apri le impostazioni:</strong> clicca sul tuo avatar in alto a destra e seleziona <em>Impostazioni</em>.</li>
           <li><strong>Vai alla sezione API:</strong> nel menu a sinistra clicca su <em>API</em>.</li>
           <li><strong>Richiedi la chiave:</strong> clicca su <em>Crea</em> (o <em>Richiedi una chiave</em>) e scegli l'opzione <em>Developer</em> (uso personale/non commerciale).</li>
-          <li><strong>Compila il modulo:</strong> accetta i termini, indica <em>Desktop Application</em> / <em>Personal Project</em>, inserisci <code>Il Mestolo 2011</code> come nome app, <code>http://localhost</code> come URL e una breve descrizione.</li>
+          <li><strong>Compila il modulo:</strong> accetta i termini, indica <em>Desktop Application</em> / <em>Personal Project</em>, inserisci <code>Mestolo 2011</code> come nome app, <code>http://localhost</code> come URL e una breve descrizione.</li>
           <li><strong>Copia la chiave:</strong> copia la <strong>API Key</strong> (32 caratteri, non il Read Access Token) e incollala nel campo qui sopra.</li>
         </ol>
       </div>
@@ -6082,7 +6104,7 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
   } else if (activeSettingsTab === 'updates') {
     tabBody = `
       <div class="sub-panel">
-        <h3>Aggiornamenti Il Mestolo 2011 (v${escHtml(currentAppVersion)})</h3>
+        <h3>Aggiornamenti Mestolo 2011 (v${escHtml(currentAppVersion)})</h3>
         <p style="font-size:0.86rem;color:#475569;margin:0 0 10px;">
           Controllo automatico all'avvio tramite GitHub Releases (aggiorna solo i binari, preservando <code>mereghetti_full.db</code>).
         </p>
@@ -6097,14 +6119,14 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
       <div class="sub-panel">
         <h3>Sistema / Disinstallazione</h3>
         <p style="font-size:0.88rem;color:#475569;margin:0 0 10px;">
-          Avvia la rimozione di <strong>Il Mestolo 2011</strong> dal sistema (uninstaller su Windows / spostamento nel Cestino su macOS).
+          Avvia la rimozione di <strong>Mestolo 2011</strong> dal sistema (uninstaller su Windows / spostamento nel Cestino su macOS).
         </p>
         <label style="display:flex;gap:8px;align-items:center;margin-bottom:12px;font-size:0.92rem;">
           <input type="checkbox" id="uninstallKeepDb" />
           Mantieni il database locale modificato (<code>mereghetti_full.db</code>)
         </label>
         <div id="uninstallConfirmBox">
-          <button type="button" class="btn-danger" onclick="promptUninstallConfirm()">Disinstalla Il Mestolo 2011</button>
+          <button type="button" class="btn-danger" onclick="promptUninstallConfirm()">Disinstalla Mestolo 2011</button>
         </div>
       </div>
     `;
@@ -6142,7 +6164,7 @@ window.promptUninstallConfirm = function() {
     ? 'Il tuo database locale <strong>mereghetti_full.db verrà conservato</strong>.'
     : '<strong>Attenzione:</strong> verranno rimossi anche i dati locali e le modifiche al database.';
   box.innerHTML = `
-    <p style="font-size:0.9rem;color:#b91c1c;margin:0 0 10px;">Confermi la disinstallazione di Il Mestolo 2011? ${note}</p>
+    <p style="font-size:0.9rem;color:#b91c1c;margin:0 0 10px;">Confermi la disinstallazione di Mestolo 2011? ${note}</p>
     <button type="button" class="btn-cancel" onclick="openAiSettings('system')">Annulla</button>
     <button type="button" class="btn-danger" style="margin-left:8px;" onclick="executeUninstall(${keepDb})">Conferma disinstallazione</button>
   `;
