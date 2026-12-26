@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -21,110 +22,150 @@ LOCAL_ENGINE_SPECS: list[dict[str, Any]] = [
         "id": "ollama",
         "engine": "ollama",
         "label": "Ollama",
+        "category": "runtime",
         "url": "http://127.0.0.1:11434",
         "bin_names": ("ollama",),
         "can_pull": True,
         "can_autostart": True,
         "ram_status_endpoint": "/api/ps",
+        "download_url": "https://ollama.com/download",
+        "min_ram_gb": 5.5,
+        "requires_gpu": False,
         "priority": 1,
     },
     {
         "id": "lmstudio",
         "engine": "openai_compat",
         "label": "LM Studio",
+        "category": "runtime",
         "url": "http://127.0.0.1:1234",
         "bin_names": ("lms",),
         "can_pull": False,
         "can_autostart": True,
         "ram_status_endpoint": "",
+        "download_url": "https://lmstudio.ai",
+        "min_ram_gb": 5.5,
+        "requires_gpu": False,
         "priority": 2,
     },
     {
         "id": "colibri",
         "engine": "openai_compat",
         "label": "Colibri",
+        "category": "runtime",
         "url": "http://127.0.0.1:8000",
         "bin_names": ("colibri",),
         "can_pull": False,
         "can_autostart": False,
         "ram_status_endpoint": "",
+        "download_url": "https://github.com/JustVugg/colibri",
+        "min_ram_gb": 16.0,
+        "requires_gpu": True,
         "priority": 3,
     },
     {
         "id": "vllm",
         "engine": "openai_compat",
         "label": "vLLM",
+        "category": "runtime",
         "url": "http://127.0.0.1:8000",
         "bin_names": ("vllm",),
         "can_pull": False,
         "can_autostart": False,
         "ram_status_endpoint": "",
+        "download_url": "https://docs.vllm.ai/en/latest/getting_started/installation.html",
+        "min_ram_gb": 16.0,
+        "requires_gpu": True,
         "priority": 3,
     },
     {
         "id": "jan",
         "engine": "openai_compat",
         "label": "Jan",
+        "category": "app_harness",
         "url": "http://127.0.0.1:1337",
         "bin_names": ("jan",),
         "can_pull": False,
         "can_autostart": False,
         "ram_status_endpoint": "",
+        "download_url": "https://jan.ai",
+        "min_ram_gb": 5.5,
+        "requires_gpu": False,
         "priority": 3,
     },
     {
         "id": "koboldcpp",
         "engine": "openai_compat",
         "label": "KoboldCpp",
+        "category": "runtime",
         "url": "http://127.0.0.1:5001",
         "bin_names": ("koboldcpp",),
         "can_pull": False,
         "can_autostart": False,
         "ram_status_endpoint": "",
+        "download_url": "https://github.com/LostRuins/koboldcpp/releases",
+        "min_ram_gb": 5.5,
+        "requires_gpu": False,
         "priority": 3,
     },
     {
         "id": "oobabooga",
         "engine": "openai_compat",
         "label": "Text Gen WebUI",
+        "category": "app_harness",
         "url": "http://127.0.0.1:5000",
         "bin_names": (),
         "can_pull": False,
         "can_autostart": False,
         "ram_status_endpoint": "",
+        "download_url": "https://github.com/oobabooga/text-generation-webui",
+        "min_ram_gb": 12.0,
+        "requires_gpu": False,
         "priority": 3,
     },
     {
         "id": "localai",
         "engine": "openai_compat",
         "label": "LocalAI",
+        "category": "app_harness",
         "url": "http://127.0.0.1:8080",
         "bin_names": ("local-ai", "localai"),
         "can_pull": False,
         "can_autostart": False,
         "ram_status_endpoint": "",
+        "download_url": "https://localai.io",
+        "min_ram_gb": 8.0,
+        "requires_gpu": False,
         "priority": 3,
     },
     {
         "id": "gpt4all",
         "engine": "openai_compat",
         "label": "GPT4All",
+        "category": "app_harness",
         "url": "http://127.0.0.1:4891",
         "bin_names": ("gpt4all",),
         "can_pull": False,
         "can_autostart": False,
         "ram_status_endpoint": "",
+        "download_url": "https://gpt4all.io",
+        "min_ram_gb": 5.5,
+        "requires_gpu": False,
         "priority": 3,
     },
     {
         "id": "llamacpp_server",
         "engine": "openai_compat",
         "label": "llama.cpp server",
+        "category": "runtime",
         "url": "http://127.0.0.1:8080",
         "bin_names": ("llama-server",),
         "can_pull": False,
         "can_autostart": False,
         "ram_status_endpoint": "",
+        "download_url": "https://github.com/ggerganov/llama.cpp/releases",
+        "min_ram_gb": 5.5,
+        "requires_gpu": False,
         "priority": 3,
     },
 ]
@@ -133,6 +174,29 @@ DEFAULT_LOCAL_ENDPOINTS = [
     {"id": s["id"], "engine": s["engine"], "label": s["label"], "url": s["url"]}
     for s in LOCAL_ENGINE_SPECS
 ]
+
+
+def evaluate_engine_compatibility(spec: dict[str, Any], hw: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Evaluate whether a local runtime/harness is recommended, heavy, or not recommended on this hardware."""
+    total_ram = float((hw or {}).get("total_ram_gb") or 0.0)
+    gpu_name = str((hw or {}).get("gpu_name") or "").lower()
+    unified = bool((hw or {}).get("unified_memory"))
+    has_gpu = unified or (bool(gpu_name) and "cpu-only" not in gpu_name)
+    min_ram = float(spec.get("min_ram_gb") or 5.5)
+    requires_gpu = bool(spec.get("requires_gpu", False))
+
+    if total_ram <= 0:
+        return {"hw_compatible": True, "hw_status": "recommended", "hw_reason": ""}
+
+    if requires_gpu and (not has_gpu or total_ram < min_ram):
+        reason = f"Richiede GPU o >= {min_ram:.0f} GB RAM (rilevati {total_ram:.0f} GB" + (", CPU-only)" if not has_gpu else ")")
+        return {"hw_compatible": False, "hw_status": "not_recommended", "hw_reason": reason}
+
+    if total_ram < min_ram:
+        reason = f"Consiglia >= {min_ram:.0f} GB RAM (rilevati {total_ram:.0f} GB — possibile lentezza)"
+        return {"hw_compatible": True, "hw_status": "heavy", "hw_reason": reason}
+
+    return {"hw_compatible": True, "hw_status": "recommended", "hw_reason": ""}
 
 
 def _get_engine_candidate_paths(engine_id: str) -> tuple[list[Path], list[Path], list[Path]]:
@@ -260,6 +324,7 @@ def _scan_lmstudio_disk_models(base_url: str, model_dirs: list[str]) -> list[dic
                 out.append(
                     {
                         "id": f"local:lmstudio:{model_name}",
+                        "category": "model",
                         "name": f"LM Studio ({model_name})",
                         "kind": "local",
                         "engine": "openai_compat",
@@ -372,11 +437,134 @@ def _probe_openai_compat_models(tid: str, base_url: str, timeout: float = 0.6) -
     return False, []
 
 
+def _has_python_module(*module_names: str) -> bool:
+    for name in module_names:
+        try:
+            if name and importlib.util.find_spec(name) is not None:
+                return True
+        except (ImportError, ValueError):
+            continue
+    return False
+
+
+def _detect_tesseract_binary() -> str:
+    found = shutil.which("tesseract")
+    if found:
+        return found
+    candidates: list[Path] = []
+    if sys.platform == "darwin":
+        candidates = [Path("/opt/homebrew/bin/tesseract"), Path("/usr/local/bin/tesseract")]
+    elif sys.platform == "win32":
+        pf = Path(os.environ.get("ProgramFiles") or (Path.home() / "Programs"))
+        candidates = [pf / "Tesseract-OCR" / "tesseract.exe"]
+    for p in candidates:
+        try:
+            if p.is_file():
+                return str(p)
+        except OSError:
+            continue
+    return ""
+
+
+def _build_extra_category_entries(
+    settings: dict[str, Any] | None,
+    hw_data: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Build lightweight status entries for tool_extractor, rag_mcp, and cloud categories."""
+    out: list[dict[str, Any]] = []
+
+    def _add(
+        eid: str,
+        label: str,
+        category: str,
+        installed: bool,
+        reachable: bool,
+        download_url: str,
+        min_ram_gb: float = 0.0,
+        requires_gpu: bool = False,
+        url: str = "",
+        model_count: int = 0,
+    ) -> None:
+        compat = evaluate_engine_compatibility({"min_ram_gb": min_ram_gb, "requires_gpu": requires_gpu}, hw_data)
+        state = "listening" if reachable else ("stopped" if installed else "missing")
+        out.append(
+            {
+                "id": eid,
+                "label": label,
+                "category": category,
+                "engine": category,
+                "url": url,
+                "reachable": reachable,
+                "installed": installed,
+                "bin_path": url if installed else "",
+                "app_path": "",
+                "state": state,
+                "model_count": model_count,
+                "can_pull": False,
+                "can_autostart": False,
+                "ram_status_endpoint": "",
+                "ram_supported": False,
+                "running_models": [],
+                "download_url": download_url,
+                "hw_compatible": compat["hw_compatible"],
+                "hw_status": compat["hw_status"],
+                "hw_reason": compat["hw_reason"],
+                "priority": 4,
+            }
+        )
+
+    # 4. tool_extractor
+    tess_bin = _detect_tesseract_binary()
+    _add("tesseract", "Tesseract OCR", "tool_extractor", bool(tess_bin), bool(tess_bin), "https://github.com/tesseract-ocr/tesseract", 2.0, url=tess_bin)
+    has_rapidocr = _has_python_module("rapidocr_onnxruntime")
+    _add("rapidocr", "RapidOCR (ONNX)", "tool_extractor", has_rapidocr, has_rapidocr, "https://pypi.org/project/rapidocr-onnxruntime/", 4.0)
+    has_docling = _has_python_module("docling")
+    _add("docling", "Docling", "tool_extractor", has_docling, has_docling, "https://github.com/DS4SD/docling", 8.0)
+    has_ddgs = _has_python_module("ddgs", "duckduckgo_search")
+    _add("ddgs", "DuckDuckGo Search (ddgs)", "tool_extractor", has_ddgs, has_ddgs, "https://pypi.org/project/ddgs/", 1.0)
+    _add("wikipedia_api", "Wikipedia API", "tool_extractor", True, True, "https://www.mediawiki.org/wiki/API:Main_page", 0.0)
+    has_trafilatura = _has_python_module("trafilatura")
+    _add("trafilatura", "trafilatura", "tool_extractor", has_trafilatura, has_trafilatura, "https://pypi.org/project/trafilatura/", 2.0)
+
+    # 5. rag_mcp
+    _add("sqlite_fts5", "SQLite FTS5", "rag_mcp", True, True, "https://www.sqlite.org/fts5.html", 0.0)
+    has_mcp = _has_python_module("mcp") or bool(shutil.which("coli"))
+    _add("mcp_connector", "Connettori MCP", "rag_mcp", has_mcp, has_mcp, "https://modelcontextprotocol.io", 2.0)
+
+    # 6. cloud
+    providers = (settings or {}).get("providers") or []
+    cloud_specs = [
+        ("cloud:gemini", "Gemini (Google)", "https://aistudio.google.com/apikey", lambda p: p.get("engine") == "gemini"),
+        (
+            "cloud:openai",
+            "OpenAI (ChatGPT)",
+            "https://platform.openai.com/api-keys",
+            lambda p: (p.get("engine") in ("openai", "openai_compat")) and ("openai" in str(p.get("endpoint") or p.get("name") or p.get("id") or "").lower()),
+        ),
+        ("cloud:anthropic", "Claude (Anthropic)", "https://console.anthropic.com/", lambda p: p.get("engine") == "anthropic"),
+    ]
+    for cid, clabel, curl, matcher in cloud_specs:
+        matches = [p for p in providers if p.get("kind") != "local" and str(p.get("api_key") or "").strip() and matcher(p)]
+        configured = len(matches) > 0
+        _add(cid, clabel, "cloud", configured, configured, curl, 0.0, model_count=len(matches))
+
+    return out
+
+
 def discover_local_environment(
     endpoints: list[dict[str, Any]] | None = None,
     settings: dict[str, Any] | None = None,
+    hardware: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Query local AI runtimes (Ollama, LM Studio, Colibri, vLLM, Jan, KoboldCpp, oobabooga, LocalAI, GPT4All, llama.cpp) without loading models."""
+    hw_data = hardware
+    if hw_data is None:
+        try:
+            from app.ai.hardware import detect_hardware
+
+            hw_data = detect_hardware()
+        except Exception:
+            hw_data = {}
     targets = _build_local_targets(endpoints, settings)
     discovered: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -421,6 +609,7 @@ def discover_local_environment(
                     discovered.append(
                         {
                             "id": mid,
+                            "category": "model",
                             "name": f"Ollama ({name})",
                             "kind": "local",
                             "engine": "ollama",
@@ -460,6 +649,7 @@ def discover_local_environment(
                         discovered.append(
                             {
                                 "id": mid,
+                                "category": "model",
                                 "name": f"{label} ({raw_id})",
                                 "kind": "local",
                                 "engine": "openai_compat",
@@ -482,10 +672,12 @@ def discover_local_environment(
                 discovered.append(dm)
 
         state = "listening" if reachable else ("stopped" if installed else "missing")
+        compat = evaluate_engine_compatibility(target, hw_data)
         engines_status.append(
             {
                 "id": tid,
                 "label": label,
+                "category": str(target.get("category") or "runtime"),
                 "engine": engine,
                 "url": base_url,
                 "reachable": reachable,
@@ -499,6 +691,10 @@ def discover_local_environment(
                 "ram_status_endpoint": str(target.get("ram_status_endpoint", "")),
                 "ram_supported": ram_supported,
                 "running_models": running_models_for_engine,
+                "download_url": str(target.get("download_url", "")),
+                "hw_compatible": compat["hw_compatible"],
+                "hw_status": compat["hw_status"],
+                "hw_reason": compat["hw_reason"],
                 "priority": int(target.get("priority", 3)),
             }
         )
@@ -509,14 +705,18 @@ def discover_local_environment(
     for sm in standalone_models:
         if sm["id"] not in seen_ids:
             seen_ids.add(sm["id"])
+            sm["category"] = "model"
             sm["role"] = _infer_model_role(sm["model"])
             sm["in_ram"] = False
             discovered.append(sm)
     has_llama_bin = bool(llama_bin)
+    llama_spec = {"min_ram_gb": 5.5, "requires_gpu": False}
+    llama_compat = evaluate_engine_compatibility(llama_spec, hw_data)
     engines_status.append(
         {
             "id": "llama_cpp",
             "label": "Standalone llama.cpp (GGUF)",
+            "category": "runtime",
             "engine": "llama_cpp",
             "url": llama_bin or "",
             "reachable": has_llama_bin,
@@ -528,9 +728,15 @@ def discover_local_environment(
             "ram_status_endpoint": "",
             "ram_supported": False,
             "running_models": [],
+            "download_url": "https://github.com/ggerganov/llama.cpp/releases",
+            "hw_compatible": llama_compat["hw_compatible"],
+            "hw_status": llama_compat["hw_status"],
+            "hw_reason": llama_compat["hw_reason"],
             "priority": 3,
         }
     )
+
+    engines_status.extend(_build_extra_category_entries(settings, hw_data))
 
     return {"models": discovered, "engines": engines_status}
 

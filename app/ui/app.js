@@ -3771,54 +3771,98 @@ function getLocalModelRamBadgeHtml(p) {
   return '<span class="role-badge role-fallback">Stato RAM n/d</span>';
 }
 
+function renderEngineCategoryRowsHtml(items) {
+  if (!items.length) return '<div style="font-size:0.8rem;color:#64748b;">Nessuna voce rilevata.</div>';
+  return items.map(e => {
+    const state = e.state || (e.reachable ? 'listening' : (e.installed ? 'stopped' : 'missing'));
+    const stateBadge = state === 'listening'
+      ? `<span class="role-badge role-ok">Attivo · ${Number(e.model_count || 0)} modelli</span>`
+      : (state === 'stopped'
+          ? `<span class="role-badge role-best">Installato ma spento</span>`
+          : `<span class="role-badge role-fallback">Non installato</span>`);
+    let actionHtml = '';
+    if (state === 'missing') {
+      if (e.hw_status === 'not_recommended' || e.hw_compatible === false) {
+        const reason = e.hw_reason || 'Risorse hardware insufficienti';
+        actionHtml = `<span class="role-badge role-err" title="${escHtml(reason)}">Non consigliato su questo hardware</span>`;
+      } else if (e.download_url) {
+        const heavyNote = e.hw_status === 'heavy'
+          ? `<span class="role-badge role-best" title="${escHtml(e.hw_reason || 'Può risultare lento')}">Pesante</span>`
+          : '';
+        actionHtml = `${heavyNote}<a class="btn-outline-cream" style="text-decoration:none;padding:2px 8px;font-size:0.76rem;" href="${escHtml(e.download_url)}" target="_blank" rel="noopener">Scarica / Installa</a>`;
+      }
+    }
+    return `
+      <div class="provider-row" style="padding:5px 8px;margin-bottom:4px;">
+        <span style="font-size:0.82rem;"><strong>${escHtml(e.label)}</strong></span>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          ${stateBadge}
+          ${actionHtml}
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
 function renderDetectedModelsHtml(enginesHtml) {
   const allProviders = appSettings.providers || [];
   const localModels = allProviders.filter(p => p.kind === 'local');
-  const cloudModels = allProviders.filter(p => p.kind !== 'local' && String(p.api_key || '').trim());
+  const allEngines = Array.isArray(localEnginesStatus) ? localEnginesStatus : [];
 
-  const cloudByEngine = {};
-  cloudModels.forEach(p => {
-    const key = (p.engine || p.name || 'cloud').toLowerCase();
-    if (!cloudByEngine[key]) {
-      const shortName = String(p.name || p.engine || 'Cloud').replace(/\s*\([^)]*\)\s*/g, '').trim();
-      cloudByEngine[key] = { label: shortName, count: 0 };
-    }
-    cloudByEngine[key].count += 1;
-  });
-  const cloudBadgesHtml = Object.values(cloudByEngine).length
-    ? Object.values(cloudByEngine)
-        .map(c => `<span class="role-badge role-ok">Cloud: ${escHtml(c.label)} (${c.count})</span>`)
-        .join(' ')
-    : '<span class="role-badge role-fallback">Cloud: Nessuna chiave attiva</span>';
+  const runtimes = allEngines.filter(e => (e.category || 'runtime') === 'runtime');
+  const harnesses = allEngines.filter(e => e.category === 'app_harness');
+  const tools = allEngines.filter(e => e.category === 'tool_extractor');
+  const ragMcp = allEngines.filter(e => e.category === 'rag_mcp');
+  const cloudEntries = allEngines.filter(e => e.category === 'cloud');
 
-  const localModelsRowsHtml = localModels.length
-    ? localModels.map(p => `
+  const cloudRowsHtml = cloudEntries.length
+    ? cloudEntries.map(c => {
+        const configured = Boolean(c.installed || c.reachable);
+        const badge = configured
+          ? `<span class="role-badge role-ok">Chiave API configurata (${Number(c.model_count || 0)})</span>`
+          : `<span class="role-badge role-fallback">Non configurata</span>`;
+        const btn = configured
+          ? ''
+          : `<button type="button" class="btn-outline-cream" style="padding:2px 8px;font-size:0.76rem;" onclick="openCloudKeySettings()">Configura</button>`;
+        return `
+          <div class="provider-row" style="padding:5px 8px;margin-bottom:4px;">
+            <span style="font-size:0.82rem;"><strong>${escHtml(c.label)}</strong></span>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">${badge}${btn}</div>
+          </div>
+        `;
+      }).join('')
+    : '<div style="font-size:0.8rem;color:#64748b;">Nessun provider cloud rilevato.</div>';
+
+  const discOnlyLocal = (discoveredLocalModels || []).filter(d => !localModels.some(p => p.id === d.id));
+  const combinedLocal = [...localModels, ...discOnlyLocal];
+  const localModelsRowsHtml = combinedLocal.length
+    ? combinedLocal.map(p => `
         <div class="provider-row" style="padding:5px 8px;margin-bottom:4px;">
           <span style="font-size:0.82rem;"><strong>${escHtml(p.model || p.name)}</strong> <small style="color:#64748b;">(${escHtml(p.engine || 'locale')})</small></span>
           ${getLocalModelRamBadgeHtml(p)}
         </div>
       `).join('')
-    : '<div style="font-size:0.82rem;color:#64748b;">Nessun modello locale installato.</div>';
-
-  const hasAnyListening = (localEnginesStatus || []).some(e => e.state === 'listening' || e.reachable);
-  const hierarchyHint = !hasAnyListening
-    ? `<div style="margin-top:6px;font-size:0.78rem;color:#64748b;">Ordine consigliato: 1) <strong>Ollama</strong> (download automatico con % e auto-avvio), 2) <strong>LM Studio</strong> (GUI + auto-avvio <code>lms</code>), 3) altri endpoint locali OpenAI-compatible / <code>.gguf</code>.</div>`
-    : '';
+    : '<div style="font-size:0.8rem;color:#64748b;">Nessun modello locale su disco.</div>';
 
   return `
     <div class="sub-panel">
-      <h3>Modelli attualmente rilevati</h3>
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;flex:1;">
-          ${enginesHtml || '<small>Premi Rilancia scansione per verificare.</small>'}
-          ${cloudBadgesHtml}
-        </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <h3 style="margin:0;">Modelli e motori rilevati</h3>
         <button type="button" id="rescanBtn" class="btn-outline-cream" onclick="rescanLocalModels()">↻ Rilancia scansione</button>
       </div>
-      <div style="font-size:0.8rem;font-weight:700;color:var(--muted);margin-bottom:4px;">Modelli locali installati e stato RAM:</div>
+      <div style="font-size:0.8rem;font-weight:700;color:var(--muted);margin:6px 0 4px;">1. Motori di inferenza (Runtime)</div>
+      ${renderEngineCategoryRowsHtml(runtimes)}
+      <div style="font-size:0.8rem;font-weight:700;color:var(--muted);margin:10px 0 4px;">2. Modelli locali (su disco / in RAM)</div>
       ${localModelsRowsHtml}
-      ${hierarchyHint}
-      <div id="rescanStatus" style="margin-top:4px;font-size:0.8rem;color:#475569;"></div>
+      <div style="font-size:0.8rem;font-weight:700;color:var(--muted);margin:10px 0 4px;">3. App / Interfacce esterne &amp; Harness</div>
+      ${renderEngineCategoryRowsHtml(harnesses)}
+      <div style="font-size:0.8rem;font-weight:700;color:var(--muted);margin:10px 0 4px;">4. Tool ed Estrattori locali non-LLM</div>
+      ${renderEngineCategoryRowsHtml(tools)}
+      <div style="font-size:0.8rem;font-weight:700;color:var(--muted);margin:10px 0 4px;">5. RAG e Protocolli / Connettori</div>
+      ${renderEngineCategoryRowsHtml(ragMcp)}
+      <div style="font-size:0.8rem;font-weight:700;color:var(--muted);margin:10px 0 4px;">6. Provider Cloud</div>
+      ${cloudRowsHtml}
+      <div id="rescanStatus" style="margin-top:6px;font-size:0.8rem;color:#475569;"></div>
     </div>
   `;
 }
@@ -4520,37 +4564,44 @@ function renderRecommendedSetupHtml(hwData, engines) {
     const enriched = list.map(m => {
       const installed = isCatalogModelInstalled(m);
       let rank = 2;
-      let recBadgeHtml = '<span class="role-badge role-err" title="Troppo pesante per la RAM / hardware rilevato">Sconsigliato</span>';
-      if (gate.passed && m.fits_hardware) {
-        if (primary && m.id === primary.id) {
-          rank = 0;
-          recBadgeHtml = '<span class="role-badge role-best">★ Consigliato principale</span>';
-        } else {
-          rank = 1;
-          recBadgeHtml = '<span class="role-badge role-installed">Consigliato secondario</span>';
-        }
+      let statusBadgeHtml = '';
+      if (installed) {
+        statusBadgeHtml = '<span class="role-badge role-ok">Già installato</span>';
+        rank = (gate.passed && m.fits_hardware) ? (primary && m.id === primary.id ? 0 : 1) : 2;
+      } else if (gate.passed && m.fits_hardware) {
+        rank = (primary && m.id === primary.id) ? 0 : 1;
+        statusBadgeHtml = `<span class="role-badge role-best">${primary && m.id === primary.id ? '★ ' : ''}Installabile — Consigliato</span>`;
+      } else {
+        rank = 2;
+        statusBadgeHtml = '<span class="role-badge role-err" title="Richiede più RAM o può risultare lento in modalità CPU-only">Installabile — Pesante / Lento</span>';
       }
-      return { m, installed, rank, recBadgeHtml };
+      return { m, installed, rank, statusBadgeHtml };
     });
     enriched.sort((a, b) => {
       if (a.rank !== b.rank) return a.rank - b.rank;
       if (a.installed !== b.installed) return a.installed ? -1 : 1;
       return 0;
     });
-    return enriched.map(({ m, installed, recBadgeHtml }) => {
+    return enriched.map(({ m, installed, statusBadgeHtml }) => {
       let rightControls = '';
       if (installed) {
-        rightControls = `${recBadgeHtml}<span class="role-badge role-ok">Pronto all'uso</span>`;
+        const provIdx = (appSettings.providers || []).findIndex(
+          p => p.kind === 'local' && normModelKey(p.model) === normModelKey(m.ollama_tag || m.id)
+        );
+        const rmBtn = provIdx >= 0
+          ? `<button type="button" class="btn-danger" style="padding:2px 8px;font-size:0.76rem;" onclick="uninstallLocalProvider(${provIdx})">Rimuovi</button>`
+          : '';
+        rightControls = `${statusBadgeHtml}${rmBtn}`;
       } else {
         const lmModelArg = String(m.lmstudio_id || m.ollama_tag || '').split(' ')[0];
         const installBtn = ollamaReachable
           ? `<button type="button" class="btn-install-soft" ${busy ? 'disabled' : ''} onclick="installLocalModel('ollama', '${escHtml(m.ollama_tag)}', '${escHtml(m.role)}')">Installa</button>`
           : (lmCanPull && lmModelArg
               ? `<button type="button" class="btn-install-soft" ${busy ? 'disabled' : ''} onclick="installLocalModel('lmstudio', '${escHtml(lmModelArg)}', '${escHtml(m.role)}')">Installa (LM Studio)</button>`
-              : (m.gguf_repo && m.gguf_file && ollamaInstalled
-                  ? `<button type="button" class="btn-install-soft" ${busy ? 'disabled' : ''} onclick="installLocalModel('llama_cpp', '${escHtml(m.ollama_tag)}', '${escHtml(m.role)}', 'https://huggingface.co/${escHtml(m.gguf_repo)}/resolve/main/${escHtml(m.gguf_file)}', '${escHtml(m.gguf_file)}')">Installa</button>`
+              : (m.gguf_repo && m.gguf_file
+                  ? `<button type="button" class="btn-install-soft" ${busy ? 'disabled' : ''} onclick="installLocalModel('llama_cpp', '${escHtml(m.ollama_tag)}', '${escHtml(m.role)}', 'https://huggingface.co/${escHtml(m.gguf_repo)}/resolve/main/${escHtml(m.gguf_file)}', '${escHtml(m.gguf_file)}')">Scarica GGUF</button>`
                   : `<button type="button" class="btn-install-soft" disabled title="Installa prima Ollama o LM Studio (CLI lms)">Installa</button>`));
-        rightControls = `${recBadgeHtml}<span class="role-badge role-best">Da scaricare</span>${installBtn}`;
+        rightControls = `${statusBadgeHtml}${installBtn}`;
       }
       return `
         <div class="provider-row">
