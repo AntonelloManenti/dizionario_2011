@@ -60,6 +60,21 @@ from app.unified_search import (
     suggest_typo_corrections,
 )
 from app.exporter import generate_export_bytes
+from app.imdb_datasets import (
+    IMDB_ATTRIBUTION,
+    ImdbSyncCancelledError,
+    enrich_films_with_imdb,
+    filter_and_sort_by_imdb,
+    get_imdb_status,
+    search_imdb_titles,
+    sync_imdb_datasets,
+)
+from app.streaming import (
+    check_streaming_source,
+    find_film_on_streaming,
+    normalize_streaming_sources,
+    upsert_streaming_source,
+)
 from app.db import (
     ensure_local_db,
     execute_readonly_sql,
@@ -665,6 +680,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         "wizard_completed": bool(settings.get("wizard_completed")),
                         "settings": settings,
                         "omdb_quota": get_omdb_quota_status(),
+                        "imdb_status": get_imdb_status(),
                         **ai_avail,
                         "discovered_local_models": discovered,
                         "new_local_models": new_models,
@@ -736,10 +752,38 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 )
                 return
 
+            if path == "/api/imdb/status":
+                self._send_json({"ok": True, **get_imdb_status()})
+                return
+
+            if path == "/api/streaming/sources":
+                settings = load_settings(ctx.settings_path)
+                sources = normalize_streaming_sources(settings.get("streaming_sources"))
+                self._send_json({"ok": True, "sources": sources})
+                return
+
+            if path == "/api/imdb/search":
+                qs = urllib.parse.parse_qs(parsed.query)
+                flat = {k: v[0] for k, v in qs.items() if v}
+                q = flat.get("q", "")
+                res = search_imdb_titles(q, filters=flat)
+                status = 400 if res.get("missing_dataset") else (500 if res.get("error") else 200)
+                self._send_json(res, status)
+                return
+
+            if path == "/api/imdb/sync-progress":
+                qs = urllib.parse.parse_qs(parsed.query)
+                job_id = (qs.get("job_id") or [""])[0]
+                self._send_json({"ok": True, **ctx.get_install_progress(job_id)})
+                return
+
             if path == "/api/search":
                 qs = urllib.parse.parse_qs(parsed.query)
                 flat = {k: v[0] for k, v in qs.items() if v}
                 q = flat.get("q", "")
+                imdb_min_raw = flat.get("imdb_min", "").strip()
+                imdb_min = float(imdb_min_raw) if imdb_min_raw else None
+                imdb_sort = flat.get("imdb_sort", "").strip()
                 settings = load_settings(ctx.settings_path)
                 try:
                     groups, web_items, web_st = _run_with_parallel_web(
@@ -747,6 +791,13 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         q,
                         settings,
                     )
+                    for g in groups:
+                        g_items = enrich_films_with_imdb(g.get("items") or [])
+                        if imdb_min is not None or imdb_sort:
+                            g_items = filter_and_sort_by_imdb(g_items, imdb_min=imdb_min, sort_by=imdb_sort)
+                        g["items"] = g_items
+                        if imdb_min is not None:
+                            g["total_count"] = len(g_items)
                     self._send_json({"groups": groups, "web_results": web_items, "web_status": web_st, "offline": not is_network_online()})
                 except Exception as exc:
                     self._send_json({"groups": [], "error": str(exc)}, 500)
@@ -802,9 +853,16 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 qs = urllib.parse.parse_qs(parsed.query)
                 flat = {k: v[0] for k, v in qs.items() if v}
                 q = flat.get("q", "")
+                imdb_min_raw = flat.get("imdb_min", "").strip()
+                imdb_min = float(imdb_min_raw) if imdb_min_raw else None
+                imdb_sort = flat.get("imdb_sort", "").strip()
                 settings = load_settings(ctx.settings_path)
                 try:
                     res = search_all_sources(ctx.db_path, q, flat, settings)
+                    items = enrich_films_with_imdb(res.get("items") or [])
+                    if imdb_min is not None or imdb_sort:
+                        items = filter_and_sort_by_imdb(items, imdb_min=imdb_min, sort_by=imdb_sort)
+                    res["items"] = items
                     self._send_json(res, 200)
                 except Exception as exc:
                     self._send_json({"items": [], "sources_status": {}, "error": str(exc)}, 500)
@@ -1073,6 +1131,91 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     return
                 updated = mark_film_verified(ctx.db_path, int(film_id), fonte)
                 self._send_json({"ok": True, "film": updated})
+                return
+
+            if path == "/api/streaming/sources":
+                settings = load_settings(ctx.settings_path)
+                ok, new_sources, err = upsert_streaming_source(settings.get("streaming_sources"), data)
+                if not ok:
+                    self._send_json({"ok": False, "error": err}, 400)
+                    return
+                settings["streaming_sources"] = new_sources
+                save_settings(settings, ctx.settings_path)
+                self._send_json({"ok": True, "sources": new_sources})
+                return
+
+            if path == "/api/streaming/find":
+                settings = load_settings(ctx.settings_path)
+                res = find_film_on_streaming(
+                    str(data.get("title_it") or ""),
+                    title_orig=str(data.get("title_orig") or ""),
+                    year=data.get("year"),
+                    sources=settings.get("streaming_sources"),
+                    force_refresh=bool(data.get("force_refresh", False)),
+                )
+                self._send_json(res)
+                return
+
+            if path == "/api/streaming/verify":
+                settings = load_settings(ctx.settings_path)
+                sources = normalize_streaming_sources(settings.get("streaming_sources"))
+                target_id = str(data.get("id") or "").strip()
+                results: list[dict[str, Any]] = []
+                updated_sources: list[dict[str, Any]] = []
+                for s in sources:
+                    if not target_id or s.get("id") == target_id:
+                        checked = check_streaming_source(s)
+                        results.append(checked)
+                        updated_sources.append({k: checked[k] for k in ("id", "name", "url", "is_hub", "is_default", "enabled", "last_status", "last_checked", "last_resolved_url")})
+                    else:
+                        updated_sources.append(s)
+                settings["streaming_sources"] = updated_sources
+                save_settings(settings, ctx.settings_path)
+                self._send_json({"ok": True, "sources": updated_sources, "results": results})
+                return
+
+            if path == "/api/imdb/sync/cancel":
+                job_id = str(data.get("job_id") or "").strip()
+                cancelled = ctx.cancel_install_job(job_id)
+                self._send_json({"ok": True, "cancelled": cancelled})
+                return
+
+            if path == "/api/imdb/sync":
+                job_id = str(data.get("job_id") or "").strip() or "imdb-sync"
+                has_space, free_gb = check_free_disk_space(1.2)
+                if not has_space:
+                    self._send_json(
+                        {"ok": False, "error": f"Spazio su disco insufficiente: disponibili {free_gb} GB (richiesti almeno 1.2 GB)."},
+                        400,
+                    )
+                    return
+                cancel_ev = ctx.register_install_job(job_id)
+                ctx.set_install_progress(job_id, "Avvio download IMDb Datasets...", 0)
+
+                def _run_imdb_sync() -> None:
+                    try:
+                        res = sync_imdb_datasets(
+                            progress_cb=lambda msg, pct: ctx.set_install_progress(job_id, msg, pct),
+                            cancel_event=cancel_ev,
+                        )
+                        try:
+                            cur_settings = load_settings(ctx.settings_path)
+                            cur_settings["imdb_last_updated"] = str(res.get("last_updated") or "")
+                            cur_settings["imdb_stale_dismissed_until"] = ""
+                            save_settings(cur_settings, ctx.settings_path)
+                        except Exception:
+                            pass
+                        msg = f"IMDb Datasets aggiornato: {int(res.get('count') or 0):,} film indicizzati.".replace(",", ".")
+                        ctx.set_install_progress(job_id, msg, 100, done=True, ok=True)
+                    except ImdbSyncCancelledError as exc:
+                        ctx.set_install_progress(job_id, str(exc), None, done=True, ok=False, error=str(exc), cancelled=True)
+                    except Exception as exc:
+                        ctx.set_install_progress(job_id, str(exc), None, done=True, ok=False, error=str(exc))
+                    finally:
+                        ctx.finish_install_job(job_id)
+
+                threading.Thread(target=_run_imdb_sync, daemon=True).start()
+                self._send_json({"ok": True, "started": True, "job_id": job_id, "attribution": IMDB_ATTRIBUTION})
                 return
 
             if path == "/api/ai/local-model/install/cancel":

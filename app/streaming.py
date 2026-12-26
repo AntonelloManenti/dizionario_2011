@@ -1,0 +1,501 @@
+"""Streaming sources configuration, hub link resolution, and health checks (stdlib-only)."""
+
+from __future__ import annotations
+
+import html
+import re
+import socket
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from datetime import datetime, timezone
+from typing import Any
+
+from app.config import get_ssl_context
+
+DEFAULT_STREAMING_HUB_URL = "https://www.streaming-community.meme/"
+_DOMAIN_CACHE: dict[str, tuple[float, str]] = {}
+_DOMAIN_CACHE_TTL_SEC = 2700.0  # 45 minutes
+_BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+)
+
+
+def default_streaming_sources() -> list[dict[str, Any]]:
+    """Return the default preconfigured streaming source list."""
+    return [
+        {
+            "id": "streamingcommunity",
+            "name": "StreamingCommunity",
+            "url": DEFAULT_STREAMING_HUB_URL,
+            "is_hub": True,
+            "is_default": True,
+            "enabled": True,
+            "last_status": "untested",
+            "last_checked": "",
+            "last_resolved_url": "",
+        }
+    ]
+
+
+def validate_streaming_url(raw_url: str) -> tuple[bool, str]:
+    """Validate that a streaming URL uses http:// or https:// and includes a hostname."""
+    u = str(raw_url or "").strip()
+    if not u:
+        return False, "URL mancante."
+    parsed = urllib.parse.urlparse(u)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False, "Inserisci un URL valido che inizi con http:// o https://."
+    return True, u
+
+
+def normalize_streaming_sources(raw: Any) -> list[dict[str, Any]]:
+    """Normalize persisted streaming sources, always ensuring a valid list with default entry."""
+    if not isinstance(raw, list) or not raw:
+        return default_streaming_sources()
+    out: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        sid = str(item.get("id") or "").strip() or f"src-{uuid.uuid4().hex[:8]}"
+        if sid in seen_ids:
+            continue
+        seen_ids.add(sid)
+        url = str(item.get("url") or "").strip()
+        name = str(item.get("name") or "").strip() or url
+        status = str(item.get("last_status") or "untested").strip().lower()
+        if status not in ("ok", "offline", "untested"):
+            status = "untested"
+        out.append(
+            {
+                "id": sid,
+                "name": name,
+                "url": url,
+                "is_hub": bool(item.get("is_hub", False)),
+                "is_default": bool(item.get("is_default", sid == "streamingcommunity")),
+                "enabled": bool(item.get("enabled", True)),
+                "last_status": status,
+                "last_checked": str(item.get("last_checked") or ""),
+                "last_resolved_url": str(item.get("last_resolved_url") or ""),
+            }
+        )
+    if not out:
+        return default_streaming_sources()
+    return out
+
+
+def extract_hub_target_url(page_html: str, hub_url: str, target_name: str = "StreamingCommunity") -> str | None:
+    """Extract the href matching target_name from a streaming hub HTML page."""
+    if not page_html:
+        return None
+    target_low = str(target_name or "").strip().lower()
+    anchor_re = re.compile(r"<a\b[^>]*href\s*=\s*['\"]([^'\"]+)['\"][^>]*>(.*?)</a>", re.IGNORECASE | re.DOTALL)
+    candidates: list[str] = []
+    for m in anchor_re.finditer(page_html):
+        raw_href = html.unescape(m.group(1)).strip()
+        raw_label = re.sub(r"<[^>]+>", " ", html.unescape(m.group(2)))
+        label_low = re.sub(r"\s+", " ", raw_label).strip().lower()
+        if not raw_href or raw_href.startswith(("#", "javascript:", "mailto:")):
+            continue
+        abs_url = urllib.parse.urljoin(hub_url, raw_href)
+        parsed = urllib.parse.urlparse(abs_url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            continue
+        if target_low and target_low in label_low:
+            return abs_url
+        if "streamingcommunity" in parsed.netloc.lower():
+            candidates.append(abs_url)
+    return candidates[0] if candidates else None
+
+
+def _http_get_text(url: str, timeout: float = 8.0) -> tuple[int, str, str]:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": _BROWSER_UA,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "it-IT,it;q=0.9,en;q=0.7",
+        },
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:
+        status = int(getattr(resp, "status", 200))
+        final_url = str(resp.geturl() or url)
+        body = resp.read(256 * 1024).decode("utf-8", errors="replace")
+        return status, final_url, body
+
+
+def _classify_net_error(exc: Exception) -> str:
+    if isinstance(exc, urllib.error.HTTPError):
+        code = int(getattr(exc, "code", 0) or 0)
+        return f"HTTP {code}" if code else "Errore HTTP"
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return "Timeout"
+    msg = str(exc).lower()
+    if "timed out" in msg:
+        return "Timeout"
+    if "name or service not known" in msg or "getaddrinfo" in msg or "nodename" in msg or "dns" in msg:
+        return "DNS / Dominio offline"
+    return "Dominio offline"
+
+
+def check_streaming_source(source: dict[str, Any], timeout: float = 8.0) -> dict[str, Any]:
+    """Verify reachability of a streaming source (resolving hub target link when is_hub=True)."""
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    url = str(source.get("url") or "").strip()
+    ok_url, cleaned_or_err = validate_streaming_url(url)
+    if not ok_url:
+        return {
+            **source,
+            "last_status": "offline",
+            "last_checked": now_iso,
+            "last_resolved_url": "",
+            "detail": cleaned_or_err,
+            "needs_update": True,
+            "message": "Il link streaming configurato non risponde (possibile cambio dominio).",
+        }
+
+    is_hub = bool(source.get("is_hub", False))
+    target_name = str(source.get("name") or "StreamingCommunity")
+    try:
+        status_code, final_url, body = _http_get_text(cleaned_or_err, timeout=timeout)
+        if status_code >= 500:
+            return {
+                **source,
+                "last_status": "offline",
+                "last_checked": now_iso,
+                "last_resolved_url": "",
+                "detail": f"HTTP {status_code}",
+                "needs_update": True,
+                "message": "Il link streaming configurato non risponde (possibile cambio dominio).",
+            }
+        resolved_url = final_url
+        if is_hub:
+            extracted = extract_hub_target_url(body, final_url, target_name=target_name)
+            if extracted:
+                resolved_url = extracted
+                try:
+                    t_code, t_final, _ = _http_get_text(extracted, timeout=timeout)
+                    if t_code >= 500:
+                        return {
+                            **source,
+                            "last_status": "offline",
+                            "last_checked": now_iso,
+                            "last_resolved_url": extracted,
+                            "detail": f"Dominio attivo HTTP {t_code}",
+                            "needs_update": True,
+                            "message": "Il link streaming configurato non risponde (possibile cambio dominio).",
+                        }
+                    resolved_url = t_final
+                except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
+                    return {
+                        **source,
+                        "last_status": "offline",
+                        "last_checked": now_iso,
+                        "last_resolved_url": extracted,
+                        "detail": _classify_net_error(exc),
+                        "needs_update": True,
+                        "message": "Il link streaming configurato non risponde (possibile cambio dominio).",
+                    }
+        return {
+            **source,
+            "last_status": "ok",
+            "last_checked": now_iso,
+            "last_resolved_url": resolved_url if is_hub else "",
+            "detail": f"Online (HTTP {status_code})",
+            "needs_update": False,
+            "message": "",
+        }
+    except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
+        return {
+            **source,
+            "last_status": "offline",
+            "last_checked": now_iso,
+            "last_resolved_url": "",
+            "detail": _classify_net_error(exc),
+            "needs_update": True,
+            "message": "Il link streaming configurato non risponde (possibile cambio dominio).",
+        }
+
+
+def upsert_streaming_source(
+    sources: list[dict[str, Any]],
+    payload: dict[str, Any],
+) -> tuple[bool, list[dict[str, Any]], str]:
+    """Add or update a streaming source in the list with URL validation."""
+    current = normalize_streaming_sources(sources)
+    action = str(payload.get("action") or "save").strip().lower()
+    sid = str(payload.get("id") or "").strip()
+
+    if action == "reset_default":
+        default_item = default_streaming_sources()[0]
+        replaced = False
+        new_list: list[dict[str, Any]] = []
+        for s in current:
+            if s.get("is_default") or s.get("id") == "streamingcommunity":
+                new_list.append(default_item)
+                replaced = True
+            else:
+                new_list.append(s)
+        if not replaced:
+            new_list.insert(0, default_item)
+        return True, new_list, ""
+
+    if action == "delete":
+        target = next((s for s in current if s.get("id") == sid), None)
+        if not target:
+            return False, current, "Sorgente non trovata."
+        if target.get("is_default"):
+            return False, current, "La sorgente di default non può essere eliminata (puoi modificarne l'URL o ripristinarla)."
+        return True, [s for s in current if s.get("id") != sid], ""
+
+    raw_url = str(payload.get("url") or "").strip()
+    ok_url, cleaned_url_or_err = validate_streaming_url(raw_url)
+    if not ok_url:
+        return False, current, cleaned_url_or_err
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        return False, current, "Inserisci un nome per la sorgente."
+
+    is_hub = bool(payload.get("is_hub", False))
+    enabled = bool(payload.get("enabled", True))
+    if sid:
+        for idx, s in enumerate(current):
+            if s.get("id") == sid:
+                current[idx] = {
+                    **s,
+                    "name": name,
+                    "url": cleaned_url_or_err,
+                    "is_hub": is_hub,
+                    "enabled": enabled,
+                    "last_status": "untested",
+                    "last_resolved_url": "",
+                }
+                return True, current, ""
+    new_id = f"src-{uuid.uuid4().hex[:8]}"
+    current.append(
+        {
+            "id": new_id,
+            "name": name,
+            "url": cleaned_url_or_err,
+            "is_hub": is_hub,
+            "is_default": False,
+            "enabled": enabled,
+            "last_status": "untested",
+            "last_checked": "",
+            "last_resolved_url": "",
+        }
+    )
+    return True, current, ""
+
+
+def _norm_stream_title(raw: str | None) -> str:
+    txt = str(raw or "").strip().lower()
+    if not txt:
+        return ""
+    txt = unicodedata.normalize("NFKD", txt)
+    txt = "".join(ch for ch in txt if not unicodedata.combining(ch))
+    txt = re.sub(r"[^a-z0-9]+", " ", txt)
+    return re.sub(r"\s+", " ", txt).strip()
+
+
+def resolve_streaming_domain(
+    source: dict[str, Any],
+    *,
+    force_refresh: bool = False,
+    timeout: float = 8.0,
+) -> tuple[bool, str, str]:
+    """Resolve active streaming base URL (with session cache TTL and hub following)."""
+    raw_url = str(source.get("url") or DEFAULT_STREAMING_HUB_URL).strip()
+    ok_url, cleaned_or_err = validate_streaming_url(raw_url)
+    if not ok_url:
+        return False, "", cleaned_or_err
+
+    cache_key = f"{source.get('id') or cleaned_or_err}|{cleaned_or_err}"
+    now = time.monotonic()
+    if not force_refresh and cache_key in _DOMAIN_CACHE:
+        ts, cached_url = _DOMAIN_CACHE[cache_key]
+        if (now - ts) < _DOMAIN_CACHE_TTL_SEC and cached_url:
+            return True, cached_url, ""
+
+    is_hub = bool(source.get("is_hub", False))
+    target_name = str(source.get("name") or "StreamingCommunity")
+    try:
+        status_code, final_url, body = _http_get_text(cleaned_or_err, timeout=timeout)
+        if status_code >= 500:
+            return False, "", f"HTTP {status_code}"
+        resolved = final_url
+        if is_hub:
+            extracted = extract_hub_target_url(body, final_url, target_name=target_name)
+            if extracted:
+                resolved = extracted
+        parsed = urllib.parse.urlparse(resolved)
+        base_domain = f"{parsed.scheme}://{parsed.netloc}/" if parsed.netloc else resolved
+        _DOMAIN_CACHE[cache_key] = (now, base_domain)
+        return True, base_domain, ""
+    except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
+        return False, "", _classify_net_error(exc)
+
+
+def _extract_matching_film_link(
+    page_html: str,
+    base_url: str,
+    target_titles: list[str],
+    year: int | None = None,
+) -> str | None:
+    if not page_html or not target_titles:
+        return None
+    norm_targets = [_norm_stream_title(t) for t in target_titles if _norm_stream_title(t)]
+    if not norm_targets:
+        return None
+    anchor_re = re.compile(r"<a\b[^>]*href\s*=\s*['\"]([^'\"]+)['\"][^>]*>(.*?)</a>", re.IGNORECASE | re.DOTALL)
+    best_url: str | None = None
+    best_score = 0
+    for m in anchor_re.finditer(page_html):
+        raw_href = html.unescape(m.group(1)).strip()
+        if not raw_href or raw_href.startswith(("#", "javascript:", "mailto:")):
+            continue
+        abs_url = urllib.parse.urljoin(base_url, raw_href)
+        parsed = urllib.parse.urlparse(abs_url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            continue
+        if any(skip in parsed.path.lower() for skip in ("/search", "/login", "/register", "/browse")):
+            continue
+        label_txt = re.sub(r"<[^>]+>", " ", html.unescape(m.group(2)))
+        norm_label = _norm_stream_title(label_txt)
+        norm_path = _norm_stream_title(parsed.path.replace("-", " ").replace("_", " "))
+        score = 0
+        for nt in norm_targets:
+            if norm_label == nt:
+                score = max(score, 10)
+            elif nt and (nt in norm_label or nt in norm_path):
+                score = max(score, 6)
+        if score <= 0:
+            continue
+        if year is not None:
+            blob = f"{label_txt} {parsed.path}"
+            years_found = [int(y) for y in re.findall(r"\b(?:19|20)\d{2}\b", blob)]
+            if years_found:
+                if any(abs(y - year) <= 1 for y in years_found):
+                    score += 3
+                else:
+                    continue
+        if score > best_score:
+            best_score = score
+            best_url = abs_url
+    return best_url
+
+
+def find_film_on_streaming(
+    title_it: str,
+    title_orig: str = "",
+    year: int | str | None = None,
+    sources: list[dict[str, Any]] | None = None,
+    *,
+    force_refresh: bool = False,
+    timeout: float = 8.0,
+) -> dict[str, Any]:
+    """Search a film on the configured active streaming source (3 states: found / not_found / offline)."""
+    active_list = [s for s in normalize_streaming_sources(sources) if s.get("enabled", True)]
+    source = active_list[0] if active_list else normalize_streaming_sources(None)[0]
+    sid = str(source.get("id") or "streamingcommunity")
+    sname = str(source.get("name") or "StreamingCommunity")
+
+    titles: list[str] = []
+    for t in (title_it, title_orig):
+        cleaned = str(t or "").strip()
+        if cleaned and cleaned not in titles:
+            titles.append(cleaned)
+    year_int: int | None = None
+    if year not in (None, ""):
+        try:
+            year_int = int(str(year).strip()[:4])
+        except ValueError:
+            year_int = None
+
+    ok_dom, base_domain, dom_err = resolve_streaming_domain(source, force_refresh=force_refresh, timeout=timeout)
+    if not ok_dom:
+        return {
+            "ok": False,
+            "found": False,
+            "status": "offline",
+            "needs_update": True,
+            "source_id": sid,
+            "source_name": sname,
+            "domain": "",
+            "detail": dom_err,
+            "message": "Sito momentaneamente offline (probabile cambio dominio in corso). Riprova più tardi.",
+        }
+
+    search_queries: list[str] = list(titles)
+    if title_orig and year_int:
+        q_yr = f"{title_orig.strip()} {year_int}"
+        if q_yr not in search_queries:
+            search_queries.append(q_yr)
+
+    any_http_ok = False
+    last_err = ""
+    for q in search_queries:
+        encoded = urllib.parse.quote_plus(q)
+        for path_tmpl in (f"search?q={encoded}", f"?s={encoded}"):
+            search_url = urllib.parse.urljoin(base_domain, path_tmpl)
+            try:
+                status_code, final_url, body = _http_get_text(search_url, timeout=timeout)
+                if status_code >= 500:
+                    last_err = f"HTTP {status_code}"
+                    continue
+                any_http_ok = True
+                match_url = _extract_matching_film_link(body, final_url, titles, year=year_int)
+                if match_url:
+                    return {
+                        "ok": True,
+                        "found": True,
+                        "status": "found",
+                        "source_id": sid,
+                        "source_name": sname,
+                        "domain": base_domain,
+                        "url": match_url,
+                        "message": "",
+                    }
+            except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
+                last_err = _classify_net_error(exc)
+
+    if not any_http_ok and not force_refresh:
+        # Retry once bypassing domain cache in case the domain rotated mid-session
+        return find_film_on_streaming(
+            title_it,
+            title_orig=title_orig,
+            year=year,
+            sources=sources,
+            force_refresh=True,
+            timeout=timeout,
+        )
+
+    if not any_http_ok:
+        return {
+            "ok": False,
+            "found": False,
+            "status": "offline",
+            "needs_update": True,
+            "source_id": sid,
+            "source_name": sname,
+            "domain": base_domain,
+            "detail": last_err or "Dominio offline",
+            "message": "Sito momentaneamente offline (probabile cambio dominio in corso). Riprova più tardi.",
+        }
+
+    return {
+        "ok": True,
+        "found": False,
+        "status": "not_found",
+        "needs_update": False,
+        "source_id": sid,
+        "source_name": sname,
+        "domain": base_domain,
+        "message": "Questo film non è presente in streaming free al momento.",
+    }

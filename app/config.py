@@ -69,6 +69,21 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "tmdb_api_key": "",
     "omdb_api_key": "",
     "allow_ai_web_search": False,
+    "imdb_last_updated": "",
+    "imdb_stale_dismissed_until": "",
+    "streaming_sources": [
+        {
+            "id": "streamingcommunity",
+            "name": "StreamingCommunity",
+            "url": "https://www.streaming-community.meme/",
+            "is_hub": True,
+            "is_default": True,
+            "enabled": True,
+            "last_status": "untested",
+            "last_checked": "",
+            "last_resolved_url": "",
+        }
+    ],
 }
 
 

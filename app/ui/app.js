@@ -8,6 +8,10 @@ const API_ENDPOINTS = Object.freeze({
   tmdbGenres: '/api/tmdb/genres',
   tmdbMovie: '/api/tmdb/movie',
   omdbSearch: '/api/omdb/search',
+  imdbSearch: '/api/imdb/search',
+  streamingSources: '/api/streaming/sources',
+  streamingVerify: '/api/streaming/verify',
+  streamingFind: '/api/streaming/find',
   export: '/api/export',
   verifyWiki: '/api/verify-wiki',
   update: '/api/update',
@@ -227,6 +231,325 @@ function formatStars(val) {
   return '★'.repeat(full) + half + ` (${num.toFixed(1)})`;
 }
 
+let imdbStatus = { available: false, count: 0, last_updated: '', size_mb: 0, stale: false, age_days: null };
+let imdbSyncJob = null;
+let streamingCheckResults = {};
+let editingStreamingSourceId = '';
+
+function isImdbStaleDismissed() {
+  const until = String((appSettings && appSettings.imdb_stale_dismissed_until) || '').trim();
+  if (!until) return false;
+  return Date.now() < Date.parse(until);
+}
+
+function updateImdbStaleBanner() {
+  let banner = document.getElementById('imdbStaleBanner');
+  const shouldShow = Boolean(imdbStatus && imdbStatus.available && imdbStatus.stale && !isImdbStaleDismissed() && !imdbSyncJob);
+  if (!shouldShow) {
+    if (banner) banner.style.display = 'none';
+    return;
+  }
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'imdbStaleBanner';
+    banner.className = 'download-status-banner';
+    document.body.insertBefore(banner, document.body.firstChild);
+  }
+  const daysTxt = imdbStatus.age_days !== null && imdbStatus.age_days !== undefined ? ` (${imdbStatus.age_days} giorni fa)` : '';
+  banner.style.display = 'flex';
+  banner.innerHTML = `
+    <span>Dati IMDb aggiornati oltre 30 giorni fa${escHtml(daysTxt)}.</span>
+    <span style="display:flex;gap:8px;align-items:center;">
+      <button type="button" class="btn-ai" style="padding:3px 10px;font-size:0.8rem;" onclick="updateImdbFromBanner()">Aggiorna ora</button>
+      <button type="button" class="btn-outline-cream" style="padding:3px 10px;font-size:0.8rem;" onclick="dismissImdbStaleBanner()">Ricordamelo più tardi</button>
+    </span>
+  `;
+}
+
+window.updateImdbFromBanner = function() {
+  const banner = document.getElementById('imdbStaleBanner');
+  if (banner) banner.style.display = 'none';
+  window.openAiSettings('databases');
+  setTimeout(() => { window.startImdbSync && window.startImdbSync(); }, 100);
+};
+
+window.dismissImdbStaleBanner = async function() {
+  const nextDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+  appSettings.imdb_stale_dismissed_until = nextDate;
+  const banner = document.getElementById('imdbStaleBanner');
+  if (banner) banner.style.display = 'none';
+  await persistAppSettings().catch(() => {});
+};
+
+function getStreamingSourcesList() {
+  if (Array.isArray(appSettings.streaming_sources) && appSettings.streaming_sources.length > 0) {
+    return appSettings.streaming_sources;
+  }
+  return [{
+    id: 'streamingcommunity',
+    name: 'StreamingCommunity',
+    url: 'https://www.streaming-community.meme/',
+    is_hub: true,
+    is_default: true,
+    enabled: true,
+    last_status: 'untested',
+    last_checked: '',
+    last_resolved_url: '',
+  }];
+}
+
+function renderStreamingManagementHtml() {
+  const sources = getStreamingSourcesList();
+  const rowsHtml = sources.map(s => {
+    const st = s.last_status || 'untested';
+    const badge = st === 'ok'
+      ? '<span class="role-badge role-ok">Online</span>'
+      : (st === 'offline'
+          ? '<span class="role-badge role-err">Offline / cambio dominio</span>'
+          : '<span class="role-badge role-fallback">Non verificato</span>');
+    const detail = streamingCheckResults[s.id] ? ` · ${escHtml(streamingCheckResults[s.id])}` : '';
+    const checkedTxt = s.last_checked ? `Ultimo controllo: ${escHtml(String(s.last_checked).slice(0, 16).replace('T', ' '))}` : 'Mai verificato';
+    const resolvedHtml = s.last_resolved_url
+      ? `<div style="font-size:0.76rem;color:#0f766e;">Dominio risolto: <code>${escHtml(s.last_resolved_url)}</code></div>`
+      : '';
+    const isEditing = editingStreamingSourceId === s.id;
+    const offlineAlert = st === 'offline'
+      ? `<div style="margin-top:6px;padding:6px 8px;border-radius:6px;background:#fef2f2;border:1px solid #fecaca;font-size:0.78rem;color:#991b1b;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+           <span>Il link streaming configurato non risponde (possibile cambio dominio).</span>
+           <button type="button" class="btn-outline-cream" style="padding:2px 8px;font-size:0.75rem;" onclick="openEditStreamingSource('${escHtml(s.id)}')">Aggiorna link</button>
+         </div>`
+      : '';
+    const editorHtml = isEditing
+      ? `<div style="width:100%;margin-top:8px;padding:8px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+           <input id="editStreamName_${escHtml(s.id)}" type="text" value="${escHtml(s.name)}" placeholder="Nome" style="flex:1;min-width:130px;padding:5px 8px;border:1px solid #cbd5e1;border-radius:6px;" />
+           <input id="editStreamUrl_${escHtml(s.id)}" type="url" value="${escHtml(s.url)}" placeholder="https://..." style="flex:2;min-width:220px;padding:5px 8px;border:1px solid #cbd5e1;border-radius:6px;" />
+           <label style="font-size:0.78rem;display:flex;gap:4px;align-items:center;">
+             <input id="editStreamHub_${escHtml(s.id)}" type="checkbox" ${s.is_hub ? 'checked' : ''} /> Hub
+           </label>
+           <button type="button" class="btn-save" style="padding:4px 10px;font-size:0.78rem;" onclick="saveEditStreamingSource('${escHtml(s.id)}')">Salva</button>
+           <button type="button" class="btn-std" style="padding:4px 10px;font-size:0.78rem;" onclick="cancelEditStreamingSource()">Annulla</button>
+         </div>`
+      : '';
+    const rmOrResetBtn = s.is_default
+      ? `<button type="button" class="btn-std" style="padding:2px 8px;font-size:0.75rem;" onclick="resetDefaultStreamingSource()">Ripristina default</button>`
+      : `<button type="button" class="btn-danger" style="padding:2px 8px;font-size:0.75rem;" onclick="deleteStreamingSource('${escHtml(s.id)}')">Elimina</button>`;
+    return `
+      <div class="provider-row" style="flex-wrap:wrap;">
+        <div style="min-width:220px;flex:1;">
+          <strong>${escHtml(s.name)}</strong> ${s.is_hub ? '<small style="color:#64748b;">(hub)</small>' : ''}
+          <div style="font-size:0.78rem;color:#475569;word-break:break-all;"><code>${escHtml(s.url)}</code></div>
+          <div style="font-size:0.74rem;color:#64748b;">${checkedTxt}${detail}</div>
+          ${resolvedHtml}
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          ${badge}
+          <button type="button" class="btn-outline-cream" style="padding:2px 8px;font-size:0.75rem;" onclick="verifyStreamingSource('${escHtml(s.id)}')">Verifica link</button>
+          <button type="button" class="btn-std" style="padding:2px 8px;font-size:0.75rem;" onclick="openEditStreamingSource('${escHtml(s.id)}')">Modifica</button>
+          ${rmOrResetBtn}
+        </div>
+        ${offlineAlert}
+        ${editorHtml}
+      </div>
+    `;
+  }).join('');
+
+  return `
+    <div class="sub-panel">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <h3 style="margin:0;">Gestione Streaming</h3>
+        <button type="button" id="verifyAllStreamBtn" class="btn-outline-cream" onclick="verifyStreamingSource('')">Verifica tutti</button>
+      </div>
+      ${rowsHtml}
+      <div id="streamingStatusMsg" style="font-size:0.8rem;color:#475569;margin:6px 0;"></div>
+      <div style="margin-top:10px;padding-top:10px;border-top:1px solid #e2e8f0;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+        <input id="newStreamName" type="text" placeholder="Nome sorgente" style="flex:1;min-width:130px;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;" />
+        <input id="newStreamUrl" type="url" placeholder="https://esempio.dominio/" style="flex:2;min-width:200px;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;" />
+        <label style="font-size:0.78rem;display:flex;gap:4px;align-items:center;">
+          <input id="newStreamHub" type="checkbox" checked /> È una pagina hub che reindirizza al dominio attivo
+        </label>
+        <button type="button" class="btn-ai" onclick="addStreamingSource()">Aggiungi sorgente</button>
+      </div>
+    </div>
+  `;
+}
+
+window.openEditStreamingSource = function(id) {
+  editingStreamingSourceId = id;
+  window.openAiSettings('databases');
+  setTimeout(() => {
+    const inp = document.getElementById(`editStreamUrl_${id}`);
+    if (inp) { inp.focus(); inp.select(); }
+  }, 60);
+};
+
+window.cancelEditStreamingSource = function() {
+  editingStreamingSourceId = '';
+  window.openAiSettings('databases');
+};
+
+window.saveEditStreamingSource = async function(id) {
+  const name = (document.getElementById(`editStreamName_${id}`)?.value || '').trim();
+  const url = (document.getElementById(`editStreamUrl_${id}`)?.value || '').trim();
+  const is_hub = Boolean(document.getElementById(`editStreamHub_${id}`)?.checked);
+  const st = document.getElementById('streamingStatusMsg');
+  const resp = await fetch('/api/streaming/sources', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'save', id, name, url, is_hub, enabled: true }),
+  });
+  const data = await resp.json();
+  if (!resp.ok || !data.ok) {
+    if (st) st.textContent = data.error || 'Errore salvataggio sorgente.';
+    return;
+  }
+  appSettings.streaming_sources = data.sources;
+  editingStreamingSourceId = '';
+  window.openAiSettings('databases');
+};
+
+window.addStreamingSource = async function() {
+  const name = (document.getElementById('newStreamName')?.value || '').trim();
+  const url = (document.getElementById('newStreamUrl')?.value || '').trim();
+  const is_hub = Boolean(document.getElementById('newStreamHub')?.checked);
+  const st = document.getElementById('streamingStatusMsg');
+  const resp = await fetch('/api/streaming/sources', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'save', name, url, is_hub, enabled: true }),
+  });
+  const data = await resp.json();
+  if (!resp.ok || !data.ok) {
+    if (st) st.textContent = data.error || 'URL o nome non valido.';
+    return;
+  }
+  appSettings.streaming_sources = data.sources;
+  window.openAiSettings('databases');
+};
+
+window.deleteStreamingSource = async function(id) {
+  const resp = await fetch('/api/streaming/sources', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'delete', id }),
+  });
+  const data = await resp.json();
+  if (resp.ok && data.ok) {
+    appSettings.streaming_sources = data.sources;
+    window.openAiSettings('databases');
+  }
+};
+
+window.resetDefaultStreamingSource = async function() {
+  const resp = await fetch('/api/streaming/sources', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'reset_default' }),
+  });
+  const data = await resp.json();
+  if (resp.ok && data.ok) {
+    appSettings.streaming_sources = data.sources;
+    delete streamingCheckResults.streamingcommunity;
+    window.openAiSettings('databases');
+  }
+};
+
+window.checkFilmStreaming = async function(itemKey, forceRefresh = false) {
+  const f = currentItemsMap[itemKey];
+  const panel = document.getElementById('streamingPanel');
+  if (!f || !panel) return;
+  panel.innerHTML = '<div class="wiki-box">Ricerca su streaming free in corso...</div>';
+  try {
+    const resp = await fetch('/api/streaming/find', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title_it: f.titolo_it || '',
+        title_orig: f.titolo_orig || '',
+        year: f.anno || '',
+        force_refresh: Boolean(forceRefresh),
+      }),
+    });
+    const res = await resp.json();
+    if (res.status === 'found' && res.url) {
+      const domTxt = res.domain ? ` <small style="color:#475569;">(${escHtml(res.domain)})</small>` : '';
+      panel.innerHTML = `
+        <div class="wiki-box" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <span><strong>Disponibile in streaming free</strong>${domTxt}</span>
+          <a class="btn-ai" style="text-decoration:none;padding:5px 12px;font-size:0.84rem;" href="${escHtml(res.url)}" target="_blank" rel="noopener">Vedi in streaming free</a>
+        </div>
+      `;
+      return;
+    }
+    if (res.status === 'not_found') {
+      panel.innerHTML = `<div class="wiki-box">Questo film non è presente in streaming free al momento.</div>`;
+      return;
+    }
+    const sid = String(res.source_id || 'streamingcommunity');
+    panel.innerHTML = `
+      <div class="wiki-box" style="background:#fef2f2;border-color:#fecaca;color:#991b1b;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span>${escHtml(res.message || 'Sito momentaneamente offline (probabile cambio dominio in corso). Riprova più tardi.')}</span>
+        <button type="button" class="btn-outline-cream" style="padding:3px 10px;font-size:0.78rem;" onclick="openEditStreamingSource('${escHtml(sid)}')">Aggiorna link</button>
+      </div>
+    `;
+  } catch {
+    panel.innerHTML = `
+      <div class="wiki-box" style="background:#fef2f2;border-color:#fecaca;color:#991b1b;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span>Sito momentaneamente offline (probabile cambio dominio in corso). Riprova più tardi.</span>
+        <button type="button" class="btn-outline-cream" style="padding:3px 10px;font-size:0.78rem;" onclick="openEditStreamingSource('streamingcommunity')">Aggiorna link</button>
+      </div>
+    `;
+  }
+};
+
+window.verifyStreamingSource = async function(id) {
+  const st = document.getElementById('streamingStatusMsg');
+  if (st) st.textContent = id ? 'Verifica link in corso...' : 'Verifica di tutti i link in corso...';
+  try {
+    const resp = await fetch('/api/streaming/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    });
+    const data = await resp.json();
+    if (resp.ok && data.ok) {
+      appSettings.streaming_sources = data.sources;
+      (data.results || []).forEach(r => {
+        if (r && r.id) streamingCheckResults[r.id] = r.detail || (r.last_status === 'ok' ? 'Online' : 'Offline');
+      });
+      window.openAiSettings('databases');
+    } else if (st) {
+      st.textContent = data.error || 'Errore verifica link.';
+    }
+  } catch (err) {
+    if (st) st.textContent = 'Errore rete: ' + err.message;
+  }
+};
+
+function formatImdbVotesCompact(votes) {
+  const n = Number(votes);
+  if (!Number.isFinite(n) || n < 0 || votes === null || votes === undefined || votes === '') return '';
+  if (n >= 1000000) return `${(n / 1000000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (n >= 1000) return n >= 10000 ? `${Math.round(n / 1000)}k` : `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  return String(Math.round(n));
+}
+
+function formatImdbBadgeHtml(f, detailed = false) {
+  if (!f || f.imdb_rating === null || f.imdb_rating === undefined || f.imdb_rating === '') return '';
+  const rating = Number(f.imdb_rating);
+  if (!Number.isFinite(rating)) return '';
+  const votesTxt = formatImdbVotesCompact(f.imdb_votes);
+  if (detailed) {
+    const label = `${rating.toFixed(1)} / 10${votesTxt ? ` (${votesTxt} voti)` : ''}`;
+    const id = String(f.imdb_id || '').trim();
+    if (id.startsWith('tt')) {
+      return `<a class="role-badge role-best" style="text-decoration:none;" href="https://www.imdb.com/title/${escHtml(id)}/" target="_blank" rel="noopener">IMDb ${escHtml(label)}</a>`;
+    }
+    return `<span class="role-badge role-best">IMDb ${escHtml(label)}</span>`;
+  }
+  const titleAttr = votesTxt ? ` title="IMDb ${rating.toFixed(1)}/10 (${votesTxt} voti)"` : '';
+  return `<span class="role-badge role-best" style="font-size:0.74rem;padding:1px 6px;"${titleAttr}>IMDb ${rating.toFixed(1)}${votesTxt ? ` (${votesTxt})` : ''}</span>`;
+}
+
 function formatFilmRating(f, detailed = false) {
   if (f && f.source === 'tmdb') {
     if (f.tmdb_vote === null || f.tmdb_vote === undefined) return '';
@@ -275,11 +598,13 @@ async function ensureTmdbGenresLoaded() {
 function syncSourceButtonsAndFilters() {
   const hasTmdb = Boolean((appSettings.tmdb_api_key || '').trim());
   const hasOmdb = Boolean((appSettings.omdb_api_key || '').trim());
+  const hasImdb = Boolean(imdbStatus && imdbStatus.available);
 
   const allBtn = document.getElementById('sourceAllBtn');
   const localBtn = document.getElementById('sourceLocalBtn');
   const tmdbBtn = document.getElementById('sourceTmdbBtn');
   const omdbBtn = document.getElementById('sourceOmdbBtn');
+  const imdbBtn = document.getElementById('sourceImdbBtn');
   const wikiBtn = document.getElementById('sourceWikiBtn');
 
   if (tmdbBtn) {
@@ -291,6 +616,10 @@ function syncSourceButtonsAndFilters() {
     omdbBtn.disabled = !hasOmdb || omdbLimited || isOffline;
     omdbBtn.title = isOffline ? OFFLINE_TOOLTIP : (!hasOmdb ? 'Richiede chiave OMDb' : (omdbLimited ? OMDB_RATE_LIMIT_TOOLTIP : ''));
   }
+  if (imdbBtn) {
+    imdbBtn.disabled = !hasImdb;
+    imdbBtn.title = hasImdb ? `Dataset locale (${Number(imdbStatus.count || 0).toLocaleString('it-IT')} film)` : 'Scarica IMDb Datasets da Impostazioni → Database';
+  }
   if (wikiBtn) {
     wikiBtn.disabled = isOffline;
     wikiBtn.title = isOffline ? OFFLINE_TOOLTIP : '';
@@ -299,6 +628,7 @@ function syncSourceButtonsAndFilters() {
   // If currently on a source whose key was removed, OMDb rate-limited, or offline, fall back gracefully
   if (searchSource === 'tmdb' && (!hasTmdb || isOffline)) searchSource = isOffline ? 'local' : 'all';
   if (searchSource === 'omdb' && (!hasOmdb || isOffline || (omdbQuotaStatus && omdbQuotaStatus.rate_limited))) searchSource = isOffline ? 'local' : 'all';
+  if (searchSource === 'imdb' && !hasImdb) searchSource = isOffline ? 'local' : 'all';
   if (searchSource === 'wiki' && isOffline) searchSource = 'local';
 
   const map = [
@@ -306,6 +636,7 @@ function syncSourceButtonsAndFilters() {
     [localBtn, 'local'],
     [tmdbBtn, 'tmdb'],
     [omdbBtn, 'omdb'],
+    [imdbBtn, 'imdb'],
     [wikiBtn, 'wiki'],
   ];
   for (const [btn, key] of map) {
@@ -318,9 +649,11 @@ function syncSourceButtonsAndFilters() {
   const allFilters = document.getElementById('advAllFilters');
   const localFilters = document.getElementById('advLocalFilters');
   const tmdbFilters = document.getElementById('advTmdbFilters');
+  const imdbFilters = document.getElementById('advImdbFilters');
   if (allFilters) allFilters.style.display = (searchSource === 'all') ? '' : 'none';
   if (localFilters) localFilters.style.display = (searchSource === 'local') ? '' : 'none';
   if (tmdbFilters) tmdbFilters.style.display = (searchSource === 'tmdb') ? '' : 'none';
+  if (imdbFilters) imdbFilters.style.display = (searchSource === 'imdb') ? '' : 'none';
 
   // Opzione B: keep exclusive TMDB filters visible but disabled with tooltip when key missing
   const tmdbOnlyFields = [
@@ -358,7 +691,7 @@ function syncSourceButtonsAndFilters() {
 }
 
 window.setSearchSource = function(src) {
-  const allowed = ['all', 'local', 'tmdb', 'omdb', 'wiki'];
+  const allowed = ['all', 'local', 'tmdb', 'omdb', 'imdb', 'wiki'];
   searchSource = allowed.includes(src) ? src : 'all';
   syncSourceButtonsAndFilters();
 
@@ -526,7 +859,7 @@ function hasActiveAllFilters() {
   const allIds = [
     'allStarsMin', 'allStarsMax', 'allYearMin', 'allYearMax',
     'allDurMin', 'allDurMax', 'allColore', 'allPaese',
-    'allTmdbGenre', 'allTmdbVoteMin', 'allTmdbPerson',
+    'allTmdbGenre', 'allTmdbVoteMin', 'allTmdbPerson', 'allImdbMin', 'allImdbSort',
   ];
   return allIds.some(id => {
     const el = document.getElementById(id);
@@ -538,7 +871,8 @@ function resetFiltersOnly() {
   ['starsMin', 'starsMax', 'yearMin', 'yearMax', 'durMin', 'durMax', 'colore', 'paese',
    'tmdbYearMin', 'tmdbYearMax', 'tmdbGenre', 'tmdbCountry', 'tmdbVoteMin', 'tmdbPerson', 'tmdbDurMin', 'tmdbDurMax',
    'allStarsMin', 'allStarsMax', 'allYearMin', 'allYearMax', 'allDurMin', 'allDurMax', 'allColore', 'allPaese',
-   'allTmdbGenre', 'allTmdbVoteMin', 'allTmdbPerson']
+   'allTmdbGenre', 'allTmdbVoteMin', 'allTmdbPerson', 'allImdbMin', 'allImdbSort', 'imdbMin', 'imdbSort',
+   'imdbTabYearMin', 'imdbTabYearMax', 'imdbTabDurMin', 'imdbTabDurMax', 'imdbTabMin', 'imdbTabSort']
     .forEach(id => {
       const el = document.getElementById(id);
       if (el) el.value = '';
@@ -644,8 +978,9 @@ function renderGroupCardsHtml(g, itemCounterObj) {
     if (f.colore) metaParts.push(escHtml(f.colore));
     if (f.durata_min) metaParts.push(escHtml(f.durata_min + "'"));
 
+    const imdbBadge = formatImdbBadgeHtml(f, false);
     cardsHtml += `<article class="card" style="border-left-color:${g.color}" onclick="openCardFromList('${key}')">`;
-    cardsHtml += `<div class="card-top"><h2 class="film-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2><div class="stars">${formatFilmRating(f)}</div></div>`;
+    cardsHtml += `<div class="card-top"><h2 class="film-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2><div class="stars" style="display:flex;gap:6px;align-items:center;">${formatFilmRating(f)}${imdbBadge}</div></div>`;
     if (metaParts.length) cardsHtml += `<div class="meta">${metaParts.join(' &middot; ')}</div>`;
     if (f.regista) cardsHtml += `<div class="meta"><strong>Regia:</strong> ${escHtml(f.regista)}</div>`;
     cardsHtml += `</article>`;
@@ -1062,6 +1397,8 @@ function renderUnifiedResults(data, q, resetCategory = true) {
       : '';
 
     const ratingsHtml = renderUnifiedRatingsHtml(f.ratings);
+    const hasOmdbImdbChip = Array.isArray(f.ratings) && f.ratings.some(r => String(r.label || '').toLowerCase().includes('imdb'));
+    const imdbBadgeUnified = (!hasOmdbImdbChip && f.imdb_rating) ? `<div style="margin:4px 0;">${formatImdbBadgeHtml(f, false)}</div>` : '';
     const discHtml = renderDiscrepanciesHtml(f.discrepancies);
 
     const reviewsHtml = (f.reviews || []).map(rev => {
@@ -1100,6 +1437,7 @@ function renderUnifiedResults(data, q, resetCategory = true) {
             ${alertHtml}
             ${discHtml}
             ${ratingsHtml}
+            ${imdbBadgeUnified}
             ${(reviewsHtml || webHtml) ? `<div class="unified-reviews-list">${reviewsHtml}${webHtml}</div>` : ''}
           </div>
         </div>
@@ -1382,6 +1720,7 @@ async function runSearch(keepScroll = false) {
       ['colore', 'allColore'], ['paese', 'allPaese'],
       ['genre', 'allTmdbGenre'], ['vote_min', 'allTmdbVoteMin'],
       ['person', 'allTmdbPerson'],
+      ['imdb_min', 'allImdbMin'], ['imdb_sort', 'allImdbSort'],
     ];
     for (const [paramName, elId] of allIds) {
       const el = document.getElementById(elId);
@@ -1395,6 +1734,7 @@ async function runSearch(keepScroll = false) {
       ['year_min', 'yearMin'], ['year_max', 'yearMax'],
       ['dur_min', 'durMin'], ['dur_max', 'durMax'],
       ['colore', 'colore'], ['paese', 'paese'],
+      ['imdb_min', 'imdbMin'], ['imdb_sort', 'imdbSort'],
     ];
     for (const [paramName, elId] of ids) {
       const v = document.getElementById(elId).value.trim();
@@ -1415,6 +1755,17 @@ async function runSearch(keepScroll = false) {
       if (v) params.set(paramName, v);
     }
     if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
+  } else if (searchSource === 'imdb') {
+    const imdbIds = [
+      ['year_min', 'imdbTabYearMin'], ['year_max', 'imdbTabYearMax'],
+      ['dur_min', 'imdbTabDurMin'], ['dur_max', 'imdbTabDurMax'],
+      ['imdb_min', 'imdbTabMin'], ['imdb_sort', 'imdbTabSort'],
+    ];
+    for (const [paramName, elId] of imdbIds) {
+      const el = document.getElementById(elId);
+      const v = el ? el.value.trim() : '';
+      if (v) params.set(paramName, v);
+    }
   } else {
     if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
   }
@@ -1430,6 +1781,8 @@ async function runSearch(keepScroll = false) {
     resultsEl.innerHTML = '<div class="empty-msg">Ricerca su TMDB in corso...</div>';
   } else if (searchSource === 'omdb') {
     resultsEl.innerHTML = '<div class="empty-msg">Ricerca su OMDb in corso...</div>';
+  } else if (searchSource === 'imdb') {
+    resultsEl.innerHTML = '<div class="empty-msg">Ricerca su IMDb Datasets in corso...</div>';
   }
 
   try {
@@ -1439,7 +1792,9 @@ async function runSearch(keepScroll = false) {
         ? `${API_ENDPOINTS.wikiSearch}?`
         : (searchSource === 'tmdb'
           ? `${API_ENDPOINTS.tmdbSearch}?`
-          : (searchSource === 'omdb' ? `${API_ENDPOINTS.omdbSearch}?` : `${API_ENDPOINTS.search}?`)));
+          : (searchSource === 'omdb'
+            ? `${API_ENDPOINTS.omdbSearch}?`
+            : (searchSource === 'imdb' ? `${API_ENDPOINTS.imdbSearch}?` : `${API_ENDPOINTS.search}?`))));
     const resp = await fetch(endpoint + params.toString());
     const data = await resp.json();
     if (!resp.ok || data.error) {
@@ -1550,6 +1905,7 @@ function renderModalView(itemKey) {
         </div>
       </div>
       ${(reviewsHtml || webHtml) ? `<div class="unified-reviews-list">${reviewsHtml}${webHtml}</div>` : ''}
+      <div id="streamingPanel"></div>
       <div class="modal-export-bar">
         <span style="font-size:0.8rem;font-weight:600;color:#475569;margin-right:2px;">Esporta scheda:</span>
         <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'xlsx')">Excel (.xlsx)</button>
@@ -1558,6 +1914,7 @@ function renderModalView(itemKey) {
         <span id="exportSingleStatus" style="font-size:0.8rem;color:#475569;margin-left:auto;"></span>
       </div>
       <div class="modal-footer">
+        <button type="button" class="btn-outline-cream" onclick="checkFilmStreaming('${itemKey}')">Vedi in streaming free</button>
         ${extLinks.join(' ')}
         <span style="flex:1;"></span>
       </div>
@@ -1622,8 +1979,10 @@ function renderModalView(itemKey) {
     if (f.recensione) html += `<div class="modal-review"><strong>Sinossi:</strong> ${highlight(f.recensione, q)}</div>`;
 
     html += `
+      <div id="streamingPanel"></div>
       <div class="modal-footer">
         <a class="btn-std" style="text-decoration:none;" href="${escHtml(extUrl)}" target="_blank" rel="noopener">${extLabel}</a>
+        <button type="button" class="btn-outline-cream" onclick="checkFilmStreaming('${itemKey}')">Vedi in streaming free</button>
         <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'xlsx')">Excel (.xlsx)</button>
         <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'pdf')">PDF (.pdf)</button>
         <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'docx')">Word (.docx)</button>
@@ -1658,7 +2017,9 @@ function renderModalView(itemKey) {
     <h2 class="modal-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
   `;
   if (f.stelle !== null && f.stelle !== undefined && f.stelle !== '') {
-    html += `<div class="modal-stars">${formatStars(f.stelle)}</div>`;
+    html += `<div class="modal-stars" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span>${formatStars(f.stelle)}</span>${formatImdbBadgeHtml(f, true)}</div>`;
+  } else if (f.imdb_rating) {
+    html += `<div class="modal-stars">${formatImdbBadgeHtml(f, true)}</div>`;
   }
   html += badgesHtml;
   if (metaChips.length) html += `<div class="modal-meta">${metaChips.join(' &middot; ')}</div>`;
@@ -1668,6 +2029,7 @@ function renderModalView(itemKey) {
 
   html += `
     <div id="wikiPanel"></div>
+    <div id="streamingPanel"></div>
     <div class="modal-export-bar">
       <span style="font-size:0.8rem;font-weight:600;color:#475569;margin-right:2px;">Esporta scheda:</span>
       <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'xlsx')">Excel (.xlsx)</button>
@@ -1677,6 +2039,7 @@ function renderModalView(itemKey) {
     </div>
     <div class="modal-footer">
       <button type="button" class="btn-wiki" onclick="verifyWikipedia('${itemKey}')">Verifica su Wikipedia</button>
+      <button type="button" class="btn-outline-cream" onclick="checkFilmStreaming('${itemKey}')">Vedi in streaming free</button>
       <button type="button" class="btn-std" onclick="renderModalEdit('${itemKey}')">Edit</button>
     </div>
   `;
@@ -5442,6 +5805,52 @@ window.removeCloudKeyGroup = async function(engine, apiKey) {
   window.openAiSettings('ai');
 };
 
+window.startImdbSync = async function() {
+  const btn = document.getElementById('imdbSyncBtn');
+  const stEl = document.getElementById('imdbSyncStatus');
+  if (btn) btn.disabled = true;
+  if (stEl) stEl.textContent = 'Avvio aggiornamento IMDb Datasets...';
+  const jobId = 'imdb-' + Date.now();
+  imdbSyncJob = { jobId, done: false };
+  try {
+    const resp = await fetch('/api/imdb/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ job_id: jobId }),
+    });
+    const res = await resp.json();
+    if (!resp.ok || !res.ok) {
+      if (stEl) stEl.textContent = res.error || 'Errore avvio sync IMDb.';
+      if (btn) btn.disabled = false;
+      imdbSyncJob = null;
+      return;
+    }
+    const timer = setInterval(async () => {
+      try {
+        const pr = await fetch('/api/imdb/sync-progress?job_id=' + encodeURIComponent(jobId));
+        const pd = await pr.json();
+        const curEl = document.getElementById('imdbSyncStatus');
+        if (curEl) curEl.textContent = pd.message || 'Aggiornamento in corso...';
+        if (pd.done) {
+          clearInterval(timer);
+          imdbSyncJob = null;
+          const sr = await fetch('/api/imdb/status');
+          const sd = await sr.json();
+          if (sd && sd.ok) {
+            imdbStatus = sd;
+            syncSourceButtonsAndFilters();
+          }
+          if (activeSettingsTab === 'databases') window.openAiSettings('databases');
+        }
+      } catch { /* retry on next tick */ }
+    }, 1000);
+  } catch (err) {
+    if (stEl) stEl.textContent = 'Errore: ' + err.message;
+    if (btn) btn.disabled = false;
+    imdbSyncJob = null;
+  }
+};
+
 window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
   isAiChatOpen = false;
   activeSettingsTab = tabName;
@@ -5490,6 +5899,19 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
           </div>
           <span class="role-badge role-ok">Attivo</span>
         </div>
+        <div class="provider-row">
+          <div>
+            <strong>IMDb Non-Commercial Datasets</strong>
+            <div style="font-size:0.8rem;color:#475569;">
+              ${imdbStatus.available
+                ? `Indicizzati ${Number(imdbStatus.count || 0).toLocaleString('it-IT')} film (${escHtml(String(imdbStatus.size_mb || 0))} MB)${imdbStatus.last_updated ? ` · Ultimo aggiornamento: ${escHtml(imdbStatus.last_updated.slice(0, 10))}` : ''}`
+                : 'Non ancora scaricato (database separato <code>imdb_titles.db</code>)'}
+            </div>
+            <div id="imdbSyncStatus" style="font-size:0.78rem;color:#475569;margin-top:3px;"></div>
+            <div style="font-size:0.74rem;color:#64748b;margin-top:3px;">Information courtesy of IMDb (<a href="https://www.imdb.com" target="_blank" rel="noopener">https://www.imdb.com</a>). Used with permission.</div>
+          </div>
+          <button type="button" id="imdbSyncBtn" class="btn-outline-cream" ${imdbSyncJob ? 'disabled' : ''} onclick="startImdbSync()">Aggiorna IMDb Datasets</button>
+        </div>
         ${hasTmdb ? `
         <div class="provider-row">
           <div>
@@ -5512,6 +5934,7 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
         </div>
         ` : ''}
       </div>
+      ${renderStreamingManagementHtml()}
       ${renderApiKeyCardHtml('tmdb', 'settings')}
       ${renderApiKeyCardHtml('omdb', 'settings')}
       <div class="modal-footer">
@@ -6024,6 +6447,8 @@ startupReadyPromise = (async function initApp() {
     if ((appSettings.tmdb_api_key || '').trim()) ensureTmdbGenresLoaded();
     hardwareInfo = data.hardware || null;
     localEnginesStatus = data.local_engines_status || [];
+    if (data.imdb_status) imdbStatus = data.imdb_status;
+    updateImdbStaleBanner();
     discoveredLocalModels = data.discovered_local_models || [];
     runningOllamaModels = data.running_ollama_models || [];
     if (!data.wizard_completed) {
