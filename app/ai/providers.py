@@ -276,9 +276,15 @@ def ensure_local_engine_ready(provider: dict[str, Any], progress_cb: Any = None)
             progress_cb("Verifica motore Ollama...")
         if _is_http_reachable(probe):
             return True, ""
-        ollama_bin = shutil.which("ollama")
+        ollama_bin = None
+        try:
+            from app.ai.discovery import find_engine_binary
+
+            ollama_bin = find_engine_binary("ollama")
+        except Exception:
+            ollama_bin = shutil.which("ollama")
         if not ollama_bin:
-            return False, f"CLI 'ollama' non trovata nel PATH e server non in ascolto su {base}."
+            return False, f"CLI 'ollama' non trovata e server non in ascolto su {base}."
         if progress_cb is not None:
             progress_cb("Avvio del server Ollama in background...")
         try:
@@ -307,9 +313,23 @@ def ensure_local_engine_ready(provider: dict[str, Any], progress_cb: Any = None)
             return True, ""
         is_lmstudio = ("1234" in base) or ("lm studio" in name.lower()) or ("lmstudio" in pid)
         if is_lmstudio:
-            lms_bin = shutil.which("lms")
+            lms_bin = None
+            lm_installed = False
+            try:
+                from app.ai.discovery import detect_engine_installation
+
+                lm_info = detect_engine_installation("lmstudio")
+                lms_bin = lm_info.get("bin_path") or None
+                lm_installed = bool(lm_info.get("installed"))
+            except Exception:
+                lms_bin = shutil.which("lms")
             if not lms_bin:
-                return False, f"CLI 'lms' di LM Studio non trovata nel PATH e server non in ascolto su {base}."
+                if lm_installed:
+                    return (
+                        False,
+                        f"LM Studio è installato ma spento: apri LM Studio e avvia il server locale sulla porta 1234 (CLI 'lms' non trovata).",
+                    )
+                return False, f"LM Studio non rilevato e server non in ascolto su {base}."
             if progress_cb is not None:
                 progress_cb("Avvio di LM Studio e caricamento del modello in corso...")
             try:
@@ -449,6 +469,7 @@ def call_with_fallback(
         except Exception as exc:
             if cancel_event is not None and cancel_event.is_set():
                 return {"ok": False, "cancelled": True, "error": "Richiesta interrotta dall'utente.", "attempts": attempts}
+            sys.stderr.write(f"[AI fallback] {prov.get('name', pid)} ({prov.get('model', '')}) fallito: {exc}\n")
             attempts.append({"provider_id": pid, "name": prov.get("name", pid), "status": f"errore: {exc}"})
 
     detail = "; ".join(f"{a['name']}: {a['status']}" for a in attempts)

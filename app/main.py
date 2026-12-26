@@ -18,6 +18,7 @@ from app.ai.discovery import (
     discover_cloud_models,
     discover_local_environment,
     discover_local_models,
+    find_engine_binary,
     find_new_local_models,
 )
 from app.ai.hardware import analyze_hardware, detect_hardware
@@ -1158,6 +1159,84 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     try:
                         saved_path = download_gguf_model(gguf_url, filename)
                         self._send_json({"ok": True, "path": str(saved_path), "filename": saved_path.name})
+                    except Exception as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, 500)
+                    return
+                if mode == "lmstudio":
+                    import subprocess
+                    import sys as _sys
+
+                    if not model_tag:
+                        self._send_json({"ok": False, "error": "Identificativo modello LM Studio mancante."}, 400)
+                        return
+                    lms_bin = find_engine_binary("lmstudio")
+                    if not lms_bin:
+                        self._send_json(
+                            {"ok": False, "error": "CLI 'lms' di LM Studio non trovata. Installa/abilita la CLI di LM Studio oppure usa Ollama."},
+                            400,
+                        )
+                        return
+                    creationflags = subprocess.CREATE_NO_WINDOW if _sys.platform == "win32" else 0
+                    if job_id:
+                        cancel_ev = ctx.register_install_job(job_id)
+                        ctx.set_install_progress(job_id, f"Avvio download LM Studio ({model_tag})...", None)
+
+                        def _run_lmstudio_get() -> None:
+                            proc = None
+                            try:
+                                proc = subprocess.Popen(
+                                    [lms_bin, "get", model_tag],
+                                    stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT,
+                                    text=True,
+                                    errors="replace",
+                                    creationflags=creationflags,
+                                )
+                                last_line = ""
+                                while proc.poll() is None:
+                                    if cancel_ev.is_set():
+                                        proc.terminate()
+                                        try:
+                                            proc.wait(timeout=3.0)
+                                        except subprocess.TimeoutExpired:
+                                            proc.kill()
+                                        msg = "Download LM Studio interrotto dall'utente."
+                                        ctx.set_install_progress(job_id, msg, None, done=True, ok=False, error=msg, cancelled=True)
+                                        return
+                                    if proc.stdout:
+                                        line = proc.stdout.readline().strip()
+                                        if line:
+                                            last_line = line
+                                            ctx.set_install_progress(job_id, f"{model_tag}: {line[:120]}", None)
+                                rest = proc.stdout.read().strip() if proc.stdout else ""
+                                if rest:
+                                    last_line = rest.splitlines()[-1].strip()
+                                if proc.returncode == 0:
+                                    ctx.set_install_progress(job_id, f"{model_tag} installato in LM Studio!", 100, done=True, ok=True)
+                                else:
+                                    err = last_line[:240] or f"Errore lms get (codice {proc.returncode})"
+                                    ctx.set_install_progress(job_id, err, None, done=True, ok=False, error=err)
+                            except Exception as exc:
+                                ctx.set_install_progress(job_id, str(exc), None, done=True, ok=False, error=str(exc))
+                            finally:
+                                ctx.finish_install_job(job_id)
+
+                        threading.Thread(target=_run_lmstudio_get, daemon=True).start()
+                        self._send_json({"ok": True, "started": True, "job_id": job_id})
+                        return
+                    try:
+                        proc = subprocess.run(
+                            [lms_bin, "get", model_tag],
+                            capture_output=True,
+                            text=True,
+                            timeout=600,
+                            creationflags=creationflags,
+                        )
+                        if proc.returncode == 0:
+                            self._send_json({"ok": True, "model": model_tag})
+                        else:
+                            err = (proc.stderr or proc.stdout or f"Errore lms get ({proc.returncode})").strip()[:240]
+                            self._send_json({"ok": False, "error": err}, 502)
                     except Exception as exc:
                         self._send_json({"ok": False, "error": str(exc)}, 500)
                     return
