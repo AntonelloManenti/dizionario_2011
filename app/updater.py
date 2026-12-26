@@ -269,20 +269,36 @@ def launch_installer_and_exit(installer_path: Path, *, relaunch: bool = True) ->
         )
         os._exit(0)
     elif sys.platform == "darwin":
-        # Mount .dmg, replace .app bundle in /Applications, unmount and optionally relaunch
+        # Mount .dmg, replace .app bundle in /Applications, clean legacy bundles, unmount and optionally relaunch
         mount_point = Path(tempfile.mkdtemp(prefix="dizionario_dmg_"))
         subprocess.run(["hdiutil", "attach", str(installer_path), "-mountpoint", str(mount_point), "-nobrowse", "-quiet"], check=True)
         src_app = mount_point / "Mestolo 2011.app"
         dst_app = Path("/Applications/Mestolo 2011.app")
-        legacy_app = Path("/Applications/Il Mestolo 2011.app")
+        legacy_apps = [
+            Path("/Applications/Il Mestolo 2011.app"),
+            Path("/Applications/Mereghetti 2011.app"),
+            Path.home() / "Applications" / "Il Mestolo 2011.app",
+            Path.home() / "Applications" / "Mereghetti 2011.app",
+        ]
         lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-        relaunch_cmd = f" && open -a '{dst_app}'" if relaunch else ""
+        legacy_cleanup_cmds = " ; ".join(
+            f"( '{lsregister}' -u '{lp}' >/dev/null 2>&1 || true; rm -rf '{lp}' >/dev/null 2>&1 || true )"
+            for lp in legacy_apps
+        )
+        relaunch_cmd = f" && open -n -a '{dst_app}'" if relaunch else ""
         script = (
-            f"sleep 1 && rm -rf '{dst_app}' && cp -R '{src_app}' '{dst_app}' "
+            f"sleep 2 "
+            f"&& (pkill -f 'Il Mestolo 2011.app' >/dev/null 2>&1 || true) "
+            f"&& (pkill -f 'Mereghetti 2011.app' >/dev/null 2>&1 || true) "
+            f"&& rm -rf '{dst_app}' "
+            f"&& cp -R '{src_app}' '{dst_app}' "
             f"&& touch '{dst_app}' "
-            f"&& rm -rf '{legacy_app}' "
+            f"&& (xattr -cr '{dst_app}' >/dev/null 2>&1 || true) "
+            f"&& ( {legacy_cleanup_cmds} ) "
             f"&& ('{lsregister}' -f '{dst_app}' >/dev/null 2>&1 || true) "
-            f"&& hdiutil detach '{mount_point}' -quiet{relaunch_cmd}"
+            f"&& (hdiutil detach '{mount_point}' -quiet || hdiutil detach '{mount_point}' -force -quiet || true) "
+            f"&& (rmdir '{mount_point}' >/dev/null 2>&1 || true)"
+            f"{relaunch_cmd}"
         )
         subprocess.Popen(["/bin/sh", "-c", script], start_new_session=True)
         os._exit(0)
