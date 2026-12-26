@@ -2570,6 +2570,24 @@ function getOptionalRecommendedToDownload() {
   return list;
 }
 
+function extractFallbackReason(attempts) {
+  if (!Array.isArray(attempts) || attempts.length === 0) return '';
+  const failed = attempts.find(a => a && typeof a.status === 'string' && a.status.toLowerCase().startsWith('errore'));
+  if (!failed) return '';
+  const raw = failed.status.replace(/^errore:\s*/i, '').trim();
+  const httpMatch = raw.match(/\bHTTP\s+(\d{3})\b/i);
+  if (httpMatch) return `HTTP ${httpMatch[1]}`;
+  if (/timeout|timed out/i.test(raw)) return 'timeout';
+  if (raw.length > 48) return raw.slice(0, 45).trim() + '…';
+  return raw;
+}
+
+function formatFallbackBadgeText(data, usedLabel) {
+  const reason = extractFallbackReason(data && data.attempts);
+  const suffix = reason ? ` (${reason})` : '';
+  return `Fallback da ${data.fallback_from} → ${usedLabel}${suffix}`;
+}
+
 window.openOllamaDownload = function() {
   window.open('https://ollama.com/download', '_blank', 'noopener');
 };
@@ -2599,13 +2617,14 @@ function getEngineStateForProvider(p) {
     : ((p.endpoint && String(p.endpoint).includes('1234')) || String(p.name || '').toLowerCase().includes('lm studio') ? 'lmstudio' : (p.engine || 'local'));
   const stObj = (localEnginesStatus || []).find(e => e.id === engId || (p.endpoint && e.url && e.url.replace(/\/+$/, '') === String(p.endpoint).replace(/\/+$/, '')));
   const dispName = stObj ? stObj.label : (engId === 'ollama' ? 'Ollama' : (engId === 'lmstudio' ? 'LM Studio' : (p.name || engId)));
-  const ollamaActiveNow = engId === 'ollama' && (runningOllamaModels.length > 0 || chatIsThinking);
-  const listening = ollamaActiveNow || (stObj ? (stObj.state === 'listening' || Boolean(stObj.reachable)) : false);
-  return {
-    key: `local:${engId}`,
-    label: listening ? `${dispName}: In ascolto` : `${dispName}: Spento`,
-    cls: listening ? 'role-ok' : 'role-best',
-  };
+  const state = stObj
+    ? (stObj.state || (stObj.reachable ? 'listening' : (stObj.installed ? 'stopped' : 'missing')))
+    : (engId === 'ollama' && runningOllamaModels.length > 0 ? 'listening' : 'missing');
+  const label = state === 'listening'
+    ? `${dispName}: In ascolto`
+    : (state === 'stopped' ? `${dispName}: Installato (spento)` : `${dispName}: Non installato`);
+  const cls = state === 'listening' ? 'role-ok' : (state === 'stopped' ? 'role-best' : 'role-fallback');
+  return { key: `local:${engId}`, label, cls };
 }
 
 function getChatEngineBadgesHtml(sqlProv, textProv) {
@@ -3372,7 +3391,7 @@ window._runAiChatExecute = async function(opts) {
     const usedLabel = formatProviderLabel(data.used_provider_name, data.used_model);
     const sqlUsedNote = data.used_sql_model ? `SQL: ${data.used_sql_model} → Analisi: ` : '';
     const fb = data.used_fallback
-      ? `Fallback da ${data.fallback_from} → ${usedLabel}`
+      ? formatFallbackBadgeText(data, usedLabel)
       : `${sqlUsedNote}${usedLabel}`;
     const dbCount = Number(data.db_context_count ?? 0);
     const tmdbCount = Number(data.tmdb_context_count ?? 0);
@@ -3656,7 +3675,7 @@ window.confirmTextOperationAndAnswer = async function() {
     const usedLabel = formatProviderLabel(data.used_provider_name, data.used_model);
     const sqlUsedNote = data.used_sql_model ? `SQL: ${data.used_sql_model} → Analisi: ` : '';
     const fb = data.used_fallback
-      ? `Fallback da ${data.fallback_from} → ${usedLabel}`
+      ? formatFallbackBadgeText(data, usedLabel)
       : `${sqlUsedNote}${usedLabel}`;
     const dbCount = Number(data.db_context_count ?? 0);
     const tmdbCount = Number(data.tmdb_context_count ?? 0);
@@ -4394,6 +4413,75 @@ window.saveCustomSetup = async function() {
   window.openAiSettings('ai');
 };
 
+function formatEngineDiagBadge(engineObj, fallbackLabel) {
+  if (!engineObj) {
+    return `<span class="role-badge role-fallback">${escHtml(fallbackLabel)}: Non installato</span>`;
+  }
+  const state = engineObj.state || (engineObj.reachable ? 'listening' : (engineObj.installed ? 'stopped' : 'missing'));
+  if (state === 'listening') {
+    const cnt = Number(engineObj.model_count || 0);
+    return `<span class="role-badge role-ok">${escHtml(engineObj.label)}: Attivo (${cnt} modelli)</span>`;
+  }
+  if (state === 'stopped') {
+    return `<span class="role-badge role-best">${escHtml(engineObj.label)}: Installato ma spento</span>`;
+  }
+  return `<span class="role-badge role-fallback">${escHtml(engineObj.label)}: Non installato</span>`;
+}
+
+function renderDiagnosticEngineChoiceBoxHtml(hwData, engines) {
+  const hw = (hwData && hwData.hardware) || {};
+  const osLabel = hw.os ? `${hw.os}${hw.arch ? ` (${hw.arch})` : ''}` : 'n/d';
+  const availRam = Number(hw.available_ram_gb || 0);
+  const totalRam = Number(hw.total_ram_gb || 0);
+  const ramLabel = totalRam > 0 ? `${availRam.toFixed(1)} GB liberi / ${totalRam.toFixed(1)} GB` : 'n/d';
+
+  const ollamaEng = (engines || []).find(e => e.id === 'ollama') || null;
+  const lmEng = (engines || []).find(e => e.id === 'lmstudio') || null;
+  const ollamaState = ollamaEng ? (ollamaEng.state || (ollamaEng.reachable ? 'listening' : (ollamaEng.installed ? 'stopped' : 'missing'))) : 'missing';
+  const lmState = lmEng ? (lmEng.state || (lmEng.reachable ? 'listening' : (lmEng.installed ? 'stopped' : 'missing'))) : 'missing';
+
+  const ollamaActionHtml = ollamaState === 'listening'
+    ? '<span class="role-badge role-ok">Attivo</span>'
+    : (ollamaState === 'stopped'
+        ? '<span class="role-badge role-best">Avvia Ollama (già installato)</span>'
+        : '<button type="button" class="btn-ai" onclick="openOllamaDownload()">Scarica Ollama</button>');
+
+  const lmActionHtml = lmState === 'listening'
+    ? '<span class="role-badge role-ok">Attivo (:1234)</span>'
+    : (lmState === 'stopped'
+        ? '<span class="role-badge role-best">Apri LM Studio → avvia server porta 1234</span>'
+        : '<span class="role-badge role-fallback">Non installato</span>');
+
+  return `
+    <div class="sub-panel" style="margin:0 0 12px;">
+      <h4 style="margin:0 0 6px;font-size:0.9rem;">Diagnosi motori e scelta libera</h4>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;font-size:0.8rem;">
+        <span class="role-badge role-installed-gray">OS: ${escHtml(osLabel)}</span>
+        <span class="role-badge role-installed-gray">RAM: ${escHtml(ramLabel)}</span>
+        ${formatEngineDiagBadge(ollamaEng, 'Ollama')}
+        ${formatEngineDiagBadge(lmEng, 'LM Studio')}
+      </div>
+      <p style="font-size:0.8rem;color:#475569;margin:0 0 8px;">
+        <strong>Perché consigliamo Ollama:</strong> installazione e aggiornamento rapidi, rilascio automatico della RAM con <code>keep_alive: 0</code> e integrazione diretta via CLI senza dover tenere aperta un'interfaccia grafica esterna.
+      </p>
+      <div style="display:flex;flex-direction:column;gap:6px;">
+        <div class="provider-row" style="margin:0;">
+          <div><strong>Ollama</strong> <small>(Consigliato per l'automazione)</small></div>
+          <div>${ollamaActionHtml}</div>
+        </div>
+        <div class="provider-row" style="margin:0;">
+          <div><strong>LM Studio</strong> <small>(Alternativa con interfaccia grafica${lmState === 'stopped' ? ' · già installato, avvia il server locale su porta 1234' : ''})</small></div>
+          <div>${lmActionHtml}</div>
+        </div>
+        <div class="provider-row" style="margin:0;">
+          <div><strong>Solo API Cloud</strong> <small>(Gemini, OpenAI, Claude · zero RAM, nessuna installazione locale)</small></div>
+          <div><button type="button" class="btn-outline-cream" onclick="openCloudKeySettings()">Configura API Cloud</button></div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function renderRecommendedSetupHtml(hwData, engines) {
   const gate = (hwData && hwData.gate) || { passed: true };
   if (!gate.passed && !setupCustomMode) {
@@ -4411,15 +4499,11 @@ function renderRecommendedSetupHtml(hwData, engines) {
   }
   const rec = (hwData && hwData.recommendation) || {};
   const allAlts = Array.isArray(rec.alternatives) ? rec.alternatives : [];
+  const lmCanPull = (engines || []).some(e => e.id === 'lmstudio' && e.can_pull);
   const ollamaReachable = (engines || []).some(e => e.id === 'ollama' && e.reachable);
   const ollamaInstalled = isOllamaInstalledOrListening();
   const busy = Boolean(activeInstallJob && !activeInstallJob.done);
-  const ollamaMissingBanner = !ollamaInstalled ? `
-    <div class="ollama-missing-banner">
-      <span>Ollama non rilevato: per scaricare i modelli con 1 clic installa prima Ollama sul PC.</span>
-      <button type="button" class="btn-ai" onclick="openOllamaDownload()">Scarica Ollama</button>
-    </div>
-  ` : '';
+  const diagChoiceBoxHtml = renderDiagnosticEngineChoiceBoxHtml(hwData, engines);
 
   const renderRoleList = (roleKey, primary, alt) => {
     const seen = new Set();
@@ -4458,11 +4542,14 @@ function renderRecommendedSetupHtml(hwData, engines) {
       if (installed) {
         rightControls = `${recBadgeHtml}<span class="role-badge role-ok">Pronto all'uso</span>`;
       } else {
+        const lmModelArg = String(m.lmstudio_id || m.ollama_tag || '').split(' ')[0];
         const installBtn = ollamaReachable
           ? `<button type="button" class="btn-install-soft" ${busy ? 'disabled' : ''} onclick="installLocalModel('ollama', '${escHtml(m.ollama_tag)}', '${escHtml(m.role)}')">Installa</button>`
-          : (m.gguf_repo && m.gguf_file && ollamaInstalled
-              ? `<button type="button" class="btn-install-soft" ${busy ? 'disabled' : ''} onclick="installLocalModel('llama_cpp', '${escHtml(m.ollama_tag)}', '${escHtml(m.role)}', 'https://huggingface.co/${escHtml(m.gguf_repo)}/resolve/main/${escHtml(m.gguf_file)}', '${escHtml(m.gguf_file)}')">Installa</button>`
-              : `<button type="button" class="btn-install-soft" disabled title="Installa prima Ollama">Installa</button>`);
+          : (lmCanPull && lmModelArg
+              ? `<button type="button" class="btn-install-soft" ${busy ? 'disabled' : ''} onclick="installLocalModel('lmstudio', '${escHtml(lmModelArg)}', '${escHtml(m.role)}')">Installa (LM Studio)</button>`
+              : (m.gguf_repo && m.gguf_file && ollamaInstalled
+                  ? `<button type="button" class="btn-install-soft" ${busy ? 'disabled' : ''} onclick="installLocalModel('llama_cpp', '${escHtml(m.ollama_tag)}', '${escHtml(m.role)}', 'https://huggingface.co/${escHtml(m.gguf_repo)}/resolve/main/${escHtml(m.gguf_file)}', '${escHtml(m.gguf_file)}')">Installa</button>`
+                  : `<button type="button" class="btn-install-soft" disabled title="Installa prima Ollama o LM Studio (CLI lms)">Installa</button>`));
         rightControls = `${recBadgeHtml}<span class="role-badge role-best">Da scaricare</span>${installBtn}`;
       }
       return `
@@ -4484,7 +4571,7 @@ function renderRecommendedSetupHtml(hwData, engines) {
       <h3 style="margin:0 0 4px;">Modelli consigliati e stato download</h3>
       <p style="font-size:0.8rem;color:#475569;margin:0 0 10px;">Modelli raccomandati per l'hardware rilevato. I modelli non presenti possono essere installati con un clic.</p>
       <div id="localInstallStatus" style="margin:0 0 8px;font-size:0.84rem;color:#334155;">${renderInstallStatusBoxHtml()}</div>
-      ${ollamaMissingBanner}
+      ${diagChoiceBoxHtml}
       <h4 style="margin:6px 0 6px;font-size:0.88rem;color:var(--text);">Modelli per SQL (riformulazione + query)</h4>
       ${renderRoleList('sql', rec.sql_primary, rec.sql_alternative)}
       <h4 style="margin:12px 0 6px;font-size:0.88rem;color:var(--text);">Modelli per Analisi del testo (riassunto e risposta)</h4>
@@ -5313,9 +5400,9 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
       return `<span class="role-badge role-ok">${escHtml(e.label)}: In ascolto · ${e.model_count} modelli</span>`;
     }
     if (state === 'stopped') {
-      return `<span class="role-badge role-best">${escHtml(e.label)}: Spento (non in ascolto)</span>`;
+      return `<span class="role-badge role-best">${escHtml(e.label)}: Installato ma spento</span>`;
     }
-    return `<span class="role-badge role-fallback">${escHtml(e.label)}: Non rilevato</span>`;
+    return `<span class="role-badge role-fallback">${escHtml(e.label)}: Non installato</span>`;
   }).join(' ');
 
   const updStatusText = lastUpdateCheck

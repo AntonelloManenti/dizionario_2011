@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 from app.ai.standalone import find_llama_cpp_binary, list_running_ollama_models, list_standalone_gguf_models
@@ -132,6 +135,146 @@ DEFAULT_LOCAL_ENDPOINTS = [
 ]
 
 
+def _get_engine_candidate_paths(engine_id: str) -> tuple[list[Path], list[Path], list[Path]]:
+    """Return (bin_candidates, app_candidates, models_dir_candidates) for macOS and Windows."""
+    home = Path.home()
+    local_appdata = Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
+    bin_paths: list[Path] = []
+    app_paths: list[Path] = []
+    model_dirs: list[Path] = []
+
+    if engine_id == "ollama":
+        if sys.platform == "darwin":
+            bin_paths = [
+                Path("/opt/homebrew/bin/ollama"),
+                Path("/usr/local/bin/ollama"),
+                Path("/Applications/Ollama.app/Contents/Resources/ollama"),
+                home / "Applications" / "Ollama.app" / "Contents" / "Resources" / "ollama",
+            ]
+            app_paths = [
+                Path("/Applications/Ollama.app"),
+                home / "Applications" / "Ollama.app",
+            ]
+        elif sys.platform == "win32":
+            bin_paths = [
+                local_appdata / "Programs" / "Ollama" / "ollama.exe",
+            ]
+            app_paths = [
+                local_appdata / "Programs" / "Ollama" / "ollama app.exe",
+                local_appdata / "Programs" / "Ollama",
+            ]
+    elif engine_id == "lmstudio":
+        if sys.platform == "darwin":
+            bin_paths = [
+                home / ".lmstudio" / "bin" / "lms",
+                Path("/opt/homebrew/bin/lms"),
+                Path("/usr/local/bin/lms"),
+            ]
+            app_paths = [
+                Path("/Applications/LM Studio.app"),
+                home / "Applications" / "LM Studio.app",
+            ]
+        elif sys.platform == "win32":
+            bin_paths = [
+                home / ".lmstudio" / "bin" / "lms.exe",
+                home / ".lmstudio" / "bin" / "lms",
+            ]
+            app_paths = [
+                local_appdata / "Programs" / "LM Studio" / "LM Studio.exe",
+                local_appdata / "Programs" / "LM Studio",
+            ]
+        model_dirs = [
+            home / ".lmstudio" / "models",
+            home / ".cache" / "lm-studio" / "models",
+        ]
+
+    return bin_paths, app_paths, model_dirs
+
+
+def find_engine_binary(engine_id: str, bin_names: tuple[str, ...] | list[str] = ()) -> str | None:
+    """Locate an AI engine CLI binary via PATH or standard macOS/Windows install paths."""
+    names = tuple(bin_names) or (
+        ("ollama",) if engine_id == "ollama" else (("lms",) if engine_id == "lmstudio" else ())
+    )
+    for name in names:
+        if name:
+            found = shutil.which(name)
+            if found:
+                return found
+    bin_paths, _, _ = _get_engine_candidate_paths(engine_id)
+    for candidate in bin_paths:
+        try:
+            if candidate.is_file():
+                return str(candidate)
+        except OSError:
+            continue
+    return None
+
+
+def detect_engine_installation(engine_id: str, bin_names: tuple[str, ...] | list[str] = ()) -> dict[str, Any]:
+    """Check whether a local AI engine is installed via PATH, absolute binary path, .app bundle, or model dirs."""
+    bin_path = find_engine_binary(engine_id, bin_names)
+    _, app_paths, model_dirs = _get_engine_candidate_paths(engine_id)
+    app_path = ""
+    for p in app_paths:
+        try:
+            if p.exists():
+                app_path = str(p)
+                break
+        except OSError:
+            continue
+    existing_model_dirs: list[str] = []
+    for d in model_dirs:
+        try:
+            if d.is_dir():
+                existing_model_dirs.append(str(d))
+        except OSError:
+            continue
+    installed = bool(bin_path or app_path or existing_model_dirs)
+    return {
+        "installed": installed,
+        "bin_path": bin_path or "",
+        "app_path": app_path,
+        "model_dirs": existing_model_dirs,
+    }
+
+
+def _scan_lmstudio_disk_models(base_url: str, model_dirs: list[str]) -> list[dict[str, Any]]:
+    """Lightweight scan of LM Studio GGUF files on disk when the server is stopped."""
+    out: list[dict[str, Any]] = []
+    seen_models: set[str] = set()
+    for raw_dir in model_dirs:
+        root = Path(raw_dir)
+        try:
+            for f in sorted(root.rglob("*.gguf")):
+                if not f.is_file():
+                    continue
+                model_name = f.stem
+                if model_name.lower() in seen_models:
+                    continue
+                seen_models.add(model_name.lower())
+                try:
+                    size_bytes = f.stat().st_size
+                except OSError:
+                    size_bytes = 0
+                out.append(
+                    {
+                        "id": f"local:lmstudio:{model_name}",
+                        "name": f"LM Studio ({model_name})",
+                        "kind": "local",
+                        "engine": "openai_compat",
+                        "endpoint": base_url,
+                        "model": model_name,
+                        "role": _infer_model_role(model_name),
+                        "size_bytes": size_bytes,
+                        "in_ram": False,
+                    }
+                )
+        except OSError:
+            continue
+    return out
+
+
 def _is_binary_installed(bin_names: tuple[str, ...] | list[str]) -> bool:
     for name in bin_names:
         if name and shutil.which(name):
@@ -188,6 +331,29 @@ def _build_local_targets(
     return targets
 
 
+def _probe_lmstudio_ram_models(base_url: str, timeout: float = 0.6) -> tuple[bool, set[str], list[str]]:
+    """Query LM Studio native /api/v0/models endpoint to detect models loaded in RAM."""
+    try:
+        data = _fetch_json(f"{base_url}/api/v0/models", timeout=timeout)
+        items = data.get("data")
+        if not isinstance(items, list):
+            return False, set(), []
+        loaded_list: list[str] = []
+        loaded_lower: set[str] = set()
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            mid = str(item.get("id") or "").strip()
+            if not mid:
+                continue
+            if str(item.get("state") or "").strip().lower() == "loaded":
+                loaded_list.append(mid)
+                loaded_lower.add(mid.lower())
+        return True, loaded_lower, loaded_list
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, AttributeError):
+        return False, set(), []
+
+
 def _probe_openai_compat_models(tid: str, base_url: str, timeout: float = 0.6) -> tuple[bool, list[str]]:
     """Probe /v1/models (and /api/v1/model fallback for KoboldCpp)."""
     try:
@@ -225,7 +391,8 @@ def discover_local_environment(
         label = target.get("label", engine)
         tid = target.get("id", engine)
         bin_names = target.get("bin_names", ())
-        installed = _is_binary_installed(bin_names)
+        install_info = detect_engine_installation(tid, bin_names)
+        installed = bool(install_info["installed"])
         reachable = False
         count_for_engine = 0
         running_models_for_engine: list[str] = []
@@ -273,6 +440,13 @@ def discover_local_environment(
                     probe_cache[cache_key] = (reachable, model_ids)
                 if reachable:
                     installed = True
+                    lm_ram_ok = False
+                    lm_loaded_lower: set[str] = set()
+                    if tid == "lmstudio":
+                        lm_ram_ok, lm_loaded_lower, lm_loaded_list = _probe_lmstudio_ram_models(base_url, timeout=0.6)
+                        if lm_ram_ok:
+                            ram_supported = True
+                            running_models_for_engine = lm_loaded_list
                     for raw_id in model_ids:
                         if (base_url, raw_id) in seen_url_models:
                             continue
@@ -293,11 +467,19 @@ def discover_local_environment(
                                 "model": raw_id,
                                 "role": _infer_model_role(raw_id),
                                 "size_bytes": 0,
-                                "in_ram": None,
+                                "in_ram": (raw_id.lower() in lm_loaded_lower) if lm_ram_ok else None,
                             }
                         )
         except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
             reachable = False
+
+        if not reachable and tid == "lmstudio" and install_info.get("model_dirs"):
+            for dm in _scan_lmstudio_disk_models(base_url, install_info["model_dirs"]):
+                if dm["id"] in seen_ids:
+                    continue
+                seen_ids.add(dm["id"])
+                count_for_engine += 1
+                discovered.append(dm)
 
         state = "listening" if reachable else ("stopped" if installed else "missing")
         engines_status.append(
@@ -308,9 +490,11 @@ def discover_local_environment(
                 "url": base_url,
                 "reachable": reachable,
                 "installed": installed,
+                "bin_path": install_info.get("bin_path", ""),
+                "app_path": install_info.get("app_path", ""),
                 "state": state,
                 "model_count": count_for_engine,
-                "can_pull": bool(target.get("can_pull", False)),
+                "can_pull": bool(target.get("can_pull", False)) or (tid == "lmstudio" and bool(install_info.get("bin_path"))),
                 "can_autostart": bool(target.get("can_autostart", False)),
                 "ram_status_endpoint": str(target.get("ram_status_endpoint", "")),
                 "ram_supported": ram_supported,

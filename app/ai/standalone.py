@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -36,14 +37,18 @@ def get_models_dir() -> Path:
 
 
 def find_llama_cpp_binary() -> str | None:
-    """Locate llama-cli or llama-server binary if installed in PATH or user data dir."""
+    """Locate llama-cli or llama-server binary if installed in PATH, user data dir, or macOS Homebrew dirs."""
+    extra_dirs: list[Path] = [get_user_data_dir() / "bin"]
+    if sys.platform == "darwin":
+        extra_dirs.extend([Path("/opt/homebrew/bin"), Path("/usr/local/bin")])
     for name in ("llama-cli", "llama-cli.exe", "llama-server", "llama-server.exe", "main", "main.exe"):
         found = shutil.which(name)
         if found:
             return found
-        local_bin = get_user_data_dir() / "bin" / name
-        if local_bin.is_file():
-            return str(local_bin)
+        for base_dir in extra_dirs:
+            local_bin = base_dir / name
+            if local_bin.is_file():
+                return str(local_bin)
     return None
 
 

@@ -419,6 +419,161 @@ class TestAI(unittest.TestCase):
         }
         self.assertTrue(_has_relevant_external_hits(on_topic_ext, "Elenca i 10 film del 2009 con paese di produzione Corea"))
 
+    def test_engine_three_states_listening_stopped_missing(self) -> None:
+        import urllib.error
+        from app.ai.discovery import detect_engine_installation
+
+        # 1) All missing (no binary, no app, no model dir, HTTP unreachable)
+        with (
+            patch("app.ai.discovery._fetch_json", side_effect=urllib.error.URLError("refused")),
+            patch("app.ai.discovery.detect_engine_installation", return_value={"installed": False, "bin_path": "", "app_path": "", "model_dirs": []}),
+            patch("app.ai.discovery.find_llama_cpp_binary", return_value=None),
+            patch("app.ai.discovery.list_standalone_gguf_models", return_value=[]),
+        ):
+            env_missing = discover_local_environment()
+        by_id_missing = {e["id"]: e for e in env_missing["engines"]}
+        self.assertEqual(by_id_missing["ollama"]["state"], "missing")
+        self.assertEqual(by_id_missing["lmstudio"]["state"], "missing")
+
+        # 2) LM Studio installed but stopped (e.g. Mac .app present, port 1234 closed), Ollama missing
+        def fake_install_stopped(engine_id: str, bin_names=()):
+            if engine_id == "lmstudio":
+                return {"installed": True, "bin_path": "", "app_path": "/Applications/LM Studio.app", "model_dirs": []}
+            return {"installed": False, "bin_path": "", "app_path": "", "model_dirs": []}
+
+        with (
+            patch("app.ai.discovery._fetch_json", side_effect=urllib.error.URLError("refused")),
+            patch("app.ai.discovery.detect_engine_installation", side_effect=fake_install_stopped),
+            patch("app.ai.discovery.find_llama_cpp_binary", return_value=None),
+            patch("app.ai.discovery.list_standalone_gguf_models", return_value=[]),
+        ):
+            env_stopped = discover_local_environment()
+        by_id_stopped = {e["id"]: e for e in env_stopped["engines"]}
+        self.assertEqual(by_id_stopped["lmstudio"]["state"], "stopped")
+        self.assertTrue(by_id_stopped["lmstudio"]["installed"])
+        self.assertFalse(by_id_stopped["lmstudio"]["reachable"])
+        self.assertEqual(by_id_stopped["ollama"]["state"], "missing")
+
+        # 3) Ollama listening
+        def fake_fetch_listening(url: str, timeout: float = 0.6):
+            if "11434" in url:
+                return {"models": [{"name": "qwen2.5-coder:3b", "size": 2000}]}
+            raise urllib.error.URLError("refused")
+
+        with (
+            patch("app.ai.discovery._fetch_json", side_effect=fake_fetch_listening),
+            patch("app.ai.discovery.list_running_ollama_models", return_value=[{"name": "qwen2.5-coder:3b", "size_gb": 2.0}]),
+            patch("app.ai.discovery.detect_engine_installation", return_value={"installed": False, "bin_path": "", "app_path": "", "model_dirs": []}),
+            patch("app.ai.discovery.find_llama_cpp_binary", return_value=None),
+            patch("app.ai.discovery.list_standalone_gguf_models", return_value=[]),
+        ):
+            env_listening = discover_local_environment()
+        by_id_listening = {e["id"]: e for e in env_listening["engines"]}
+        self.assertEqual(by_id_listening["ollama"]["state"], "listening")
+        self.assertEqual(by_id_listening["ollama"]["model_count"], 1)
+        self.assertTrue(env_listening["models"][0]["in_ram"])
+        self.assertEqual(by_id_listening["lmstudio"]["state"], "missing")
+
+    def test_darwin_and_win32_candidate_paths(self) -> None:
+        from app.ai.discovery import _get_engine_candidate_paths, find_engine_binary
+
+        with patch("app.ai.discovery.sys.platform", "darwin"):
+            ol_bins, ol_apps, _ = _get_engine_candidate_paths("ollama")
+            lm_bins, lm_apps, lm_models = _get_engine_candidate_paths("lmstudio")
+        self.assertTrue(any(p.as_posix().endswith("/opt/homebrew/bin/ollama") for p in ol_bins))
+        self.assertTrue(any(p.as_posix().endswith("/usr/local/bin/ollama") for p in ol_bins))
+        self.assertTrue(any(p.as_posix().endswith("/Applications/Ollama.app") for p in ol_apps))
+        self.assertTrue(any(p.as_posix().endswith("/Applications/LM Studio.app") for p in lm_apps))
+        self.assertTrue(any(p.as_posix().endswith(".lmstudio/bin/lms") for p in lm_bins))
+        self.assertTrue(any(".lmstudio/models" in p.as_posix() for p in lm_models))
+        self.assertTrue(any(".cache/lm-studio/models" in p.as_posix() for p in lm_models))
+
+        with (
+            patch("app.ai.discovery.sys.platform", "win32"),
+            patch.dict("os.environ", {"LOCALAPPDATA": "D:\\FakeLocal"}),
+        ):
+            ol_bins_w, _, _ = _get_engine_candidate_paths("ollama")
+            _, lm_apps_w, lm_models_w = _get_engine_candidate_paths("lmstudio")
+        self.assertTrue(any("Programs" in str(p) and "ollama.exe" in str(p) for p in ol_bins_w))
+        self.assertTrue(any("Programs" in str(p) and "LM Studio" in str(p) for p in lm_apps_w))
+        self.assertTrue(any(".lmstudio" in str(p) and "models" in str(p) for p in lm_models_w))
+
+        with (
+            patch("app.ai.discovery.shutil.which", return_value=None),
+            patch("app.ai.discovery._get_engine_candidate_paths", return_value=([], [], [])),
+        ):
+            self.assertIsNone(find_engine_binary("lmstudio"))
+
+    def test_ensure_local_engine_ready_lmstudio_stopped_no_cli(self) -> None:
+        from app.ai.providers import ensure_local_engine_ready
+
+        prov = {"kind": "local", "engine": "openai_compat", "id": "local:lmstudio:x", "name": "LM Studio", "endpoint": "http://127.0.0.1:1234", "model": "x"}
+        with (
+            patch("app.ai.providers._is_http_reachable", return_value=False),
+            patch("app.ai.discovery.detect_engine_installation", return_value={"installed": True, "bin_path": "", "app_path": "/Applications/LM Studio.app", "model_dirs": []}),
+        ):
+            ok, err = ensure_local_engine_ready(prov)
+        self.assertFalse(ok)
+        self.assertIn("1234", err)
+        self.assertIn("installato ma spento", err)
+
+    def test_lmstudio_in_ram_from_v0_models_and_can_pull(self) -> None:
+        import urllib.error
+
+        def fake_fetch(url: str, timeout: float = 0.6):
+            if "1234/v1/models" in url:
+                return {"data": [{"id": "qwen2.5-coder-7b"}, {"id": "llama-3.2-3b"}]}
+            if "1234/api/v0/models" in url:
+                return {
+                    "data": [
+                        {"id": "qwen2.5-coder-7b", "state": "loaded"},
+                        {"id": "llama-3.2-3b", "state": "not-loaded"},
+                    ]
+                }
+            raise urllib.error.URLError("refused")
+
+        def fake_install(engine_id: str, bin_names=()):
+            if engine_id == "lmstudio":
+                return {"installed": True, "bin_path": "/Users/test/.lmstudio/bin/lms", "app_path": "/Applications/LM Studio.app", "model_dirs": []}
+            return {"installed": False, "bin_path": "", "app_path": "", "model_dirs": []}
+
+        with (
+            patch("app.ai.discovery._fetch_json", side_effect=fake_fetch),
+            patch("app.ai.discovery.detect_engine_installation", side_effect=fake_install),
+            patch("app.ai.discovery.find_llama_cpp_binary", return_value=None),
+            patch("app.ai.discovery.list_standalone_gguf_models", return_value=[]),
+        ):
+            env = discover_local_environment()
+
+        by_id = {e["id"]: e for e in env["engines"]}
+        self.assertEqual(by_id["lmstudio"]["state"], "listening")
+        self.assertTrue(by_id["lmstudio"]["can_pull"])
+        self.assertTrue(by_id["lmstudio"]["ram_supported"])
+        self.assertEqual(by_id["lmstudio"]["running_models"], ["qwen2.5-coder-7b"])
+        models_by_id = {m["model"]: m for m in env["models"]}
+        self.assertTrue(models_by_id["qwen2.5-coder-7b"]["in_ram"])
+        self.assertFalse(models_by_id["llama-3.2-3b"]["in_ram"])
+
+    def test_fallback_attempts_contains_error_detail(self) -> None:
+        settings = {
+            "providers": [
+                {"id": "g1", "name": "Gemini", "model": "gemini-2.5-flash", "enabled": True},
+                {"id": "o1", "name": "Ollama", "model": "qwen2.5-coder:3b", "enabled": True},
+            ],
+            "fallback_order": ["g1", "o1"],
+        }
+
+        def fake_caller(prov, messages, system_prompt=""):
+            if prov["id"] == "g1":
+                raise ProviderError("HTTP 429: quota exceeded")
+            return "ok"
+
+        res = call_with_fallback(settings, "g1", [{"role": "user", "content": "ciao"}], caller=fake_caller)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["used_fallback"])
+        self.assertEqual(res["attempts"][0]["status"], "errore: HTTP 429: quota exceeded")
+        self.assertEqual(res["attempts"][1]["status"], "ok")
+
 
 if __name__ == "__main__":
     unittest.main()
