@@ -137,7 +137,63 @@ class TestStreaming(unittest.TestCase):
             r3 = find_film_on_streaming("Taxi Driver", "Taxi Driver", 1976, sources=sources)
         self.assertEqual(r3["status"], "offline")
         self.assertTrue(r3["needs_update"])
-        self.assertIn("offline", r3["message"])
+        self.assertIn("non raggiungibile", r3["message"])
+
+    def test_find_film_inertia_and_blocked_states(self) -> None:
+        import html as html_lib
+        import json
+
+        _DOMAIN_CACHE.clear()
+        sources = default_streaming_sources()
+
+        payload = {
+            "component": "Titles/Browse",
+            "props": {
+                "locale": "it",
+                "titles": [
+                    {"id": 999, "slug": "gran-torino-serie", "name": "Gran Torino", "type": "tv", "last_air_date": "2008-01-01"},
+                    {"id": 5526, "slug": "gran-torino", "name": "Gran Torino", "type": "movie", "last_air_date": "2008-12-09"},
+                    {"id": 55733, "slug": "gran-bollito", "name": "Gran bollito", "type": "movie", "last_air_date": "1977-11-24"},
+                ],
+            },
+        }
+        inertia_html = f'<div id="app" data-page="{html_lib.escape(json.dumps(payload), quote=True)}"></div>'
+
+        def fake_inertia(url: str, timeout: float = 8.0):
+            if "meme" in url:
+                return 200, url, '<a href="https://streamingcommunityz.phd">StreamingCommunity</a>'
+            self.assertIn("/it/search?q=", url)
+            return 200, url, inertia_html
+
+        with patch("app.streaming._http_get_text", side_effect=fake_inertia):
+            res = find_film_on_streaming("Gran Torino", "Gran Torino", 2008, sources=sources)
+        self.assertEqual(res["status"], "found")
+        self.assertEqual(res["url"], "https://streamingcommunityz.phd/it/titles/5526-gran-torino")
+
+        # Empty Inertia search -> genuine not_found
+        empty_payload = {"component": "Titles/Browse", "props": {"locale": "it", "titles": []}}
+        empty_html = f'<div id="app" data-page="{html_lib.escape(json.dumps(empty_payload), quote=True)}"></div>'
+        with patch("app.streaming._http_get_text", return_value=(200, "https://streamingcommunityz.phd/it/search?q=Xyz", empty_html)):
+            res_empty = find_film_on_streaming("Film Che Non Esiste", "", 2022, sources=sources)
+        self.assertEqual(res_empty["status"], "not_found")
+        self.assertFalse(res_empty["found"])
+
+        # Cloudflare / JS challenge page (HTTP 200) -> blocked, NOT not_found
+        cf_html = "<html><title>Just a moment...</title><body>cf-browser-verification</body></html>"
+        with patch("app.streaming._http_get_text", return_value=(200, "https://streamingcommunityz.phd/it/search?q=Gran%20Torino", cf_html)):
+            res_cf = find_film_on_streaming("Gran Torino", "Gran Torino", 2008, sources=sources)
+        self.assertEqual(res_cf["status"], "blocked")
+        self.assertFalse(res_cf["found"])
+        self.assertIn("anti-bot", res_cf["message"])
+        self.assertIn("/it/search?q=Gran%20Torino", res_cf["search_url"])
+
+        # HTTP 403 -> blocked, NOT not_found
+        err_403 = urllib.error.HTTPError("https://streamingcommunityz.phd/it/search?q=Gran%20Torino", 403, "Forbidden", {}, None)
+        with patch("app.streaming._http_get_text", side_effect=err_403):
+            res_403 = find_film_on_streaming("Gran Torino", "Gran Torino", 2008, sources=sources)
+        self.assertEqual(res_403["status"], "blocked")
+        self.assertEqual(res_403["detail"], "HTTP 403")
+        self.assertIn("/it/search?q=Gran%20Torino", res_403["search_url"])
 
 
 if __name__ == "__main__":
