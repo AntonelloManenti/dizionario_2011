@@ -346,10 +346,14 @@ def cleanup_legacy_installations(
         if not has_new:
             return {"ok": True, "removed": [], "skipped": ["new_app_not_installed"], "errors": []}
 
-        # Remove legacy shortcuts (.lnk) on Desktop and Start Menu
+        # Remove legacy shortcuts (.lnk) on Desktop and Start Menu (user + all-users)
+        program_data = Path(os.environ.get("ProgramData") or r"C:\ProgramData")
+        public_dir = Path(os.environ.get("PUBLIC") or r"C:\Users\Public")
         base_shortcuts = shortcut_dirs if shortcut_dirs is not None else [
             home / "Desktop",
+            public_dir / "Desktop",
             appdata / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+            program_data / "Microsoft" / "Windows" / "Start Menu" / "Programs",
         ]
         for sdir in base_shortcuts:
             if not sdir.is_dir():
@@ -377,6 +381,7 @@ def cleanup_legacy_installations(
                 for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
                     for key_name in (
                         r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Il Mestolo 2011_is1",
+                        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Mereghetti 2011_is1",
                     ):
                         try:
                             winreg.DeleteKey(hive, key_name)
