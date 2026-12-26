@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import json
 import re
 import socket
 import time
@@ -126,7 +127,7 @@ def _http_get_text(url: str, timeout: float = 8.0) -> tuple[int, str, str]:
     with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:
         status = int(getattr(resp, "status", 200))
         final_url = str(resp.geturl() or url)
-        body = resp.read(256 * 1024).decode("utf-8", errors="replace")
+        body = resp.read(512 * 1024).decode("utf-8", errors="replace")
         return status, final_url, body
 
 
@@ -391,6 +392,89 @@ def _extract_matching_film_link(
     return best_url
 
 
+def _looks_blocked_or_challenge(page_html: str, status_code: int = 200) -> bool:
+    if status_code in (403, 429, 503):
+        return True
+    if not page_html:
+        return True
+    sample = page_html[:8192].lower()
+    markers = (
+        "just a moment...",
+        "cf-browser-verification",
+        "__cf_chl_opt",
+        "/cdn-cgi/challenge-platform/",
+        "attention required! | cloudflare",
+        "verify you are human",
+        "enable javascript and cookies to continue",
+    )
+    return any(m in sample for m in markers)
+
+
+def _extract_inertia_film_link(
+    page_html: str,
+    base_url: str,
+    target_titles: list[str],
+    year: int | None = None,
+) -> tuple[bool, str | None]:
+    """Parse Laravel/Inertia data-page JSON (StreamingCommunity) and return (parsed_titles, match_url)."""
+    if not page_html or "data-page=" not in page_html:
+        return False, None
+    m = re.search(r'data-page="([^"]+)"', page_html) or re.search(r"data-page='([^']+)'", page_html)
+    if not m:
+        return False, None
+    try:
+        data = json.loads(html.unescape(m.group(1)))
+    except (ValueError, TypeError):
+        return False, None
+    props = data.get("props")
+    if not isinstance(props, dict) or not isinstance(props.get("titles"), list):
+        return False, None
+
+    norm_targets = [_norm_stream_title(t) for t in target_titles if _norm_stream_title(t)]
+    if not norm_targets:
+        return True, None
+
+    locale = str(props.get("locale") or "it").strip("/") or "it"
+    best_url: str | None = None
+    best_score = 0
+    for item in props["titles"]:
+        if not isinstance(item, dict):
+            continue
+        tid = item.get("id")
+        slug = str(item.get("slug") or "").strip()
+        if not tid or not slug:
+            continue
+        name = str(item.get("name") or item.get("title") or "").strip()
+        norm_name = _norm_stream_title(name)
+        norm_slug = _norm_stream_title(slug.replace("-", " ").replace("_", " "))
+        score = 0
+        for nt in norm_targets:
+            if norm_name == nt:
+                score = max(score, 10)
+            elif norm_slug == nt:
+                score = max(score, 9)
+            elif nt and (nt in norm_name or nt in norm_slug):
+                score = max(score, 6)
+        if score <= 0:
+            continue
+        if year is not None:
+            date_blob = " ".join(
+                str(item.get(k) or "") for k in ("last_air_date", "release_date", "year")
+            )
+            years_found = [int(y) for y in re.findall(r"\b(?:19|20)\d{2}\b", date_blob)]
+            if years_found:
+                if any(abs(y - year) <= 1 for y in years_found):
+                    score += 3
+                else:
+                    continue
+        if str(item.get("type") or "").lower() == "movie":
+            score += 2
+        if score > best_score:
+            best_score = score
+            best_url = urllib.parse.urljoin(base_url, f"/{locale}/titles/{tid}-{slug}")
+    return True, best_url
+
+
 def find_film_on_streaming(
     title_it: str,
     title_orig: str = "",
@@ -400,7 +484,7 @@ def find_film_on_streaming(
     force_refresh: bool = False,
     timeout: float = 8.0,
 ) -> dict[str, Any]:
-    """Search a film on the configured active streaming source (3 states: found / not_found / offline)."""
+    """Search a film on the configured active streaming source (found / not_found / blocked / offline)."""
     active_list = [s for s in normalize_streaming_sources(sources) if s.get("enabled", True)]
     source = active_list[0] if active_list else normalize_streaming_sources(None)[0]
     sid = str(source.get("id") or "streamingcommunity")
@@ -428,8 +512,9 @@ def find_film_on_streaming(
             "source_id": sid,
             "source_name": sname,
             "domain": "",
+            "search_url": "",
             "detail": dom_err,
-            "message": "Sito momentaneamente offline (probabile cambio dominio in corso). Riprova più tardi.",
+            "message": "Sorgente non raggiungibile o blocco anti-bot. Riprova più tardi.",
         }
 
     search_queries: list[str] = list(titles)
@@ -438,18 +523,47 @@ def find_film_on_streaming(
         if q_yr not in search_queries:
             search_queries.append(q_yr)
 
-    any_http_ok = False
+    primary_query = urllib.parse.quote(titles[0], safe="") if titles else ""
+    fallback_search_url = (
+        urllib.parse.urljoin(base_domain, f"it/search?q={primary_query}")
+        if primary_query
+        else base_domain
+    )
+
+    any_search_parsed = False
+    blocked_err = ""
     last_err = ""
     for q in search_queries:
-        encoded = urllib.parse.quote_plus(q)
-        for path_tmpl in (f"search?q={encoded}", f"?s={encoded}"):
+        encoded = urllib.parse.quote(q, safe="")
+        for path_tmpl in (f"it/search?q={encoded}", f"search?q={encoded}", f"?s={encoded}"):
             search_url = urllib.parse.urljoin(base_domain, path_tmpl)
             try:
                 status_code, final_url, body = _http_get_text(search_url, timeout=timeout)
                 if status_code >= 500:
                     last_err = f"HTTP {status_code}"
                     continue
-                any_http_ok = True
+                has_inertia_titles, inertia_match = _extract_inertia_film_link(
+                    body, final_url, titles, year=year_int
+                )
+                if has_inertia_titles:
+                    any_search_parsed = True
+                    if inertia_match:
+                        return {
+                            "ok": True,
+                            "found": True,
+                            "status": "found",
+                            "source_id": sid,
+                            "source_name": sname,
+                            "domain": base_domain,
+                            "search_url": search_url,
+                            "url": inertia_match,
+                            "message": "",
+                        }
+                    # Valid Inertia search page returned 0 matches for this query; skip fallback paths.
+                    break
+                if _looks_blocked_or_challenge(body, status_code):
+                    blocked_err = f"Blocco anti-bot / pagina JS (HTTP {status_code})"
+                    continue
                 match_url = _extract_matching_film_link(body, final_url, titles, year=year_int)
                 if match_url:
                     return {
@@ -459,13 +573,24 @@ def find_film_on_streaming(
                         "source_id": sid,
                         "source_name": sname,
                         "domain": base_domain,
+                        "search_url": search_url,
                         "url": match_url,
                         "message": "",
                     }
+                parsed_final = urllib.parse.urlparse(final_url)
+                if path_tmpl.startswith("?s=") and parsed_final.path in ("", "/") and "data-page=" not in body:
+                    # Avoid treating a generic homepage returned on ?s= as a real empty search result.
+                    continue
+                any_search_parsed = True
+            except urllib.error.HTTPError as exc:
+                code = int(getattr(exc, "code", 0) or 0)
+                if code in (403, 429):
+                    blocked_err = f"HTTP {code}"
+                last_err = _classify_net_error(exc)
             except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
                 last_err = _classify_net_error(exc)
 
-    if not any_http_ok and not force_refresh:
+    if not any_search_parsed and not blocked_err and not force_refresh:
         # Retry once bypassing domain cache in case the domain rotated mid-session
         return find_film_on_streaming(
             title_it,
@@ -476,7 +601,20 @@ def find_film_on_streaming(
             timeout=timeout,
         )
 
-    if not any_http_ok:
+    if not any_search_parsed:
+        if blocked_err:
+            return {
+                "ok": False,
+                "found": False,
+                "status": "blocked",
+                "needs_update": False,
+                "source_id": sid,
+                "source_name": sname,
+                "domain": base_domain,
+                "search_url": fallback_search_url,
+                "detail": blocked_err,
+                "message": "Sorgente non raggiungibile o blocco anti-bot. Apri la ricerca nel browser.",
+            }
         return {
             "ok": False,
             "found": False,
@@ -485,8 +623,9 @@ def find_film_on_streaming(
             "source_id": sid,
             "source_name": sname,
             "domain": base_domain,
+            "search_url": fallback_search_url,
             "detail": last_err or "Dominio offline",
-            "message": "Sito momentaneamente offline (probabile cambio dominio in corso). Riprova più tardi.",
+            "message": "Sorgente non raggiungibile o blocco anti-bot. Riprova più tardi.",
         }
 
     return {
@@ -497,5 +636,6 @@ def find_film_on_streaming(
         "source_id": sid,
         "source_name": sname,
         "domain": base_domain,
+        "search_url": fallback_search_url,
         "message": "Questo film non è presente in streaming free al momento.",
     }

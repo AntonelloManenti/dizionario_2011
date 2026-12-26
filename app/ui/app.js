@@ -385,9 +385,15 @@ window.checkFilmStreamingOnCard = async function(ev, itemKey) {
       return;
     }
     const sid = String(res.source_id || 'streamingcommunity');
-    slot.innerHTML = `<div class="streaming-status-box is-offline" style="margin:6px 0 0;padding:6px 10px;font-size:0.78rem;"><span>${escHtml(res.message || 'Sito momentaneamente offline (probabile cambio dominio in corso). Riprova più tardi.')}</span><button type="button" class="btn-outline-cream" style="padding:2px 8px;font-size:0.72rem;" onclick="event.stopPropagation();openEditStreamingSource('${escHtml(sid)}')">Aggiorna link</button></div>`;
+    const searchLink = res.search_url
+      ? `<a class="btn-outline-cream" style="padding:2px 8px;font-size:0.72rem;text-decoration:none;" href="${escHtml(res.search_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Cerca nel browser</a>`
+      : '';
+    const updateBtn = res.needs_update !== false
+      ? `<button type="button" class="btn-outline-cream" style="padding:2px 8px;font-size:0.72rem;" onclick="event.stopPropagation();openEditStreamingSource('${escHtml(sid)}')">Aggiorna link</button>`
+      : '';
+    slot.innerHTML = `<div class="streaming-status-box is-offline" style="margin:6px 0 0;padding:6px 10px;font-size:0.78rem;"><span>${escHtml(res.message || 'Sorgente non raggiungibile o blocco anti-bot.')}</span>${searchLink}${updateBtn}</div>`;
   } catch {
-    slot.innerHTML = '<div class="streaming-status-box is-offline" style="margin:6px 0 0;padding:6px 10px;font-size:0.78rem;"><span>Sito momentaneamente offline (probabile cambio dominio in corso). Riprova più tardi.</span></div>';
+    slot.innerHTML = '<div class="streaming-status-box is-offline" style="margin:6px 0 0;padding:6px 10px;font-size:0.78rem;"><span>Sorgente non raggiungibile o blocco anti-bot.</span></div>';
   }
 };
 
@@ -423,16 +429,22 @@ window.checkFilmStreaming = async function(itemKey, forceRefresh = false) {
       return;
     }
     const sid = String(res.source_id || 'streamingcommunity');
+    const searchLink = res.search_url
+      ? `<a class="btn-outline-cream" style="padding:4px 10px;font-size:0.78rem;text-decoration:none;" href="${escHtml(res.search_url)}" target="_blank" rel="noopener">Cerca nel browser</a>`
+      : '';
+    const updateBtn = res.needs_update !== false
+      ? `<button type="button" class="btn-outline-cream" style="padding:4px 10px;font-size:0.78rem;" onclick="openEditStreamingSource('${escHtml(sid)}')">Aggiorna link</button>`
+      : '';
     panel.innerHTML = `
       <div class="streaming-status-box is-offline">
-        <span>${escHtml(res.message || 'Sito momentaneamente offline (probabile cambio dominio in corso). Riprova più tardi.')}</span>
-        <button type="button" class="btn-outline-cream" style="padding:4px 10px;font-size:0.78rem;" onclick="openEditStreamingSource('${escHtml(sid)}')">Aggiorna link</button>
+        <span>${escHtml(res.message || 'Sorgente non raggiungibile o blocco anti-bot.')}</span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">${searchLink}${updateBtn}</div>
       </div>
     `;
   } catch {
     panel.innerHTML = `
       <div class="streaming-status-box is-offline">
-        <span>Sito momentaneamente offline (probabile cambio dominio in corso). Riprova più tardi.</span>
+        <span>Sorgente non raggiungibile o blocco anti-bot.</span>
         <button type="button" class="btn-outline-cream" style="padding:4px 10px;font-size:0.78rem;" onclick="openEditStreamingSource('streamingcommunity')">Aggiorna link</button>
       </div>
     `;
