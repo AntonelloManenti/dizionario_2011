@@ -18,7 +18,7 @@ from typing import Any
 from app import __version__
 from app.config import get_ssl_context, get_ssl_diagnostics, get_user_data_dir, get_user_db_path
 
-DEFAULT_REPO = os.environ.get("DIZIONARIO_GITHUB_REPO", "AntonelloManenti/Mestolo-2011")
+DEFAULT_REPO = os.environ.get("DIZIONARIO_GITHUB_REPO", "AntonelloManenti/dizionario_2011")
 
 
 def parse_version(ver: str) -> tuple[tuple[int, ...], str]:
