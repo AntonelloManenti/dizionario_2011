@@ -87,6 +87,7 @@ from app.db import (
 )
 from app.updater import (
     check_for_updates,
+    cleanup_legacy_installations,
     download_and_verify_update,
     get_update_progress,
     launch_installer_and_exit,
@@ -1853,7 +1854,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         ctx.set_chat_progress(req_id, f"Analisi della scheda «{card_title}» con {model_label}...")
                         card_block = _format_film_context_block(film_context, is_local=is_local)
                         sys_prompt = (
-                            "Sei l'assistente del dizionario cinematografico Il Mestolo 2011.\n"
+                            "Sei l'assistente del dizionario cinematografico Mestolo 2011.\n"
                             "L'utente sta facendo una domanda sulla SEGUENTE scheda film specifica.\n"
                             "Rispondi sempre ai quesiti dell'utente in italiano usando i dati forniti; "
                             "non rispondere mai con un'altra domanda o ripetendo la richiesta. "
@@ -2380,16 +2381,17 @@ def start_server(port: int = 0) -> tuple[ThreadingHTTPServer, int]:
 
 def main() -> None:
     configure_ssl_environment()
-    parser = argparse.ArgumentParser(description="dizionario_2011 desktop app")
+    parser = argparse.ArgumentParser(description="Mestolo 2011 desktop app")
     parser.add_argument("--headless", action="store_true", help="Avvia solo server locale senza finestra")
     parser.add_argument("--port", type=int, default=0, help="Porta locale")
     args = parser.parse_args()
 
+    threading.Thread(target=cleanup_legacy_installations, daemon=True).start()
     server, port = start_server(port=args.port)
     url = f"http://127.0.0.1:{port}"
 
     if args.headless:
-        print(f"dizionario_2011 attivo su {url}")
+        print(f"Mestolo 2011 attivo su {url}")
         try:
             threading.Event().wait()
         except KeyboardInterrupt:
@@ -2399,7 +2401,7 @@ def main() -> None:
     import webview
 
     win = webview.create_window(
-        "Il Mestolo 2011",
+        "Mestolo 2011",
         url,
         width=1160,
         height=820,

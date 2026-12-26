@@ -7,8 +7,8 @@ from pathlib import Path
 import re
 from typing import Any
 
-# Site visual identity ("Il mestolo 2011" risograph palette)
-BRAND_NAME = "IL MESTOLO 2011"
+# Site visual identity ("Mestolo 2011" risograph palette)
+BRAND_NAME = "MESTOLO 2011"
 BRAND_SUBTITLE = "Dizionario dei film"
 HEX_PRIMARY = "C82348"     # rosso mattone (--accent-primary)
 HEX_TEAL = "115E63"        # teal (--ink-teal)

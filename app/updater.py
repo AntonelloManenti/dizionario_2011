@@ -18,7 +18,7 @@ from typing import Any
 from app import __version__
 from app.config import get_ssl_context, get_ssl_diagnostics, get_user_data_dir, get_user_db_path
 
-DEFAULT_REPO = os.environ.get("DIZIONARIO_GITHUB_REPO", "AntonelloManenti/dizionario_2011")
+DEFAULT_REPO = os.environ.get("DIZIONARIO_GITHUB_REPO", "AntonelloManenti/Mestolo-2011")
 
 
 def parse_version(ver: str) -> tuple[tuple[int, ...], str]:
@@ -83,7 +83,7 @@ def check_for_updates(
     try:
         req = urllib.request.Request(
             url,
-            headers={"User-Agent": f"dizionario_2011/{current_version}", "Accept": "application/json"},
+            headers={"User-Agent": f"Mestolo2011/{current_version}", "Accept": "application/json"},
             method="GET",
         )
         with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:
@@ -175,9 +175,9 @@ def download_and_verify_update(download_url: str, expected_sha256: str = "") -> 
         error="",
     )
 
-    filename = download_url.rsplit("/", 1)[-1] or "dizionario_2011_update"
+    filename = download_url.rsplit("/", 1)[-1] or "mestolo_2011_update"
     dest = Path(tempfile.gettempdir()) / filename
-    req = urllib.request.Request(download_url, headers={"User-Agent": f"dizionario_2011/{__version__}"})
+    req = urllib.request.Request(download_url, headers={"User-Agent": f"Mestolo2011/{__version__}"})
     try:
         with urllib.request.urlopen(req, timeout=120.0, context=get_ssl_context()) as resp, dest.open("wb") as out:
             ctype = str(resp.headers.get("Content-Type") or "").lower() if hasattr(resp, "headers") and resp.headers else ""
@@ -272,13 +272,15 @@ def launch_installer_and_exit(installer_path: Path, *, relaunch: bool = True) ->
         # Mount .dmg, replace .app bundle in /Applications, unmount and optionally relaunch
         mount_point = Path(tempfile.mkdtemp(prefix="dizionario_dmg_"))
         subprocess.run(["hdiutil", "attach", str(installer_path), "-mountpoint", str(mount_point), "-nobrowse", "-quiet"], check=True)
-        src_app = mount_point / "Il Mestolo 2011.app"
-        dst_app = Path("/Applications/Il Mestolo 2011.app")
+        src_app = mount_point / "Mestolo 2011.app"
+        dst_app = Path("/Applications/Mestolo 2011.app")
+        legacy_app = Path("/Applications/Il Mestolo 2011.app")
         lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
         relaunch_cmd = f" && open -a '{dst_app}'" if relaunch else ""
         script = (
             f"sleep 1 && rm -rf '{dst_app}' && cp -R '{src_app}' '{dst_app}' "
             f"&& touch '{dst_app}' "
+            f"&& rm -rf '{legacy_app}' "
             f"&& ('{lsregister}' -f '{dst_app}' >/dev/null 2>&1 || true) "
             f"&& hdiutil detach '{mount_point}' -quiet{relaunch_cmd}"
         )
@@ -286,6 +288,137 @@ def launch_installer_and_exit(installer_path: Path, *, relaunch: bool = True) ->
         os._exit(0)
     else:
         raise OSError("Auto-aggiornamento supportato solo su Windows x64 e macOS arm64.")
+
+
+_LEGACY_NAMES = ("Il Mestolo 2011", "Il mestolo 2011", "Mereghetti 2011", "dizionario_2011")
+
+
+def _safe_remove_path(target: Path, removed: list[str], errors: list[str]) -> None:
+    try:
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target)
+        elif target.exists() or target.is_symlink():
+            target.unlink()
+        else:
+            return
+        removed.append(str(target))
+    except OSError as exc:
+        msg = f"Impossibile rimuovere {target}: {exc}"
+        errors.append(msg)
+        sys.stderr.write(f"[legacy cleanup] {msg}\n")
+
+
+def cleanup_legacy_installations(
+    *,
+    platform_name: str | None = None,
+    new_app_exists: bool | None = None,
+    app_dirs: list[Path] | None = None,
+    shortcut_dirs: list[Path] | None = None,
+    user_data_dir: Path | None = None,
+    clean_registry: bool = True,
+) -> dict[str, Any]:
+    """Safely & idempotently remove legacy 'Il Mestolo 2011' app binaries/shortcuts without touching user DB/data."""
+    plat = platform_name if platform_name is not None else sys.platform
+    protected_dir = (user_data_dir or get_user_data_dir()).resolve()
+    removed: list[str] = []
+    skipped: list[str] = []
+    errors: list[str] = []
+
+    def _is_protected(p: Path) -> bool:
+        try:
+            rp = p.resolve()
+            return rp == protected_dir or protected_dir in rp.parents
+        except OSError:
+            return False
+
+    if plat == "win32":
+        home = Path.home()
+        local_appdata = Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
+        prog_files = Path(os.environ.get("ProgramFiles") or (home / "Programs"))
+        appdata = Path(os.environ.get("APPDATA") or (home / "AppData" / "Roaming"))
+
+        base_app_dirs = app_dirs if app_dirs is not None else [prog_files, local_appdata / "Programs"]
+        if new_app_exists is None:
+            has_new = any((d / "Mestolo 2011").exists() for d in base_app_dirs)
+        else:
+            has_new = bool(new_app_exists)
+
+        if not has_new:
+            return {"ok": True, "removed": [], "skipped": ["new_app_not_installed"], "errors": []}
+
+        # Remove legacy shortcuts (.lnk) on Desktop and Start Menu
+        base_shortcuts = shortcut_dirs if shortcut_dirs is not None else [
+            home / "Desktop",
+            appdata / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+        ]
+        for sdir in base_shortcuts:
+            if not sdir.is_dir():
+                continue
+            for name in _LEGACY_NAMES:
+                lnk = sdir / f"{name}.lnk"
+                if lnk.exists() and not _is_protected(lnk):
+                    _safe_remove_path(lnk, removed, errors)
+                sub = sdir / name
+                if sub.is_dir() and not _is_protected(sub):
+                    _safe_remove_path(sub, removed, errors)
+
+        # Remove legacy install folders (never user data dir!)
+        for adir in base_app_dirs:
+            for name in ("Il Mestolo 2011", "Mereghetti 2011"):
+                old_dir = adir / name
+                if old_dir.is_dir() and not _is_protected(old_dir):
+                    _safe_remove_path(old_dir, removed, errors)
+
+        # Best-effort remove legacy Inno Setup Uninstall registry key
+        if clean_registry and sys.platform == "win32":
+            try:
+                import winreg
+
+                for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+                    for key_name in (
+                        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Il Mestolo 2011_is1",
+                    ):
+                        try:
+                            winreg.DeleteKey(hive, key_name)
+                            removed.append(f"registry:{key_name}")
+                        except FileNotFoundError:
+                            pass
+                        except OSError as exc:
+                            errors.append(f"Registro {key_name}: {exc}")
+            except ImportError:
+                pass
+
+        return {"ok": len(errors) == 0, "removed": removed, "skipped": skipped, "errors": errors}
+
+    if plat == "darwin":
+        home = Path.home()
+        base_app_dirs = app_dirs if app_dirs is not None else [Path("/Applications"), home / "Applications"]
+        if new_app_exists is None:
+            has_new = any((d / "Mestolo 2011.app").exists() for d in base_app_dirs)
+        else:
+            has_new = bool(new_app_exists)
+
+        if not has_new:
+            return {"ok": True, "removed": [], "skipped": ["new_app_not_installed"], "errors": []}
+
+        for adir in base_app_dirs:
+            for name in ("Il Mestolo 2011.app", "Mereghetti 2011.app"):
+                old_app = adir / name
+                if old_app.exists() and not _is_protected(old_app):
+                    _safe_remove_path(old_app, removed, errors)
+
+        base_shortcuts = shortcut_dirs if shortcut_dirs is not None else [home / "Desktop"]
+        for sdir in base_shortcuts:
+            if not sdir.is_dir():
+                continue
+            for name in _LEGACY_NAMES:
+                launcher = sdir / f"{name}.command"
+                if launcher.exists() and not _is_protected(launcher):
+                    _safe_remove_path(launcher, removed, errors)
+
+        return {"ok": len(errors) == 0, "removed": removed, "skipped": skipped, "errors": errors}
+
+    return {"ok": True, "removed": [], "skipped": ["unsupported_platform"], "errors": []}
 
 
 def cleanup_user_data(*, keep_db: bool, data_dir: Path | None = None, db_path: Path | None = None) -> None:
@@ -313,6 +446,7 @@ def uninstall_app(*, keep_db: bool = False) -> dict[str, Any]:
     if sys.platform == "win32":
         candidates = [
             Path(sys.executable).resolve().parent / "unins000.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Mestolo 2011" / "unins000.exe",
             Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Il Mestolo 2011" / "unins000.exe",
         ]
         uninstaller = next((p for p in candidates if p.is_file()), None)
@@ -329,21 +463,21 @@ def uninstall_app(*, keep_db: bool = False) -> dict[str, Any]:
         }
 
     if sys.platform == "darwin":
-        app_bundle = Path("/Applications/Il Mestolo 2011.app")
+        app_bundle = Path("/Applications/Mestolo 2011.app")
         if app_bundle.exists():
             subprocess.Popen(
                 [
                     "osascript",
                     "-e",
-                    'tell application "Finder" to delete POSIX file "/Applications/Il Mestolo 2011.app"',
+                    'tell application "Finder" to delete POSIX file "/Applications/Mestolo 2011.app"',
                 ],
                 start_new_session=True,
             )
-            return {"ok": True, "exit_app": True, "message": "Il Mestolo 2011.app spostato nel Cestino."}
+            return {"ok": True, "exit_app": True, "message": "Mestolo 2011.app spostato nel Cestino."}
         return {
             "ok": True,
             "exit_app": True,
-            "message": "Trascina Il Mestolo 2011.app dalla cartella Applicazioni nel Cestino per completare.",
+            "message": "Trascina Mestolo 2011.app dalla cartella Applicazioni nel Cestino per completare.",
         }
 
     return {"ok": True, "exit_app": False, "message": "Pulizia completata."}

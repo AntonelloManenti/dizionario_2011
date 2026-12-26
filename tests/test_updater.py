@@ -112,6 +112,88 @@ class TestUpdater(unittest.TestCase):
                 self.assertIn("_MEIPASS", source)
                 self.assertEqual(diag["ca_path"], str(cacert))
 
+    def test_cleanup_legacy_installations_win32_and_darwin_idempotent(self) -> None:
+        from app.updater import cleanup_legacy_installations
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            data_dir = root / "user_data"
+            data_dir.mkdir()
+            (data_dir / "mereghetti_full.db").write_bytes(b"db")
+            (data_dir / "imdb_titles.db").write_bytes(b"imdb")
+
+            # Windows: old install + shortcuts removed when new app exists; user DB preserved
+            app_dir = root / "ProgramFiles"
+            (app_dir / "Mestolo 2011").mkdir(parents=True)
+            (app_dir / "Il Mestolo 2011").mkdir(parents=True)
+            desktop = root / "Desktop"
+            desktop.mkdir()
+            old_lnk = desktop / "Il Mestolo 2011.lnk"
+            old_lnk.write_bytes(b"lnk")
+
+            res_win = cleanup_legacy_installations(
+                platform_name="win32",
+                app_dirs=[app_dir],
+                shortcut_dirs=[desktop],
+                user_data_dir=data_dir,
+                clean_registry=False,
+            )
+            self.assertTrue(res_win["ok"])
+            self.assertFalse((app_dir / "Il Mestolo 2011").exists())
+            self.assertFalse(old_lnk.exists())
+            self.assertTrue((app_dir / "Mestolo 2011").exists())
+            self.assertTrue((data_dir / "mereghetti_full.db").exists())
+            self.assertTrue((data_dir / "imdb_titles.db").exists())
+
+            # Idempotent second run
+            res_win_2 = cleanup_legacy_installations(
+                platform_name="win32",
+                app_dirs=[app_dir],
+                shortcut_dirs=[desktop],
+                user_data_dir=data_dir,
+                clean_registry=False,
+            )
+            self.assertTrue(res_win_2["ok"])
+            self.assertEqual(res_win_2["removed"], [])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            data_dir = root / "ApplicationSupport"
+            data_dir.mkdir()
+            (data_dir / "mereghetti_full.db").write_bytes(b"db")
+            apps = root / "Applications"
+            old_app = apps / "Il Mestolo 2011.app"
+            old_app.mkdir(parents=True)
+            desktop = root / "Desktop"
+            desktop.mkdir()
+            old_cmd = desktop / "Il Mestolo 2011.command"
+            old_cmd.write_text("#!/bin/sh\n", encoding="utf-8")
+
+            # Must NOT delete old .app if new Mestolo 2011.app is absent
+            res_skip = cleanup_legacy_installations(
+                platform_name="darwin",
+                app_dirs=[apps],
+                shortcut_dirs=[desktop],
+                user_data_dir=data_dir,
+            )
+            self.assertTrue(res_skip["ok"])
+            self.assertTrue(old_app.exists())
+            self.assertIn("new_app_not_installed", res_skip["skipped"])
+
+            # Now create new Mestolo 2011.app -> old .app and .command get removed, DB preserved
+            (apps / "Mestolo 2011.app").mkdir(parents=True)
+            res_mac = cleanup_legacy_installations(
+                platform_name="darwin",
+                app_dirs=[apps],
+                shortcut_dirs=[desktop],
+                user_data_dir=data_dir,
+            )
+            self.assertTrue(res_mac["ok"])
+            self.assertFalse(old_app.exists())
+            self.assertFalse(old_cmd.exists())
+            self.assertTrue((apps / "Mestolo 2011.app").exists())
+            self.assertTrue((data_dir / "mereghetti_full.db").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
