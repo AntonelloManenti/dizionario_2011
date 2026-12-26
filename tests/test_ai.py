@@ -574,6 +574,68 @@ class TestAI(unittest.TestCase):
         self.assertEqual(res["attempts"][0]["status"], "errore: HTTP 429: quota exceeded")
         self.assertEqual(res["attempts"][1]["status"], "ok")
 
+    def test_engine_categories_and_hardware_compatibility(self) -> None:
+        import urllib.error
+
+        hw_cpu_8gb = {"total_ram_gb": 8.0, "gpu_name": "CPU-only (nessuna GPU dedicata rilevata)", "unified_memory": False}
+        hw_mac_16gb = {"total_ram_gb": 16.0, "gpu_name": "Apple Silicon GPU (Memoria unificata)", "unified_memory": True}
+
+        def fake_fetch(url: str, timeout: float = 0.6):
+            if "11434" in url:
+                return {"models": [{"name": "qwen2.5-coder:3b", "size": 2000}]}
+            raise urllib.error.URLError("refused")
+
+        with (
+            patch("app.ai.discovery._fetch_json", side_effect=fake_fetch),
+            patch("app.ai.discovery.list_running_ollama_models", return_value=[]),
+            patch("app.ai.discovery.detect_engine_installation", return_value={"installed": False, "bin_path": "", "app_path": "", "model_dirs": []}),
+            patch("app.ai.discovery.find_llama_cpp_binary", return_value=None),
+            patch("app.ai.discovery.list_standalone_gguf_models", return_value=[]),
+        ):
+            env_win = discover_local_environment(
+                settings={"providers": [{"id": "g1", "kind": "cloud", "engine": "gemini", "api_key": "k"}]},
+                hardware=hw_cpu_8gb,
+            )
+            env_mac = discover_local_environment(hardware=hw_mac_16gb)
+
+        by_id_win = {e["id"]: e for e in env_win["engines"]}
+        for rid in ("ollama", "lmstudio", "colibri", "vllm", "koboldcpp", "llamacpp_server", "llama_cpp"):
+            self.assertEqual(by_id_win[rid]["category"], "runtime")
+        for hid in ("jan", "oobabooga", "localai", "gpt4all"):
+            self.assertEqual(by_id_win[hid]["category"], "app_harness")
+        for tid in ("tesseract", "rapidocr", "docling", "ddgs", "wikipedia_api", "trafilatura"):
+            self.assertEqual(by_id_win[tid]["category"], "tool_extractor")
+        for rgid in ("sqlite_fts5", "mcp_connector"):
+            self.assertEqual(by_id_win[rgid]["category"], "rag_mcp")
+        for cid in ("cloud:gemini", "cloud:openai", "cloud:anthropic"):
+            self.assertEqual(by_id_win[cid]["category"], "cloud")
+        self.assertTrue(by_id_win["cloud:gemini"]["installed"])
+        self.assertFalse(by_id_win["cloud:openai"]["installed"])
+        self.assertTrue(by_id_win["wikipedia_api"]["installed"])
+        self.assertTrue(by_id_win["sqlite_fts5"]["installed"])
+        self.assertEqual(env_win["models"][0]["category"], "model")
+
+        self.assertEqual(by_id_win["ollama"]["hw_status"], "recommended")
+        self.assertEqual(by_id_win["colibri"]["hw_status"], "not_recommended")
+        self.assertFalse(by_id_win["colibri"]["hw_compatible"])
+        self.assertEqual(by_id_win["vllm"]["hw_status"], "not_recommended")
+        self.assertEqual(by_id_win["oobabooga"]["hw_status"], "heavy")
+
+        by_id_mac = {e["id"]: e for e in env_mac["engines"]}
+        self.assertEqual(by_id_mac["vllm"]["hw_status"], "recommended")
+        self.assertTrue(by_id_mac["vllm"]["hw_compatible"])
+
+    def test_recommended_setup_evaluates_uninstalled_compatible_models(self) -> None:
+        hw = {"total_ram_gb": 8.0, "available_ram_gb": 5.0, "cpu_cores": 4, "is_apple_silicon": False, "is_windows": True}
+        gate = evaluate_hardware_gate(hw)
+        rec = get_recommended_profile(hw, gate)
+        # Even with zero installed models, full catalog is evaluated with fits_hardware flag
+        self.assertTrue(len(rec["alternatives"]) >= 5)
+        fits = [m for m in rec["alternatives"] if m["fits_hardware"]]
+        heavy = [m for m in rec["alternatives"] if not m["fits_hardware"]]
+        self.assertTrue(any(m["id"] == "qwen2.5-coder:3b" for m in fits))
+        self.assertTrue(any(m["id"] == "qwen2.5-coder:14b" for m in heavy))
+
 
 if __name__ == "__main__":
     unittest.main()
