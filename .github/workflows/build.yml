@@ -90,6 +90,47 @@ jobs:
             Result := True;
           end;
 
+          procedure RemoveLegacyInstallations();
+          var
+            ResultCode: Integer;
+          begin
+            // Terminate legacy running processes so files can be removed cleanly
+            Exec(ExpandConstant('{cmd}'), '/C taskkill /F /IM "Il Mestolo 2011.exe" /T 2>nul', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+            Exec(ExpandConstant('{cmd}'), '/C taskkill /F /IM "Mereghetti 2011.exe" /T 2>nul', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+            // Remove legacy app binary folders (never touches %LOCALAPPDATA%\dizionario_2011 user DB/data)
+            DelTree(ExpandConstant('{autopf}\Il Mestolo 2011'), True, True, True);
+            DelTree(ExpandConstant('{pf}\Il Mestolo 2011'), True, True, True);
+            DelTree(ExpandConstant('{localappdata}\Programs\Il Mestolo 2011'), True, True, True);
+            DelTree(ExpandConstant('{autopf}\Mereghetti 2011'), True, True, True);
+            DelTree(ExpandConstant('{pf}\Mereghetti 2011'), True, True, True);
+            DelTree(ExpandConstant('{localappdata}\Programs\Mereghetti 2011'), True, True, True);
+
+            // Remove legacy Start Menu folders (common + user)
+            DelTree(ExpandConstant('{commonprograms}\Il Mestolo 2011'), True, True, True);
+            DelTree(ExpandConstant('{userprograms}\Il Mestolo 2011'), True, True, True);
+            DelTree(ExpandConstant('{commonprograms}\Mereghetti 2011'), True, True, True);
+            DelTree(ExpandConstant('{userprograms}\Mereghetti 2011'), True, True, True);
+
+            // Remove legacy Desktop shortcuts (common + user)
+            DeleteFile(ExpandConstant('{commondesktop}\Il Mestolo 2011.lnk'));
+            DeleteFile(ExpandConstant('{userdesktop}\Il Mestolo 2011.lnk'));
+            DeleteFile(ExpandConstant('{commondesktop}\Mereghetti 2011.lnk'));
+            DeleteFile(ExpandConstant('{userdesktop}\Mereghetti 2011.lnk'));
+
+            // Remove legacy Uninstall registry keys
+            RegDeleteKeyIncludingSubkeys(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Il Mestolo 2011_is1');
+            RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Il Mestolo 2011_is1');
+            RegDeleteKeyIncludingSubkeys(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Mereghetti 2011_is1');
+            RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Mereghetti 2011_is1');
+          end;
+
+          procedure CurStepChanged(CurStep: TSetupStep);
+          begin
+            if CurStep = ssPostInstall then
+              RemoveLegacyInstallations();
+          end;
+
           function ShouldCreateDesktopIcon(): Boolean;
           begin
             Result := (ExpandConstant('{param:desktopicon|auto}') = '1')
