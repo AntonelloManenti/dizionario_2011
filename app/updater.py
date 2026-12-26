@@ -422,20 +422,49 @@ def cleanup_legacy_installations(
         if not has_new:
             return {"ok": True, "removed": [], "skipped": ["new_app_not_installed"], "errors": []}
 
+        lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+        is_live_darwin = sys.platform == "darwin" and app_dirs is None
+
+        if is_live_darwin:
+            for proc_pattern in ("Il Mestolo 2011.app", "Mereghetti 2011.app"):
+                subprocess.run(["pkill", "-f", proc_pattern], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
         for adir in base_app_dirs:
             for name in ("Il Mestolo 2011.app", "Mereghetti 2011.app"):
                 old_app = adir / name
                 if old_app.exists() and not _is_protected(old_app):
+                    if is_live_darwin and Path(lsregister).is_file():
+                        subprocess.run([lsregister, "-u", str(old_app)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     _safe_remove_path(old_app, removed, errors)
+                    if is_live_darwin and old_app.exists():
+                        # Fallback for root-owned legacy bundles in /Applications
+                        safe_path = str(old_app).replace('"', '\\"')
+                        subprocess.run(
+                            [
+                                "osascript",
+                                "-e",
+                                f'do shell script "rm -rf \\"{safe_path}\\"" with administrator privileges',
+                            ],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                        if not old_app.exists():
+                            removed.append(str(old_app))
 
         base_shortcuts = shortcut_dirs if shortcut_dirs is not None else [home / "Desktop"]
         for sdir in base_shortcuts:
             if not sdir.is_dir():
                 continue
             for name in _LEGACY_NAMES:
-                launcher = sdir / f"{name}.command"
-                if launcher.exists() and not _is_protected(launcher):
-                    _safe_remove_path(launcher, removed, errors)
+                for candidate in (sdir / f"{name}.command", sdir / f"{name}.app", sdir / name):
+                    if (candidate.exists() or candidate.is_symlink()) and not _is_protected(candidate):
+                        _safe_remove_path(candidate, removed, errors)
+
+        if is_live_darwin and removed and Path(lsregister).is_file():
+            for adir in base_app_dirs:
+                new_app = adir / "Mestolo 2011.app"
+                if new_app.exists():
+                    subprocess.run([lsregister, "-f", str(new_app)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
         return {"ok": len(errors) == 0, "removed": removed, "skipped": skipped, "errors": errors}
 
