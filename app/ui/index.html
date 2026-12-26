@@ -28,6 +28,7 @@
         <button type="button" id="sourceLocalBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('local')">Mereghetti 2011</button>
         <button type="button" id="sourceTmdbBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('tmdb')">TMDB</button>
         <button type="button" id="sourceOmdbBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('omdb')">OMDb</button>
+        <button type="button" id="sourceImdbBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('imdb')">IMDb</button>
         <button type="button" id="sourceWikiBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('wiki')">Wikipedia</button>
       </div>
       <button type="button" id="advToggle" class="btn-link" style="display:none;">Filtri avanzati ▾</button>
@@ -135,6 +136,29 @@
             <label for="allTmdbPerson">Regista / Attore <span class="filter-src-badge">solo TMDB</span></label>
             <input id="allTmdbPerson" type="text" placeholder="es. Scorsese, De Niro..." />
           </div>
+          <div class="adv-field">
+            <label for="allImdbMin">Voto IMDb minimo <span class="filter-src-badge">IMDb locale · OMDb</span></label>
+            <select id="allImdbMin">
+              <option value="">Qualsiasi</option>
+              <option value="5">≥ 5.0</option>
+              <option value="6">≥ 6.0</option>
+              <option value="6.5">≥ 6.5</option>
+              <option value="7">≥ 7.0</option>
+              <option value="7.5">≥ 7.5</option>
+              <option value="8">≥ 8.0</option>
+              <option value="8.5">≥ 8.5</option>
+            </select>
+          </div>
+          <div class="adv-field">
+            <label for="allImdbSort">Ordina per IMDb <span class="filter-src-badge">IMDb locale · OMDb</span></label>
+            <select id="allImdbSort">
+              <option value="">Predefinito</option>
+              <option value="imdb_rating_desc">Voto IMDb ↓ (dal più alto)</option>
+              <option value="imdb_rating_asc">Voto IMDb ↑ (dal più basso)</option>
+              <option value="imdb_votes_desc">Numero voti IMDb ↓</option>
+              <option value="imdb_votes_asc">Numero voti IMDb ↑</option>
+            </select>
+          </div>
         </div>
       </div>
 
@@ -196,7 +220,74 @@
           <label for="paese">Paese</label>
           <input id="paese" type="text" placeholder="es. Italia, Usa..." />
         </div>
+        <div class="adv-field">
+          <label for="imdbMin">Voto IMDb minimo</label>
+          <select id="imdbMin">
+            <option value="">Qualsiasi</option>
+            <option value="5">≥ 5.0</option>
+            <option value="6">≥ 6.0</option>
+            <option value="6.5">≥ 6.5</option>
+            <option value="7">≥ 7.0</option>
+            <option value="7.5">≥ 7.5</option>
+            <option value="8">≥ 8.0</option>
+            <option value="8.5">≥ 8.5</option>
+          </select>
+        </div>
+        <div class="adv-field">
+          <label for="imdbSort">Ordina per IMDb</label>
+          <select id="imdbSort">
+            <option value="">Predefinito</option>
+            <option value="imdb_rating_desc">Voto IMDb ↓ (dal più alto)</option>
+            <option value="imdb_rating_asc">Voto IMDb ↑ (dal più basso)</option>
+            <option value="imdb_votes_desc">Numero voti IMDb ↓</option>
+            <option value="imdb_votes_asc">Numero voti IMDb ↑</option>
+          </select>
+        </div>
       </div>
+      </div>
+
+      <div id="advImdbFilters" style="display:none;">
+        <div class="adv-grid">
+          <div class="adv-field">
+            <label for="imdbTabYearMin">Anno da</label>
+            <input id="imdbTabYearMin" type="number" placeholder="es. 1980" min="1895" max="2027" />
+          </div>
+          <div class="adv-field">
+            <label for="imdbTabYearMax">Anno a</label>
+            <input id="imdbTabYearMax" type="number" placeholder="es. 2025" min="1895" max="2027" />
+          </div>
+          <div class="adv-field">
+            <label for="imdbTabDurMin">Durata min (minuti)</label>
+            <input id="imdbTabDurMin" type="number" placeholder="es. 60" min="1" max="999" />
+          </div>
+          <div class="adv-field">
+            <label for="imdbTabDurMax">Durata max (minuti)</label>
+            <input id="imdbTabDurMax" type="number" placeholder="es. 150" min="1" max="999" />
+          </div>
+          <div class="adv-field">
+            <label for="imdbTabMin">Voto IMDb minimo</label>
+            <select id="imdbTabMin">
+              <option value="">Qualsiasi</option>
+              <option value="5">≥ 5.0</option>
+              <option value="6">≥ 6.0</option>
+              <option value="6.5">≥ 6.5</option>
+              <option value="7">≥ 7.0</option>
+              <option value="7.5">≥ 7.5</option>
+              <option value="8">≥ 8.0</option>
+              <option value="8.5">≥ 8.5</option>
+            </select>
+          </div>
+          <div class="adv-field">
+            <label for="imdbTabSort">Ordina per IMDb</label>
+            <select id="imdbTabSort">
+              <option value="">Rilevanza (voti ↓)</option>
+              <option value="imdb_rating_desc">Voto IMDb ↓ (dal più alto)</option>
+              <option value="imdb_rating_asc">Voto IMDb ↑ (dal più basso)</option>
+              <option value="imdb_votes_desc">Numero voti IMDb ↓</option>
+              <option value="imdb_votes_asc">Numero voti IMDb ↑</option>
+            </select>
+          </div>
+        </div>
       </div>
 
       <div id="advTmdbFilters" style="display:none;">

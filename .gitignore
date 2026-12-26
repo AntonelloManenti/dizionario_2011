@@ -1,6 +1,7 @@
 # File di lavoro, OCR e export intermedi
 data/ocr/*.jsonl
 data/db/*.jsonl
+data/cache/imdb/
 *.jsonl
 *.pdf
 

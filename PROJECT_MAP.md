@@ -10,6 +10,8 @@
 - `app/omdb.py` — ricerca live e dettagli film tramite API OMDb.
 - `app/unified_search.py` — ricerca parallela multi-fonte, matching deterministico e discrepanze.
 - `app/exporter.py` — esportazione condivisa in Excel (`.xlsx`), PDF (`.pdf`) e Word (`.docx`).
+- `app/imdb_datasets.py` — sync/import streaming IMDb Non-Commercial Datasets in `imdb_titles.db` separato.
+- `app/streaming.py` — sorgenti streaming, risoluzione hub e verifica link (`Gestione Streaming`).
 - `app/updater.py` — auto-update da GitHub Releases (`latest.json`, SHA-256, preserva DB).
 - `app/ai/discovery.py` — discovery modelli locali (Ollama/LM Studio/Colibri) senza avvio in RAM.
 - `app/ai/hardware.py` — analisi hardware OS/RAM/CPU, gate di sistema e profili consigliati.

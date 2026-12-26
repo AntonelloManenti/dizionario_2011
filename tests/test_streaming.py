@@ -1,0 +1,144 @@
+"""Unit tests for streaming source CRUD, hub link extraction, and health checks."""
+
+import unittest
+import urllib.error
+from unittest.mock import patch
+
+from app.streaming import (
+    DEFAULT_STREAMING_HUB_URL,
+    _DOMAIN_CACHE,
+    check_streaming_source,
+    default_streaming_sources,
+    extract_hub_target_url,
+    find_film_on_streaming,
+    upsert_streaming_source,
+    validate_streaming_url,
+)
+
+
+class TestStreaming(unittest.TestCase):
+    def test_validate_and_crud_sources(self) -> None:
+        self.assertTrue(validate_streaming_url("https://example.com/")[0])
+        self.assertFalse(validate_streaming_url("ftp://bad.example/")[0])
+        self.assertFalse(validate_streaming_url("not-a-url")[0])
+
+        sources = default_streaming_sources()
+        self.assertEqual(sources[0]["url"], DEFAULT_STREAMING_HUB_URL)
+        self.assertTrue(sources[0]["is_hub"])
+
+        # Add custom source
+        ok, sources, err = upsert_streaming_source(
+            sources, {"action": "save", "name": "Altro Sito", "url": "https://altro.example/", "is_hub": False}
+        )
+        self.assertTrue(ok, err)
+        self.assertEqual(len(sources), 2)
+        custom_id = sources[1]["id"]
+
+        # Edit custom source
+        ok, sources, err = upsert_streaming_source(
+            sources, {"action": "save", "id": custom_id, "name": "Altro V2", "url": "https://altrov2.example/", "is_hub": True}
+        )
+        self.assertTrue(ok, err)
+        self.assertEqual(sources[1]["name"], "Altro V2")
+        self.assertEqual(sources[1]["url"], "https://altrov2.example/")
+        self.assertTrue(sources[1]["is_hub"])
+
+        # Edit default source and then reset_default
+        ok, sources, err = upsert_streaming_source(
+            sources,
+            {"action": "save", "id": "streamingcommunity", "name": "StreamingCommunity", "url": "https://nuovo.example/", "is_hub": True},
+        )
+        self.assertTrue(ok, err)
+        self.assertEqual(sources[0]["url"], "https://nuovo.example/")
+
+        ok, sources, err = upsert_streaming_source(sources, {"action": "reset_default"})
+        self.assertTrue(ok, err)
+        self.assertEqual(sources[0]["url"], DEFAULT_STREAMING_HUB_URL)
+
+        # Cannot delete default
+        ok, _, _ = upsert_streaming_source(sources, {"action": "delete", "id": "streamingcommunity"})
+        self.assertFalse(ok)
+
+        # Delete custom
+        ok, sources, err = upsert_streaming_source(sources, {"action": "delete", "id": custom_id})
+        self.assertTrue(ok, err)
+        self.assertEqual(len(sources), 1)
+
+    def test_extract_hub_target_url(self) -> None:
+        html_page = (
+            '<div class="btns">'
+            '<a class="green" href="https://streamingcommunity.newdomain/">StreamingCommunity</a>'
+            '<a class="green" href="https://streamingunity.example/">StreamingUnity</a>'
+            '</div>'
+        )
+        resolved = extract_hub_target_url(html_page, DEFAULT_STREAMING_HUB_URL, "StreamingCommunity")
+        self.assertEqual(resolved, "https://streamingcommunity.newdomain/")
+
+    def test_check_streaming_source_online_offline_timeout(self) -> None:
+        src = default_streaming_sources()[0]
+
+        # Online hub resolving target
+        def fake_ok(url: str, timeout: float = 8.0):
+            if "meme" in url:
+                return 200, url, '<a href="https://sc-active.example/">StreamingCommunity</a>'
+            return 200, "https://sc-active.example/", "<html>ok</html>"
+
+        with patch("app.streaming._http_get_text", side_effect=fake_ok):
+            r_ok = check_streaming_source(src)
+        self.assertEqual(r_ok["last_status"], "ok")
+        self.assertEqual(r_ok["last_resolved_url"], "https://sc-active.example/")
+        self.assertFalse(r_ok["needs_update"])
+
+        # Offline / DNS error
+        with patch("app.streaming._http_get_text", side_effect=urllib.error.URLError("getaddrinfo failed")):
+            r_off = check_streaming_source(src)
+        self.assertEqual(r_off["last_status"], "offline")
+        self.assertTrue(r_off["needs_update"])
+        self.assertIn("non risponde", r_off["message"])
+        self.assertIn("DNS", r_off["detail"])
+
+        # Timeout
+        with patch("app.streaming._http_get_text", side_effect=TimeoutError("timed out")):
+            r_to = check_streaming_source(src)
+        self.assertEqual(r_to["last_status"], "offline")
+        self.assertEqual(r_to["detail"], "Timeout")
+        self.assertTrue(r_to["needs_update"])
+
+    def test_find_film_on_streaming_three_states(self) -> None:
+        _DOMAIN_CACHE.clear()
+        sources = default_streaming_sources()
+
+        # 1) Found
+        def fake_found(url: str, timeout: float = 8.0):
+            if "meme" in url:
+                return 200, url, '<a href="https://sc-live.example/">StreamingCommunity</a>'
+            return 200, url, '<a href="/watch/taxi-driver-1976">Taxi Driver (1976)</a>'
+
+        with patch("app.streaming._http_get_text", side_effect=fake_found):
+            r1 = find_film_on_streaming("Taxi Driver", "Taxi Driver", 1976, sources=sources)
+        self.assertEqual(r1["status"], "found")
+        self.assertTrue(r1["found"])
+        self.assertEqual(r1["url"], "https://sc-live.example/watch/taxi-driver-1976")
+        self.assertEqual(r1["domain"], "https://sc-live.example/")
+
+        # 2) Not found (uses cached domain!)
+        def fake_missing(url: str, timeout: float = 8.0):
+            return 200, url, '<a href="/watch/other-film-1999">Altro Film (1999)</a>'
+
+        with patch("app.streaming._http_get_text", side_effect=fake_missing):
+            r2 = find_film_on_streaming("Film Inesistente", "", 2020, sources=sources)
+        self.assertEqual(r2["status"], "not_found")
+        self.assertFalse(r2["found"])
+        self.assertIn("non è presente", r2["message"])
+
+        # 3) Hub offline / DNS error
+        _DOMAIN_CACHE.clear()
+        with patch("app.streaming._http_get_text", side_effect=urllib.error.URLError("getaddrinfo failed")):
+            r3 = find_film_on_streaming("Taxi Driver", "Taxi Driver", 1976, sources=sources)
+        self.assertEqual(r3["status"], "offline")
+        self.assertTrue(r3["needs_update"])
+        self.assertIn("offline", r3["message"])
+
+
+if __name__ == "__main__":
+    unittest.main()
