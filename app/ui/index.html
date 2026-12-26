@@ -15,6 +15,12 @@
   <div id="downloadStatusBanner" class="download-status-banner" style="display:none;"></div>
 
   <div id="hero" class="hero">
+    <button type="button" id="aiSettingsBtn" class="btn-link hero-settings-btn" title="Impostazioni" aria-label="Impostazioni">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="3"></circle>
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+      </svg>
+    </button>
     <h1 class="brand">Il Mestolo 2011</h1>
     <p class="subtitle">Dizionario dei film</p>
     <form id="searchForm" class="search-box" autocomplete="off">
@@ -28,12 +34,9 @@
         <button type="button" id="sourceLocalBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('local')">Mereghetti 2011</button>
         <button type="button" id="sourceTmdbBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('tmdb')">TMDB</button>
         <button type="button" id="sourceOmdbBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('omdb')">OMDb</button>
-        <button type="button" id="sourceImdbBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('imdb')">IMDb</button>
-        <button type="button" id="sourceWikiBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('wiki')">Wikipedia</button>
       </div>
       <button type="button" id="advToggle" class="btn-link" style="display:none;">Filtri avanzati ▾</button>
       <button type="button" id="mainAskAiBtn" class="btn-link ai-pill">Chiedi a AI</button>
-      <button type="button" id="aiSettingsBtn" class="btn-link">Impostazioni</button>
     </div>
 
     <div id="advPanel" class="adv-panel">
