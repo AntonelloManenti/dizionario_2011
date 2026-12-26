@@ -1,4 +1,4 @@
-"""Configuration, OS paths, and persistent AI/app settings for dizionario_2011."""
+"""Configuration, OS paths, and persistent app settings for dizionario_2011."""
 
 from __future__ import annotations
 
@@ -56,16 +56,6 @@ def get_settings_path() -> Path:
 
 
 DEFAULT_SETTINGS: dict[str, Any] = {
-    "wizard_completed": False,
-    "providers": [],  # list of {id, name, kind: 'local'|'cloud', engine, endpoint, api_key, model, role: 'sql'|'text'|'both', enabled}
-    "ignored_local_models": [],  # list of model identifiers ignored by user
-    "fallback_order": [],  # ordered list of provider ids
-    "sql_provider_id": "",  # active provider id for Text-to-SQL & reformulation
-    "text_provider_id": "",  # active provider id for text analysis & summary
-    "setup_mode": "recommended",  # 'recommended' | 'custom'
-    "pending_custom_models": {},  # models assigned while still downloading
-    "local_engines": {"colibri_url": ""},  # optional custom local engine URLs (e.g. Colibri)
-    "context_length": 0,  # 0 = auto from hardware profile (e.g. 2048 on 8GB CPU)
     "tmdb_api_key": "",
     "omdb_api_key": "",
     "allow_ai_web_search": False,
