@@ -453,6 +453,38 @@ window.resetDefaultStreamingSource = async function() {
   }
 };
 
+window.checkFilmStreamingOnCard = async function(ev, itemKey) {
+  if (ev) ev.stopPropagation();
+  const f = currentItemsMap[itemKey];
+  const slot = document.getElementById(`cardStream_${itemKey}`);
+  if (!f || !slot) return;
+  slot.innerHTML = '<div class="streaming-status-box" style="margin:6px 0 0;padding:6px 10px;font-size:0.78rem;"><span>Ricerca su streaming free in corso...</span></div>';
+  try {
+    const resp = await fetch('/api/streaming/find', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title_it: f.titolo_it || '',
+        title_orig: f.titolo_orig || '',
+        year: f.anno || '',
+      }),
+    });
+    const res = await resp.json();
+    if (res.status === 'found' && res.url) {
+      slot.innerHTML = `<div class="streaming-status-box is-found" style="margin:6px 0 0;padding:6px 10px;font-size:0.78rem;"><span><strong>Disponibile in streaming free</strong></span><a class="btn-streaming btn-streaming-sm" href="${escHtml(res.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Apri streaming</a></div>`;
+      return;
+    }
+    if (res.status === 'not_found') {
+      slot.innerHTML = '<div class="streaming-status-box" style="margin:6px 0 0;padding:6px 10px;font-size:0.78rem;"><span>Questo film non è presente in streaming free al momento.</span></div>';
+      return;
+    }
+    const sid = String(res.source_id || 'streamingcommunity');
+    slot.innerHTML = `<div class="streaming-status-box is-offline" style="margin:6px 0 0;padding:6px 10px;font-size:0.78rem;"><span>${escHtml(res.message || 'Sito momentaneamente offline (probabile cambio dominio in corso). Riprova più tardi.')}</span><button type="button" class="btn-outline-cream" style="padding:2px 8px;font-size:0.72rem;" onclick="event.stopPropagation();openEditStreamingSource('${escHtml(sid)}')">Aggiorna link</button></div>`;
+  } catch {
+    slot.innerHTML = '<div class="streaming-status-box is-offline" style="margin:6px 0 0;padding:6px 10px;font-size:0.78rem;"><span>Sito momentaneamente offline (probabile cambio dominio in corso). Riprova più tardi.</span></div>';
+  }
+};
+
 window.checkFilmStreaming = async function(itemKey, forceRefresh = false) {
   const f = currentItemsMap[itemKey];
   const panel = document.getElementById('streamingPanel');
@@ -475,7 +507,7 @@ window.checkFilmStreaming = async function(itemKey, forceRefresh = false) {
       panel.innerHTML = `
         <div class="streaming-status-box is-found">
           <span><strong>Disponibile in streaming free</strong>${domTxt}</span>
-          <a class="btn-ai" style="text-decoration:none;padding:5px 12px;font-size:0.84rem;" href="${escHtml(res.url)}" target="_blank" rel="noopener">Vedi in streaming free</a>
+          <a class="btn-streaming" href="${escHtml(res.url)}" target="_blank" rel="noopener">Vedi in streaming free</a>
         </div>
       `;
       return;
@@ -908,12 +940,14 @@ function updateAdvToggleVisibility() {
   advToggle.style.display = hasText ? '' : 'none';
   if (!hasText && advPanel.classList.contains('open')) {
     advPanel.classList.remove('open');
+    advToggle.classList.remove('is-active');
     advToggle.textContent = 'Filtri avanzati ▾';
   }
 }
 
 advToggle.addEventListener('click', () => {
   const open = advPanel.classList.toggle('open');
+  advToggle.classList.toggle('is-active', open);
   advToggle.textContent = open ? 'Filtri avanzati ▴' : 'Filtri avanzati ▾';
 });
 
@@ -979,9 +1013,10 @@ function renderGroupCardsHtml(g, itemCounterObj) {
 
     const imdbBadge = formatImdbBadgeHtml(f, false);
     cardsHtml += `<article class="card" style="border-left-color:${g.color}" onclick="openCardFromList('${key}')">`;
-    cardsHtml += `<div class="card-top"><h2 class="film-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2><div class="stars" style="display:flex;gap:6px;align-items:center;">${formatFilmRating(f)}${imdbBadge}</div></div>`;
+    cardsHtml += `<div class="card-top"><h2 class="film-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2><div class="stars" style="display:flex;gap:6px;align-items:center;">${formatFilmRating(f)}${imdbBadge}<button type="button" class="btn-streaming btn-streaming-sm" onclick="checkFilmStreamingOnCard(event, '${key}')">Vedi in streaming free</button></div></div>`;
     if (metaParts.length) cardsHtml += `<div class="meta">${metaParts.join(' &middot; ')}</div>`;
     if (f.regista) cardsHtml += `<div class="meta"><strong>Regia:</strong> ${escHtml(f.regista)}</div>`;
+    cardsHtml += `<div id="cardStream_${key}" onclick="event.stopPropagation()"></div>`;
     cardsHtml += `</article>`;
   }
   return cardsHtml;
@@ -1523,7 +1558,8 @@ function renderUnifiedResults(data, q, resetCategory = true) {
         <div class="unified-card-layout">
           ${posterHtml}
           <div class="unified-card-main">
-            <div class="unified-badges-row">${badges}</div>
+            <div class="unified-badges-row" style="align-items:center;">${badges}<button type="button" class="btn-streaming btn-streaming-sm" onclick="checkFilmStreamingOnCard(event, '${key}')">Vedi in streaming free</button></div>
+            <div id="cardStream_${key}" onclick="event.stopPropagation()"></div>
             <div class="card-top">
               <h2 class="film-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
             </div>
@@ -1990,6 +2026,7 @@ function renderModalView(itemKey) {
     modalBody.innerHTML = `
       <div class="modal-top-actions">
         <button type="button" class="btn-ai" onclick="openAiChat('${itemKey}')">Chiedi a AI</button>
+        <button type="button" class="btn-streaming" onclick="checkFilmStreaming('${itemKey}')">Vedi in streaming free</button>
         ${f.local_film ? `<button type="button" class="btn-wiki" onclick="openLocalFromUnified('${itemKey}')">Apri scheda Mereghetti (Verifica / Edit)</button>` : ''}
       </div>
       <div class="unified-badges-row">${badges}</div>
@@ -2015,7 +2052,6 @@ function renderModalView(itemKey) {
         <span id="exportSingleStatus" style="font-size:0.8rem;color:#475569;margin-left:auto;"></span>
       </div>
       <div class="modal-footer">
-        <button type="button" class="btn-outline-cream" onclick="checkFilmStreaming('${itemKey}')">Vedi in streaming free</button>
         ${extLinks.join(' ')}
         <span style="flex:1;"></span>
       </div>
@@ -2069,6 +2105,7 @@ function renderModalView(itemKey) {
     let html = `
       <div class="modal-top-actions">
         <button type="button" class="btn-ai" onclick="openAiChat('${itemKey}')">Chiedi a AI</button>
+        <button type="button" class="btn-streaming" onclick="checkFilmStreaming('${itemKey}')">Vedi in streaming free</button>
       </div>
       <div class="status-badges"><span class="status-pill">${sourceBadge}</span></div>
       <h2 class="modal-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
@@ -2084,7 +2121,6 @@ function renderModalView(itemKey) {
       <div id="streamingPanel"></div>
       <div class="modal-footer">
         <a class="btn-std" style="text-decoration:none;" href="${escHtml(extUrl)}" target="_blank" rel="noopener">${extLabel}</a>
-        <button type="button" class="btn-outline-cream" onclick="checkFilmStreaming('${itemKey}')">Vedi in streaming free</button>
         <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'xlsx')">Excel (.xlsx)</button>
         <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'pdf')">PDF (.pdf)</button>
         <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'docx')">Word (.docx)</button>
@@ -2115,6 +2151,7 @@ function renderModalView(itemKey) {
   let html = `
     <div class="modal-top-actions">
       <button type="button" class="btn-ai" onclick="openAiChat('${itemKey}')">Chiedi a AI</button>
+      <button type="button" class="btn-streaming" onclick="checkFilmStreaming('${itemKey}')">Vedi in streaming free</button>
     </div>
     <h2 class="modal-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
   `;
@@ -2141,7 +2178,6 @@ function renderModalView(itemKey) {
     </div>
     <div class="modal-footer">
       <button type="button" class="btn-wiki" onclick="verifyWikipedia('${itemKey}')">Verifica su Wikipedia</button>
-      <button type="button" class="btn-outline-cream" onclick="checkFilmStreaming('${itemKey}')">Vedi in streaming free</button>
       <button type="button" class="btn-std" onclick="renderModalEdit('${itemKey}')">Edit</button>
     </div>
   `;
