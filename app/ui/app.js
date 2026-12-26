@@ -2667,6 +2667,7 @@ window.executeUninstall = async function(keepDb) {
   } catch (err) {
     box.innerHTML = `<p style="font-size:0.9rem;color:#b91c1c;">Errore: ${escHtml(err.message)}</p>`;
   }
+};
 
 window.saveSettingsModal = async () => {
   const tmdbEl = document.getElementById('setTmdb');
