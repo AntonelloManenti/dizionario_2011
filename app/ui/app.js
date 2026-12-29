@@ -2369,7 +2369,7 @@ function renderNovitaFilterBoxHtml() {
     ? `Trovati ${Number(novitaTotalResults || 0).toLocaleString('it-IT')} risultati` + (novitaSortBy === 'popularity.desc' ? ' · ordinati per popolarità' : '')
     : `Ultime ${novitaLastItems.length} novità`;
   const resetBtnHtml = hasAny
-    ? `<button type="button" class="unified-cat-pill" style="margin-left:auto;" onclick="resetNovitaFilters()">Azzera filtri</button>`
+    ? `<button type="button" class="btn-reset-filters" onclick="resetNovitaFilters()">Azzera filtri</button>`
     : '';
 
   return `
@@ -2397,14 +2397,16 @@ function renderNovitaFilterBoxHtml() {
         <label style="font-size:0.78rem;display:inline-flex;align-items:center;gap:4px;">a
           <select id="novitaVoteMax" class="unified-sort-select" onchange="setNovitaVoteRange()">${voteOpts(novitaVoteMax, 'Max')}</select>
         </label>
-        <span style="font-size:0.78rem;font-weight:600;color:#475569;margin-left:8px;">${escHtml(countTxt)}</span>
-        ${resetBtnHtml}
       </div>
       <div class="unified-categories-row">
         <strong style="color:var(--ink-teal-dark);">Paese:</strong>
         ${countryPills}
         ${extraSelectedPills}
         ${countryMoreHtml}
+      </div>
+      <div class="novita-filter-footer">
+        <span class="novita-filter-count">${escHtml(countTxt)}</span>
+        ${resetBtnHtml}
       </div>
     </div>
   `;
