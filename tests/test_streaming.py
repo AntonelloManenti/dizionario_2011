@@ -587,6 +587,56 @@ class TestStreaming(unittest.TestCase):
         self.assertNotIn("sito_disattivo", attempt_ids)
         self.assertNotIn("sito_non_spuntato", attempt_ids)
 
+    def test_exact_user_domain_order_stops_on_first_valid(self) -> None:
+        channels = {
+            "cineblog001": "https://cb01.example/",
+            "altadefinizione01": "https://ad01.example/",
+        }
+        probed: list[str] = []
+
+        def fake_probe(url: str, timeout: float = 2.5):
+            probed.append(url)
+            if "streaming-community.meme" in url:
+                return False, 0, "", "Timeout"
+            return True, 200, url, "<html><title>Streaming Film</title><body>Guarda film</body></html>"
+
+        with patch("app.streaming._http_get_html_probe", side_effect=fake_probe), \
+             patch("app.streaming._fetch_stream4me_channels_live", return_value=channels):
+            res = resolve_live_streaming_search(
+                "Roma",
+                domain_order=["altadefinizione01", "cineblog001"],
+                enabled_domains={"altadefinizione01": True, "cineblog001": True},
+                raiplay_enabled=False,
+            )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["source_id"], "altadefinizione01")
+        self.assertFalse(any("cb01.example" in u for u in probed))
+
+    def test_check_enabled_services_for_title_returns_only_available(self) -> None:
+        from app.streaming import check_enabled_services_for_title
+
+        def fake_rp(url: str, timeout: float = 2.5):
+            if url == "https://www.raiplay.it/programmi/elfme":
+                return True, 200, url, "<html><title>Elf Me - RaiPlay</title><body>Film streaming</body></html>"
+            return False, 404, "", "HTTP 404"
+
+        with patch("app.streaming._http_get_html_probe", side_effect=fake_rp), \
+             patch("app.tmdb.find_tmdb_id_for_title", return_value=123), \
+             patch("app.tmdb.get_tmdb_watch_providers_it", return_value={"ok": True, "it": {"flatrate": [{"provider_id": 119, "provider_name": "Amazon Prime Video"}]}}):
+            res = check_enabled_services_for_title(
+                "Elf Me",
+                year=2023,
+                media_type="movie",
+                raiplay_enabled=True,
+                paid_subscriptions={"prime_video": True, "netflix": True, "disney_plus": False},
+                api_key="fake-key",
+            )
+        self.assertTrue(res["ok"])
+        keys = [b["key"] for b in res["available"]]
+        self.assertEqual(keys, ["raiplay", "prime_video"])
+        self.assertNotIn("netflix", keys)
+        self.assertNotIn("disney_plus", keys)
+
 
 if __name__ == "__main__":
     unittest.main()

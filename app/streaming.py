@@ -1368,6 +1368,106 @@ def open_raiplay_for_title(title_it: str, title_orig: str = "", timeout: float =
     }
 
 
+def check_enabled_services_for_title(
+    title_it: str,
+    title_orig: str = "",
+    year: int | str | None = None,
+    media_type: str = "movie",
+    tmdb_id: int | str | None = None,
+    *,
+    raiplay_enabled: bool = False,
+    paid_subscriptions: dict[str, bool] | None = None,
+    api_key: str = "",
+) -> dict[str, Any]:
+    """Check enabled paid services + RaiPlay in Italy and return ONLY available badges."""
+    subs = paid_subscriptions if isinstance(paid_subscriptions, dict) else {}
+    enabled_paid = [svc for svc in PAID_STREAMING_SERVICES if bool(subs.get(svc["key"]))]
+    if not raiplay_enabled and not enabled_paid:
+        return {"ok": True, "available": []}
+
+    q = str(title_it or title_orig or "").strip()
+    encoded = urllib.parse.quote(q, safe="")
+    key = (api_key or "").strip()
+    available_badges: list[dict[str, str]] = []
+
+    # Resolve TMDB watch/providers IT once (shared by RaiPlay secondary check and all paid services)
+    it_data: dict[str, Any] = {}
+    resolved_id: int | None = None
+    if key and (enabled_paid or raiplay_enabled):
+        from app.tmdb import find_tmdb_id_for_title, get_tmdb_watch_providers_it
+
+        if tmdb_id not in (None, ""):
+            try:
+                resolved_id = int(str(tmdb_id).strip())
+            except ValueError:
+                resolved_id = None
+        if resolved_id is None:
+            try:
+                resolved_id = find_tmdb_id_for_title(
+                    title_it, title_orig=title_orig, year=year, media_type=media_type, api_key=key
+                )
+            except Exception:
+                resolved_id = None
+        if resolved_id is not None:
+            try:
+                prov = get_tmdb_watch_providers_it(resolved_id, media_type=media_type, api_key=key)
+                if prov.get("ok") and isinstance(prov.get("it"), dict):
+                    it_data = prov["it"]
+            except Exception:
+                it_data = {}
+
+    # 1. RaiPlay (direct slug first, then TMDB IT)
+    if raiplay_enabled and q:
+        rp_url = ""
+        slug = _raiplay_slug(q)
+        if slug:
+            direct_url = f"https://www.raiplay.it/programmi/{slug}"
+            ok_rp, rp_code, rp_final, rp_body = _http_get_html_probe(direct_url, timeout=2.5)
+            if ok_rp and rp_code == 200 and not _is_parked_or_expired_html(rp_body, direct_url, rp_final):
+                rp_url = rp_final or direct_url
+        if not rp_url and it_data and _match_tmdb_provider_entry(it_data, (222,), ("rai play", "raiplay")):
+            rp_url = f"https://www.raiplay.it/ricerca?q={encoded}"
+        if rp_url:
+            available_badges.append(
+                {
+                    "key": "raiplay",
+                    "label": "RaiPlay",
+                    "short": "RaiPlay",
+                    "url": rp_url,
+                }
+            )
+
+    # 2. Paid subscriptions (strictly flatrate in Italy via TMDB IT)
+    if enabled_paid and it_data:
+        for svc in enabled_paid:
+            flatrate = it_data.get("flatrate")
+            if not isinstance(flatrate, list):
+                continue
+            matched = False
+            for entry in flatrate:
+                if not isinstance(entry, dict):
+                    continue
+                pid = entry.get("provider_id")
+                if isinstance(pid, int) and pid in svc["provider_ids"]:
+                    matched = True
+                    break
+                pname = str(entry.get("provider_name") or "").strip().lower()
+                if pname and any(tok in pname for tok in svc["provider_names"]):
+                    matched = True
+                    break
+            if matched and encoded:
+                available_badges.append(
+                    {
+                        "key": svc["key"],
+                        "label": svc["label"],
+                        "short": "Prime Video" if svc["key"] == "prime_video" else svc["label"],
+                        "url": svc["search_url"].format(q=encoded),
+                    }
+                )
+
+    return {"ok": True, "available": available_badges, "tmdb_id": resolved_id}
+
+
 def check_paid_provider_availability(
     service_key: str,
     title_it: str,
@@ -1472,6 +1572,7 @@ def resolve_live_streaming_search(
     channels_url: str | None = None,
     fallback_enabled: bool = True,
     fallback_domains: dict[str, str] | None = None,
+    domain_order: list[str] | None = None,
     enabled_domains: dict[str, bool] | None = None,
     raiplay_enabled: bool = True,
     tmdb_api_key: str = "",
@@ -1663,9 +1764,15 @@ def resolve_live_streaming_search(
         enabled_map = enabled_domains if isinstance(enabled_domains, dict) else {}
         target_titles_fb = [t for t in (str(title_it or "").strip(), str(title_orig or "").strip()) if t]
 
-        # Build dynamic candidate list strictly from Stream4Me JSON "direct" (and user overrides),
-        # skipping "streamingcommunity" (managed separately via .meme).
+        # Build dynamic candidate list: exact user domain_order first, then any remaining
+        # keys from Stream4Me JSON "direct" (and user overrides), always skipping "streamingcommunity".
         ordered_keys: list[str] = []
+        if isinstance(domain_order, list):
+            for raw_k in domain_order:
+                k = str(raw_k or "").strip()
+                if not k or k.lower() == "streamingcommunity" or k in ordered_keys:
+                    continue
+                ordered_keys.append(k)
         for src_dict in (direct, overrides):
             for raw_k in src_dict.keys():
                 k = str(raw_k or "").strip()
@@ -1709,7 +1816,7 @@ def resolve_live_streaming_search(
             ok_c, code_c, res_c, body_c = _http_get_html_probe(cand["probe_url"], timeout=timeout)
             return cand, ok_c, code_c, res_c, body_c
 
-        step = max(1, min(4, int(batch_size or 4)))
+        step = 1 if isinstance(domain_order, list) and domain_order else max(1, min(4, int(batch_size or 4)))
         for idx in range(0, len(candidates), step):
             batch = candidates[idx : idx + step]
             names_msg = ", ".join(c["label"] for c in batch)

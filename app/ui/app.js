@@ -19,6 +19,7 @@ const API_ENDPOINTS = Object.freeze({
   streamingOpen: '/api/streaming/open',
   streamingOpenRaiplay: '/api/streaming/open-raiplay',
   streamingCheckProvider: '/api/streaming/check-provider',
+  streamingCheckServicesBatch: '/api/streaming/check-services-batch',
   export: '/api/export',
   verifyWiki: '/api/verify-wiki',
   update: '/api/update',
@@ -464,13 +465,89 @@ window.apriRaiPlay = async function(itemKey, ev = null, isCard = false) {
   }
 };
 
+const streamingAutoBadgesCache = new Map();
+const streamingAutoBadgesInflight = new Set();
+
+function getEnabledAutoServicesSignature() {
+  const parts = [];
+  if (appSettings.streaming_raiplay_enabled !== false) parts.push('raiplay');
+  for (const s of getEnabledPaidServices()) parts.push(s.key);
+  return parts.join(',');
+}
+
+function renderAutoBadgeLinksHtml(badges, isCard = false) {
+  const list = Array.isArray(badges) ? badges : [];
+  if (!list.length) return '';
+  const cls = isCard ? 'btn-streaming-paid btn-streaming-sm' : 'btn-streaming-paid';
+  return list
+    .map(b => `<a class="${cls}" href="${escHtml(b.url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${escHtml(b.short || b.label || b.key)}</a>`)
+    .join('');
+}
+
+function scheduleAutoBadgesCheck(itemKey, isCard = false) {
+  const sig = getEnabledAutoServicesSignature();
+  if (!sig) return;
+  const f = currentItemsMap[itemKey];
+  if (!f) return;
+  const norm = normalizzaDatiStreaming(f, f.media_type || (typeof mediaType === 'string' ? mediaType : 'movie'));
+  const titleKey = (norm.title_it || norm.title_orig || '').toLowerCase();
+  if (!titleKey) return;
+  const cacheKey = `${sig}|${norm.media_type}|${norm.tmdb_id || ''}|${titleKey}|${norm.year || ''}`;
+  const slotId = `${isCard ? 'cardAutoBadges_' : 'modalAutoBadges_'}${itemKey}`;
+
+  if (streamingAutoBadgesCache.has(cacheKey)) {
+    setTimeout(() => {
+      const el = document.getElementById(slotId);
+      if (el && el.isConnected) {
+        el.innerHTML = renderAutoBadgeLinksHtml(streamingAutoBadgesCache.get(cacheKey), isCard);
+      }
+    }, 0);
+    return;
+  }
+
+  if (streamingAutoBadgesInflight.has(cacheKey)) return;
+  streamingAutoBadgesInflight.add(cacheKey);
+  setTimeout(async () => {
+    try {
+      const resp = await fetch(API_ENDPOINTS.streamingCheckServicesBatch || '/api/streaming/check-services-batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(norm),
+      });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      const avail = (data && data.ok && Array.isArray(data.available)) ? data.available : [];
+      streamingAutoBadgesCache.set(cacheKey, avail);
+      const el = document.getElementById(slotId);
+      if (el && el.isConnected) {
+        el.innerHTML = renderAutoBadgeLinksHtml(avail, isCard);
+      }
+    } catch {
+      // silent: no badge, no error text
+    } finally {
+      streamingAutoBadgesInflight.delete(cacheKey);
+    }
+  }, 0);
+}
+
 function renderStreamingActionButtonsHtml(itemKey, isCard = false) {
   const cls = isCard ? 'btn-streaming btn-streaming-sm' : 'btn-streaming';
-  const paidHtml = renderPaidStreamingButtonsHtml(itemKey, isCard);
-  if (!paidHtml) {
-    return `<button type="button" class="${cls}" onclick="apriStreamingFree('${itemKey}', event, ${isCard ? 'true' : 'false'})">Vedi in streaming free</button>`;
+  const slotId = `${isCard ? 'cardAutoBadges_' : 'modalAutoBadges_'}${itemKey}`;
+  const sig = getEnabledAutoServicesSignature();
+  if (sig) {
+    scheduleAutoBadgesCheck(itemKey, isCard);
   }
-  return `<span class="streaming-actions-inline"${isCard ? ' style="margin-left:auto;"' : ''}><button type="button" class="${cls}"${isCard ? ' style="margin-left:0;"' : ''} onclick="apriStreamingFree('${itemKey}', event, ${isCard ? 'true' : 'false'})">Vedi in streaming free</button>${paidHtml}</span>`;
+  const f = currentItemsMap[itemKey];
+  let cachedHtml = '';
+  if (sig && f) {
+    const norm = normalizzaDatiStreaming(f, f.media_type || (typeof mediaType === 'string' ? mediaType : 'movie'));
+    const titleKey = (norm.title_it || norm.title_orig || '').toLowerCase();
+    const cacheKey = `${sig}|${norm.media_type}|${norm.tmdb_id || ''}|${titleKey}|${norm.year || ''}`;
+    if (streamingAutoBadgesCache.has(cacheKey)) {
+      cachedHtml = renderAutoBadgeLinksHtml(streamingAutoBadgesCache.get(cacheKey), isCard);
+    }
+  }
+  return `<span class="streaming-actions-inline"${isCard ? ' style="margin-left:auto;"' : ''}><button type="button" class="${cls}"${isCard ? ' style="margin-left:0;"' : ''} onclick="apriStreamingFree('${itemKey}', event, ${isCard ? 'true' : 'false'})">Vedi in streaming free</button><span class="streaming-auto-badges" id="${slotId}">${cachedHtml}</span></span>`;
 }
 
 function normalizzaDatiStreaming(item, explicitMediaType = '') {
@@ -679,36 +756,19 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
     if (!res) {
       throw new Error('Risposta vuota dal server');
     }
-    const warnHtml = res.warning
-      ? `<div style="font-size:0.78rem;color:#92400e;margin-top:4px;" title="${escHtml(res.warning)}">ⓘ ${escHtml(res.warning)}</div>`
-      : '';
     const targetUrl = (res.ok && (res.open_url || res.search_url)) ? (res.open_url || res.search_url) : '';
     if (res.ok && targetUrl) {
-      const msg = res.fallback
-        ? (res.message || `Aperto su ${res.source_name || 'streaming'}`)
-        : (res.message || `Ricerca aperta su ${res.source_name || 'StreamingCommunity'}`);
-      const ambiguityHtml = res.ambiguity_notice
-        ? `<div style="font-size:0.78rem;color:#92400e;margin-top:4px;">ⓘ ${escHtml(res.ambiguity_notice)}</div>`
-        : '';
-      const skippedHtml = renderStreamingAttemptsHtml(res.skipped, 'Siti scartati');
-      const btnCls = isCard ? 'btn-streaming btn-streaming-sm' : 'btn-streaming';
-      const linkLabel = res.match_mode === 'direct' ? 'Apri film/serie' : (res.match_mode === 'homepage' ? 'Apri homepage' : 'Apri streaming');
+      const siteLabel = res.source_name || 'StreamingCommunity';
       slot.innerHTML = `
         <div class="streaming-status-box is-found"${compactStyle}>
-          <div style="flex:1;min-width:180px;"><strong>${escHtml(msg)}</strong>${ambiguityHtml}${skippedHtml}${warnHtml}</div>
-          <a class="${btnCls}" href="${escHtml(targetUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${linkLabel}</a>
+          <span><strong>Trovato su ${escHtml(siteLabel)}</strong></span>
         </div>
       `;
       return;
     }
-    const attemptsHtml = renderStreamingAttemptsHtml(res.attempts || res.skipped, 'Siti provati');
     slot.innerHTML = `
       <div class="streaming-status-box is-offline"${compactStyle}>
-        <div style="flex:1;min-width:180px;">
-          <strong>${escHtml(res.message || 'Nessun sito streaming raggiungibile. Verifica la connessione o imposta i DNS 1.1.1.1 / 8.8.8.8.')}</strong>
-          ${attemptsHtml}
-          ${warnHtml}
-        </div>
+        <span><strong>Tutto offline</strong></span>
       </div>
     `;
   } catch {
@@ -716,7 +776,7 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
     if (!slot.isConnected) return;
     slot.innerHTML = `
       <div class="streaming-status-box is-offline"${compactStyle}>
-        <span>Nessun sito streaming raggiungibile. Verifica la connessione o imposta i DNS 1.1.1.1 / 8.8.8.8.</span>
+        <span><strong>Tutto offline</strong></span>
       </div>
     `;
   } finally {
@@ -3761,27 +3821,76 @@ function getDynamicFallbackDomainsObject() {
   return out;
 }
 
-function renderDynamicDomainRowsHtml(domains, enabledMap) {
-  const entries = Object.entries(domains || {}).filter(([k, v]) => String(k || '').toLowerCase() !== 'streamingcommunity' && String(v || '').trim());
-  if (!entries.length) {
+function renderDynamicDomainRowsHtml(domains, enabledMap, domainOrder = null) {
+  const validEntries = Object.entries(domains || {}).filter(([k, v]) => String(k || '').toLowerCase() !== 'streamingcommunity' && String(v || '').trim());
+  if (!validEntries.length) {
     return `<div style="font-size:0.8rem;color:#64748b;">Nessun dominio caricato dal JSON. Premi <strong>Aggiorna dal JSON ora</strong> per rilevare automaticamente tutti i siti reali.</div>`;
   }
+  const byKey = new Map(validEntries);
+  const orderList = Array.isArray(domainOrder) && domainOrder.length
+    ? domainOrder
+    : (Array.isArray(appSettings.streaming_domain_order) ? appSettings.streaming_domain_order : []);
+  const orderedEntries = [];
+  const seen = new Set();
+  for (const k of orderList) {
+    if (byKey.has(k) && !seen.has(k)) {
+      orderedEntries.push([k, byKey.get(k)]);
+      seen.add(k);
+    }
+  }
+  for (const [k, v] of validEntries) {
+    if (!seen.has(k)) {
+      orderedEntries.push([k, v]);
+      seen.add(k);
+    }
+  }
+
   const hasSavedSelection = Boolean(enabledMap && Object.keys(enabledMap).length > 0);
-  return entries.map(([key, urlVal]) => {
+  return orderedEntries.map(([key, urlVal], idx) => {
     const isChecked = hasSavedSelection ? enabledMap[key] === true : true;
     const label = formatStreamSourceLabel(key);
+    const isFirst = idx === 0;
+    const isLast = idx === orderedEntries.length - 1;
     return `
       <div class="streaming-domain-item" data-stream-key="${escHtml(key)}">
-        <label style="display:flex;align-items:center;gap:6px;min-width:170px;font-size:0.82rem;font-weight:600;color:var(--ink-teal-dark);cursor:pointer;">
+        <span class="streaming-move-btns">
+          <button type="button" class="btn-move-order" title="Sposta su" ${isFirst ? 'disabled' : ''} onclick="moveStreamingDomain('${escHtml(key)}', -1)">↑</button>
+          <button type="button" class="btn-move-order" title="Sposta giù" ${isLast ? 'disabled' : ''} onclick="moveStreamingDomain('${escHtml(key)}', 1)">↓</button>
+        </span>
+        <label style="display:flex;align-items:center;gap:6px;min-width:155px;font-size:0.82rem;font-weight:600;color:var(--ink-teal-dark);cursor:pointer;">
           <input type="checkbox" class="cfg-stream-dom-toggle" data-key="${escHtml(key)}" ${isChecked ? 'checked' : ''} />
           <span>${escHtml(label)}</span>
-          <code style="font-size:0.7rem;color:#64748b;">${escHtml(key)}</code>
         </label>
         <input type="url" class="cfg-stream-dom-url" data-key="${escHtml(key)}" value="${escHtml(urlVal)}" placeholder="https://..." style="flex:1;min-width:180px;padding:5px 9px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.8rem;background:#ffffff;color:var(--ink-teal-dark);" />
       </div>
     `;
   }).join('');
 }
+
+window.moveStreamingDomain = function(key, delta) {
+  const listEl = document.getElementById('cfgStreamDynamicList');
+  if (!listEl) return;
+  const rows = Array.from(listEl.querySelectorAll('.streaming-domain-item'));
+  const idx = rows.findIndex(r => r.getAttribute('data-stream-key') === key);
+  if (idx < 0) return;
+  const targetIdx = idx + delta;
+  if (targetIdx < 0 || targetIdx >= rows.length) return;
+
+  const domains = {};
+  const enabledMap = {};
+  const keys = [];
+  for (const row of rows) {
+    const k = String(row.getAttribute('data-stream-key') || '').trim();
+    const urlInp = row.querySelector('.cfg-stream-dom-url');
+    const toggleInp = row.querySelector('.cfg-stream-dom-toggle');
+    domains[k] = (urlInp ? urlInp.value : '').trim();
+    enabledMap[k] = toggleInp ? Boolean(toggleInp.checked) : false;
+    keys.push(k);
+  }
+  const [moved] = keys.splice(idx, 1);
+  keys.splice(targetIdx, 0, moved);
+  listEl.innerHTML = renderDynamicDomainRowsHtml(domains, enabledMap, keys);
+};
 
 function renderStreamingSettingsPanelHtml() {
   const hubUrl = String(appSettings.streaming_hub_url || DEFAULT_STREAMING_HUB_URL);
@@ -3811,11 +3920,11 @@ function renderStreamingSettingsPanelHtml() {
       </p>
 
       <div class="streaming-subsection">
-        <div class="streaming-subsection-title">A) Streaming free</div>
-        <div style="margin-bottom:10px;">
-          <label for="cfgStreamHubUrl" style="display:block;font-size:0.82rem;font-weight:700;color:var(--ink-teal-dark);margin-bottom:4px;">StreamingCommunity — URL base pagina ponte (gestione autonoma)</label>
-          <input id="cfgStreamHubUrl" type="url" value="${escHtml(hubUrl)}" style="width:100%;padding:7px 10px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.84rem;background:#ffffff;color:var(--ink-teal-dark);" />
-          <div style="font-size:0.74rem;color:#64748b;margin-top:3px;">L'app estrae il link reale dalla pagina ponte <code>.meme</code> senza aggiungere mai <code>/it/search</code> al dominio ponte.</div>
+        <div class="streaming-subsection-title">A) Streaming free (ordine di ricerca)</div>
+        <div class="streaming-domain-pinned">
+          <span class="streaming-rank-pill">#1</span>
+          <strong style="font-size:0.84rem;color:var(--ink-teal-dark);min-width:145px;">StreamingCommunity</strong>
+          <input id="cfgStreamHubUrl" type="url" value="${escHtml(hubUrl)}" style="flex:1;min-width:200px;padding:6px 10px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.82rem;background:#ffffff;color:var(--ink-teal-dark);" />
         </div>
         <div style="margin-bottom:10px;">
           <label for="cfgStreamChannelsUrl" style="display:block;font-size:0.82rem;font-weight:700;color:var(--ink-teal-dark);margin-bottom:4px;">URL JSON remoto domini (Stream4Me)</label>
@@ -3823,10 +3932,10 @@ function renderStreamingSettingsPanelHtml() {
         </div>
         <label style="display:flex;align-items:center;gap:8px;font-size:0.84rem;color:var(--ink-teal-dark);margin-bottom:8px;cursor:pointer;">
           <input type="checkbox" id="cfgStreamFallbackEnabled" ${fallbackEnabled ? 'checked' : ''} />
-          Attiva controllo parallelo di fallback sugli altri siti del JSON remoto
+          Usa i siti selezionati sotto nell'ordine indicato se #1 StreamingCommunity fallisce
         </label>
         <div style="font-size:0.78rem;font-weight:700;color:var(--ink-teal-dark);margin-bottom:6px;">
-          Altri siti rilevati dal JSON (<code>direct</code>, escluso <code>streamingcommunity</code>)
+          Siti dal JSON remoto (spunta e riordina con ↑ / ↓)
         </div>
         <div id="cfgStreamDynamicList" class="streaming-domain-list" style="margin-bottom:10px;">
           ${renderDynamicDomainRowsHtml(domains, enabledMap)}
@@ -3838,14 +3947,14 @@ function renderStreamingSettingsPanelHtml() {
       </div>
 
       <div class="streaming-subsection">
-        <div class="streaming-subsection-title">B) I tuoi servizi (RaiPlay e abbonamenti a pagamento)</div>
+        <div class="streaming-subsection-title">B) Servizi a pagamento e RaiPlay (verifica automatica)</div>
         <p style="font-size:0.78rem;color:#475569;margin:0 0 8px;">
-          Seleziona i servizi che vuoi mostrare come pulsanti dedicati nelle card e nelle schede dettaglio (RaiPlay verifica lo slug diretto e poi apre la ricerca; gli abbonamenti controllano la disponibilità in Italia via TMDB).
+          Spunta i servizi da verificare automaticamente in background: il badge cliccabile apparirà accanto a <strong>Vedi in streaming free</strong> solo se il titolo è presente.
         </p>
         <div class="streaming-subs-grid">
           <label class="streaming-sub-chip">
             <input type="checkbox" id="cfgStreamRaiplayEnabled" ${raiplayEnabled ? 'checked' : ''} />
-            <span>RaiPlay (free)</span>
+            <span>RaiPlay</span>
           </label>
           ${paidGridHtml}
         </div>
@@ -3868,13 +3977,15 @@ window.saveStreamingSettings = async function() {
 
   const domains = {};
   const enabledDomains = {};
+  const domainOrder = [];
   document.querySelectorAll('#cfgStreamDynamicList .streaming-domain-item').forEach(row => {
     const key = String(row.getAttribute('data-stream-key') || '').trim();
     if (!key || key.toLowerCase() === 'streamingcommunity') return;
     const urlInp = row.querySelector('.cfg-stream-dom-url');
     const toggleInp = row.querySelector('.cfg-stream-dom-toggle');
     domains[key] = (urlInp ? urlInp.value : '').trim();
-    enabledDomains[key] = toggleInp ? Boolean(toggleInp.checked) : true;
+    enabledDomains[key] = toggleInp ? Boolean(toggleInp.checked) : false;
+    domainOrder.push(key);
   });
 
   const paidSubs = {};
@@ -3890,6 +4001,7 @@ window.saveStreamingSettings = async function() {
     streaming_fallback_enabled: fallbackEnabled,
     streaming_raiplay_enabled: raiplayEnabled,
     streaming_fallback_domains: domains,
+    streaming_domain_order: domainOrder,
     streaming_enabled_domains: enabledDomains,
     streaming_paid_subscriptions: paidSubs,
   };
@@ -3905,6 +4017,7 @@ window.saveStreamingSettings = async function() {
       return;
     }
     appSettings = data.settings || nextSettings;
+    streamingAutoBadgesCache.clear();
     if (msgEl) { msgEl.style.color = '#166534'; msgEl.textContent = 'Impostazioni streaming salvate.'; }
   } catch (err) {
     if (msgEl) { msgEl.style.color = '#991b1b'; msgEl.textContent = `Errore salvataggio: ${err.message}`; }
