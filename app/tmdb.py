@@ -353,10 +353,17 @@ def search_tmdb_tv(query: str, api_key: str, filters: dict[str, Any] | None = No
             f_tv = pool.submit(_safe_search, "/search/tv")
             f_person = pool.submit(_safe_search, "/search/person")
             tv_res = f_tv.result()
-            person_res = f_person.result()
+            try:
+                person_res = f_person.result()
+            except Exception:
+                person_res = {}
     except WikiHttpError as exc:
         if exc.status == 401:
             return {"groups": [], "error": "API Key TMDB non valida (401)."}
+        if exc.status == 404:
+            return {"groups": [], "error": "Endpoint TMDB non trovato (404)."}
+        if exc.status == 429:
+            return {"groups": [], "error": "Limite richieste TMDB superato (429). Riprova tra poco."}
         return {"groups": [], "error": f"Errore TMDB (HTTP {exc.status})."}
     except Exception:
         return {"groups": [], "error": "Impossibile contattare TMDB. Verifica la connessione internet e riprova."}
