@@ -386,9 +386,11 @@ function getEnabledPaidServices() {
 function renderPaidStreamingButtonsHtml(itemKey, isCard = false) {
   const active = getEnabledPaidServices();
   if (!active.length) return '';
+  const item = currentItemsMap[itemKey] || {};
+  const itemMediaType = String(item.media_type || (typeof mediaType === 'string' ? mediaType : 'movie')).toLowerCase() === 'tv' ? 'tv' : 'movie';
   const cls = isCard ? 'btn-streaming-paid btn-streaming-sm' : 'btn-streaming-paid';
   return active
-    .map(s => `<button type="button" class="${cls}" title="Verifica disponibilità su ${escHtml(s.label)} in Italia" onclick="verificaEApriAbbonamento('${itemKey}', '${escHtml(s.key)}', event, ${isCard ? 'true' : 'false'})">${escHtml(s.short)}</button>`)
+    .map(s => `<button type="button" class="${cls}" title="Verifica disponibilità su ${escHtml(s.label)} in Italia" onclick="verificaEApriAbbonamento('${itemKey}', '${escHtml(s.key)}', event, ${isCard ? 'true' : 'false'}, '${itemMediaType}')">${escHtml(s.short)}</button>`)
     .join('');
 }
 
@@ -401,16 +403,16 @@ function renderStreamingActionButtonsHtml(itemKey, isCard = false) {
   return `<span class="streaming-actions-inline"${isCard ? ' style="margin-left:auto;"' : ''}><button type="button" class="${cls}"${isCard ? ' style="margin-left:0;"' : ''} onclick="apriStreamingFree('${itemKey}', event, ${isCard ? 'true' : 'false'})">Vedi in streaming free</button>${paidHtml}</span>`;
 }
 
-function normalizzaDatiStreaming(item) {
+function normalizzaDatiStreaming(item, explicitMediaType = '') {
   const f = item || {};
   // Use primary source fields of the record only (never mix uncertain local_film/local_tv data)
   const titleIt = String(f.titolo_it || f.title || f.name || '').trim();
   const titleOrig = String(f.titolo_orig || f.original_title || f.original_name || '').trim();
   const rawDate = String(f.anno || f.release_date || f.first_air_date || '').trim();
   const yearMatch = rawDate.match(/\b(?:19|20)\d{2}\b/);
-  const mediaType = (String(f.media_type || '').toLowerCase() === 'tv' || currentMediaType === 'tv' && !f.media_type)
-    ? 'tv'
-    : 'movie';
+  const fallbackGlobalType = (typeof mediaType === 'string' && mediaType) ? mediaType : 'movie';
+  const rawType = String(explicitMediaType || f.media_type || fallbackGlobalType).trim().toLowerCase();
+  const resolvedMediaType = rawType === 'tv' ? 'tv' : 'movie';
   let tmdbId = '';
   if (f.tmdb_id) {
     tmdbId = String(f.tmdb_id);
@@ -425,12 +427,12 @@ function normalizzaDatiStreaming(item) {
     title_orig: titleOrig,
     year: yearMatch ? yearMatch[0] : '',
     duration_min: f.durata_min || '',
-    media_type: mediaType,
+    media_type: resolvedMediaType,
     tmdb_id: tmdbId,
   };
 }
 
-window.verificaEApriAbbonamento = async function(itemKey, serviceKey, ev = null, isCard = false) {
+window.verificaEApriAbbonamento = async function(itemKey, serviceKey, ev = null, isCard = false, explicitMediaType = '') {
   if (ev) ev.stopPropagation();
   const f = currentItemsMap[itemKey];
   const slot = isCard
@@ -441,17 +443,19 @@ window.verificaEApriAbbonamento = async function(itemKey, serviceKey, ev = null,
 
   const svc = PAID_STREAMING_SERVICES.find(s => s.key === serviceKey);
   const label = svc ? svc.label : serviceKey;
-  const origLabel = btn ? btn.textContent : label;
+  const shortLabel = svc ? svc.short : label;
+  const origLabel = btn ? btn.textContent : shortLabel;
+  const resolvedType = explicitMediaType || f.media_type || (typeof mediaType === 'string' ? mediaType : 'movie');
   const compactStyle = isCard
     ? ' style="margin:6px 0 0;padding:6px 10px;font-size:0.78rem;flex-wrap:wrap;"'
     : ' style="flex-wrap:wrap;"';
 
   if (btn) {
     btn.disabled = true;
-    btn.textContent = `Verifica ${svc ? svc.short : label}...`;
+    btn.textContent = `Verifica ${shortLabel}...`;
   }
   if (slot && slot.isConnected) {
-    slot.innerHTML = `<div class="streaming-status-box is-loading"${compactStyle}><span>Verifica disponibilità su ${escHtml(label)} in Italia...</span></div>`;
+    slot.innerHTML = `<div class="streaming-status-box is-loading"${compactStyle}><span>Verifica disponibilità su ${escHtml(shortLabel)}...</span></div>`;
   }
 
   try {
@@ -459,39 +463,49 @@ window.verificaEApriAbbonamento = async function(itemKey, serviceKey, ev = null,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        ...normalizzaDatiStreaming(f),
+        ...normalizzaDatiStreaming(f, resolvedType),
         service_key: serviceKey,
         open_browser: true,
       }),
     });
+    if (!resp.ok) {
+      throw new Error('request failed');
+    }
     const res = await resp.json();
     if (!isCard && activeKey !== itemKey) return;
     if (res && res.ok && res.available && (res.open_url || res.search_url)) {
       const targetUrl = res.open_url || res.search_url;
-      const msg = res.message || `Disponibile su ${label} in Italia — apro la ricerca.`;
+      const msg = `Disponibile su ${shortLabel}`;
       showAppToast(msg, 'ok', 3500);
       if (slot && slot.isConnected) {
         const btnCls = isCard ? 'btn-streaming-paid btn-streaming-sm' : 'btn-streaming-paid';
         slot.innerHTML = `
           <div class="streaming-status-box is-found"${compactStyle}>
             <div style="flex:1;min-width:180px;"><strong>${escHtml(msg)}</strong></div>
-            <a class="${btnCls}" href="${escHtml(targetUrl)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Apri ${escHtml(svc ? svc.short : label)}</a>
+            <a class="${btnCls}" href="${escHtml(targetUrl)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Apri ${escHtml(shortLabel)}</a>
           </div>
         `;
       }
       return;
     }
-    const errMsg = (res && res.message) || `Non disponibile su ${label} in Italia`;
-    showAppToast(errMsg, 'warn', 4000);
+    let userMsg = `Non disponibile su ${shortLabel}`;
+    if (res && res.status === 'not_found_on_tmdb') {
+      userMsg = `Non disponibile su ${shortLabel}`;
+    } else if (res && res.status === 'missing_key') {
+      userMsg = 'Verifica non riuscita';
+    } else if (res && res.status === 'tmdb_error') {
+      userMsg = 'Verifica non riuscita';
+    }
+    showAppToast(userMsg, 'warn', 4000);
     if (slot && slot.isConnected) {
       slot.innerHTML = `
         <div class="streaming-status-box is-offline"${compactStyle}>
-          <span>${escHtml(errMsg)}</span>
+          <span>${escHtml(userMsg)}</span>
         </div>
       `;
     }
-  } catch (err) {
-    const errMsg = `Errore verifica ${label}: ${err.message}`;
+  } catch {
+    const errMsg = 'Verifica non riuscita';
     showAppToast(errMsg, 'warn', 4000);
     if (slot && slot.isConnected) {
       slot.innerHTML = `<div class="streaming-status-box is-offline"${compactStyle}><span>${escHtml(errMsg)}</span></div>`;
@@ -550,7 +564,7 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
     const resp = await fetch(API_ENDPOINTS.streamingOpen || '/api/streaming/open', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...normalizzaDatiStreaming(f), stream: true }),
+      body: JSON.stringify({ ...normalizzaDatiStreaming(f, f.media_type || (typeof mediaType === 'string' ? mediaType : 'movie')), stream: true }),
     });
     const contentType = String(resp.headers.get('content-type') || '').toLowerCase();
     let res = null;
