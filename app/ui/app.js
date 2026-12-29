@@ -8,6 +8,7 @@ const API_ENDPOINTS = Object.freeze({
   tmdbNovita: '/api/tmdb/novita',
   tmdbGenres: '/api/tmdb/genres',
   tmdbMovie: '/api/tmdb/movie',
+  tmdbTv: '/api/tmdb/tv',
   omdbSearch: '/api/omdb/search',
   imdbSearch: '/api/imdb/search',
   streamingSources: '/api/streaming/sources',
@@ -523,6 +524,7 @@ function formatFilmRating(f, detailed = false) {
 }
 
 let searchSource = 'all';
+let mediaType = 'movie';
 let tmdbGenresLoaded = false;
 let novitaGenresList = [];
 let novitaGenresByType = { movie: [], tv: [] };
@@ -584,9 +586,31 @@ function syncSourceButtonsAndFilters() {
   const imdbBtn = document.getElementById('sourceImdbBtn');
   const wikiBtn = document.getElementById('sourceWikiBtn');
 
+  const filmModeBtn = document.getElementById('mediaFilmBtn');
+  const tvModeBtn = document.getElementById('mediaTvBtn');
+  if (filmModeBtn) {
+    const isFilm = mediaType !== 'tv';
+    filmModeBtn.classList.toggle('active', isFilm);
+    filmModeBtn.setAttribute('aria-selected', isFilm ? 'true' : 'false');
+  }
+  if (tvModeBtn) {
+    const isTv = mediaType === 'tv';
+    tvModeBtn.classList.toggle('active', isTv);
+    tvModeBtn.setAttribute('aria-selected', isTv ? 'true' : 'false');
+  }
+
+  const isTvMode = mediaType === 'tv';
+  if (localBtn) {
+    localBtn.disabled = isTvMode;
+    localBtn.title = isTvMode ? 'Solo per Film — in modalità Serie TV i dati arrivano da TMDB' : '';
+  }
+  if (allBtn) {
+    allBtn.disabled = isTvMode;
+    allBtn.title = isTvMode ? 'Solo per Film — in modalità Serie TV i dati arrivano da TMDB' : '';
+  }
   if (novitaBtn) {
     novitaBtn.disabled = !hasTmdb || isOffline;
-    novitaBtn.title = isOffline ? OFFLINE_TOOLTIP : (hasTmdb ? 'Ultime 60 novità da TMDB' : 'Richiede chiave TMDB');
+    novitaBtn.title = isOffline ? OFFLINE_TOOLTIP : (hasTmdb ? (isTvMode ? 'Ultime 60 novità Serie TV da TMDB' : 'Ultime 60 novità Film da TMDB') : 'Richiede chiave TMDB');
   }
   if (tmdbBtn) {
     tmdbBtn.disabled = !hasTmdb || isOffline;
@@ -594,8 +618,10 @@ function syncSourceButtonsAndFilters() {
   }
   if (omdbBtn) {
     const omdbLimited = hasOmdb && Boolean(omdbQuotaStatus && omdbQuotaStatus.rate_limited);
-    omdbBtn.disabled = !hasOmdb || omdbLimited || isOffline;
-    omdbBtn.title = isOffline ? OFFLINE_TOOLTIP : (!hasOmdb ? 'Richiede chiave OMDb' : (omdbLimited ? OMDB_RATE_LIMIT_TOOLTIP : ''));
+    omdbBtn.disabled = isTvMode || !hasOmdb || omdbLimited || isOffline;
+    omdbBtn.title = isTvMode
+      ? 'Solo per Film — in modalità Serie TV i dati arrivano da TMDB'
+      : (isOffline ? OFFLINE_TOOLTIP : (!hasOmdb ? 'Richiede chiave OMDb' : (omdbLimited ? OMDB_RATE_LIMIT_TOOLTIP : '')));
   }
   if (imdbBtn) {
     imdbBtn.disabled = !hasImdb;
@@ -606,6 +632,10 @@ function syncSourceButtonsAndFilters() {
     wikiBtn.title = isOffline ? OFFLINE_TOOLTIP : '';
   }
 
+  // If currently on a source unavailable in TV mode, switch to TMDB (or Novità stays Novità)
+  if (isTvMode && searchSource !== 'novita' && searchSource !== 'tmdb') {
+    searchSource = hasTmdb && !isOffline ? 'tmdb' : 'novita';
+  }
   // If currently on a source whose key was removed, OMDb rate-limited, or offline, fall back gracefully
   if (searchSource === 'novita' && (!hasTmdb || isOffline)) searchSource = isOffline ? 'local' : 'all';
   if (searchSource === 'tmdb' && (!hasTmdb || isOffline)) searchSource = isOffline ? 'local' : 'all';
@@ -1893,15 +1923,16 @@ async function runSearch(keepScroll = false) {
   }
 
   try {
-    const endpoint = searchSource === 'all'
-      ? `${API_ENDPOINTS.unifiedSearch}?`
-      : (searchSource === 'wiki'
-        ? `${API_ENDPOINTS.wikiSearch}?`
-        : (searchSource === 'tmdb'
-          ? `${API_ENDPOINTS.tmdbSearch}?`
+    const endpoint = (mediaType === 'tv' || searchSource === 'tmdb')
+      ? `${API_ENDPOINTS.tmdbSearch}?`
+      : (searchSource === 'all'
+        ? `${API_ENDPOINTS.unifiedSearch}?`
+        : (searchSource === 'wiki'
+          ? `${API_ENDPOINTS.wikiSearch}?`
           : (searchSource === 'omdb'
             ? `${API_ENDPOINTS.omdbSearch}?`
             : (searchSource === 'imdb' ? `${API_ENDPOINTS.imdbSearch}?` : `${API_ENDPOINTS.search}?`))));
+    if (mediaType === 'tv') params.set('media_type', 'tv');
     const resp = await fetch(endpoint + params.toString());
     const data = await resp.json();
     if (!resp.ok || data.error) {
@@ -1955,13 +1986,32 @@ function hasActiveNovitaFilters() {
     || novitaSelectedCountries.size > 0;
 }
 
-window.setNovitaMediaType = function(mtype) {
-  const next = mtype === 'tv' ? 'tv' : 'movie';
-  if (novitaMediaType === next) return;
+window.setMediaType = function(nextType) {
+  const next = nextType === 'tv' ? 'tv' : 'movie';
+  if (mediaType === next) return;
+  mediaType = next;
   novitaMediaType = next;
+  // Reset incompatible genre chips on mode switch
   novitaSelectedGenres.clear();
   novitaGenresList = novitaGenresByType[next] || [];
-  loadNovita(false, false);
+  if (next === 'tv') {
+    if (searchSource !== 'novita') searchSource = 'tmdb';
+  } else if (searchSource === 'tmdb') {
+    searchSource = 'all';
+  }
+  syncSourceButtonsAndFilters();
+  updateAdvToggleVisibility();
+  if (searchSource === 'novita') {
+    loadNovita(false, false);
+  } else if (input.value.trim()) {
+    runSearch(false);
+  } else {
+    resultsEl.innerHTML = '';
+  }
+};
+
+window.setNovitaMediaType = function(mtype) {
+  window.setMediaType(mtype);
 };
 
 window.toggleNovitaGenre = function(idStr) {
@@ -2238,11 +2288,15 @@ function renderModalView(itemKey) {
       ? `<img class="unified-poster-modal" src="${escHtml(f.poster_url)}" alt="${escHtml(f.titolo_it || '')}" />`
       : '';
     const fs = f.field_sources || {};
+    const isTvItem = f.media_type === 'tv';
     const metaLines = [];
     if (f.titolo_orig) metaLines.push(`<span>${highlight(f.titolo_orig, q)} ${fs.titolo_orig ? `<span class="filter-src-badge">${escHtml(fs.titolo_orig)}</span>` : ''}</span>`);
     if (f.paese) metaLines.push(`<span>${highlight(f.paese, q)}</span>`);
-    if (f.anno) metaLines.push(`<span>${highlight(String(f.anno), q)}</span>`);
+    if (f.release_date && isTvItem) metaLines.push(`<span>${highlight(String(f.release_date), q)}</span>`);
+    else if (f.anno) metaLines.push(`<span>${highlight(String(f.anno), q)}</span>`);
     if (f.colore) metaLines.push(`<span>${escHtml(f.colore)}</span>`);
+    if (f.stagioni) metaLines.push(`<span>${escHtml(f.stagioni + (f.stagioni === 1 ? ' stagione' : ' stagioni'))}</span>`);
+    if (f.episodi) metaLines.push(`<span>${escHtml(f.episodi + ' episodi')}</span>`);
     if (f.durata_min) metaLines.push(`<span>${escHtml(f.durata_min + "'")}</span>`);
     if (f.generi) metaLines.push(`<span>${escHtml(f.generi)}</span>`);
 
@@ -2299,7 +2353,7 @@ function renderModalView(itemKey) {
         <div class="unified-card-main">
           <h2 class="modal-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
           ${metaLines.length ? `<div class="modal-meta">${metaLines.join(' &middot; ')}</div>` : ''}
-          ${f.regista ? `<div class="modal-meta"><strong>Regia:</strong> ${highlight(f.regista, q)}</div>` : ''}
+          ${f.regista ? `<div class="modal-meta"><strong>${isTvItem ? 'Creatori' : 'Regia'}:</strong> ${highlight(f.regista, q)}</div>` : ''}
           ${f.cast ? `<div class="modal-meta"><strong>Cast:</strong> ${highlight(f.cast, q)}</div>` : ''}
           ${alertHtml}
           ${renderDiscrepanciesHtml(f.discrepancies)}
@@ -2321,6 +2375,27 @@ function renderModalView(itemKey) {
     `;
     modal.classList.add('open');
     modal.scrollTop = 0;
+    // Lazy-load full TV show details (seasons, episodes, creators, cast) when opened from Novità
+    if (isTvItem && f.id && !f._tvDetailsLoaded) {
+      f._tvDetailsLoaded = true;
+      fetch(`${API_ENDPOINTS.tmdbTv}?id=${encodeURIComponent(f.id)}`)
+        .then(r => r.json())
+        .then(d => {
+          if (!d || !d.ok || !d.film || activeKey !== itemKey) return;
+          const det = d.film;
+          currentItemsMap[itemKey] = {
+            ...f,
+            ...det,
+            source: f.source,
+            sources: f.sources,
+            ratings: f.ratings,
+            reviews: f.reviews,
+            _tvDetailsLoaded: true,
+          };
+          renderModalView(itemKey);
+        })
+        .catch(() => {});
+    }
     return;
   }
 

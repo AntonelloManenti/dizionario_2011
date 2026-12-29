@@ -136,6 +136,183 @@ def get_tmdb_movie_detail(movie_id: int, api_key: str) -> dict[str, Any]:
     return _normalize_tmdb_movie(data)
 
 
+def _normalize_tmdb_tv(show: dict[str, Any]) -> dict[str, Any]:
+    """Convert a TMDB TV show payload (with optional credits) into the UI card/detail shape."""
+    sid = show.get("id")
+    credits = show.get("credits") or {}
+    cast = credits.get("cast") or []
+
+    creators = [c.get("name", "").strip() for c in (show.get("created_by") or []) if c.get("name")]
+    cast_names = [c.get("name", "").strip() for c in cast[:12] if c.get("name")]
+    countries = [c.get("name", "").strip() for c in (show.get("production_countries") or []) if c.get("name")]
+    country_codes = [
+        c.get("iso_3166_1", "").strip().upper()
+        for c in (show.get("production_countries") or [])
+        if c.get("iso_3166_1")
+    ]
+    if not country_codes:
+        country_codes = [str(c).strip().upper() for c in (show.get("origin_country") or []) if str(c).strip()]
+    if not countries and country_codes:
+        countries = list(country_codes)
+    genres = [g.get("name", "").strip() for g in (show.get("genres") or []) if g.get("name")]
+    genre_ids = [int(g["id"]) for g in (show.get("genres") or []) if g.get("id")]
+
+    first_air = str(show.get("first_air_date") or "").strip()
+    vote_avg = show.get("vote_average")
+    vote_cnt = int(show.get("vote_count") or 0)
+    tmdb_vote = round(float(vote_avg), 1) if (vote_avg and vote_cnt > 0) else None
+    poster_path = str(show.get("poster_path") or "").strip()
+    poster_url = f"https://image.tmdb.org/t/p/w342{poster_path}" if poster_path else ""
+    seasons = show.get("number_of_seasons")
+    episodes = show.get("number_of_episodes")
+
+    return {
+        "id": sid,
+        "media_type": "tv",
+        "source": "tmdb",
+        "titolo_it": str(show.get("name") or show.get("original_name") or "(Senza titolo)"),
+        "titolo_orig": str(show.get("original_name") or ""),
+        "anno": _extract_year(first_air),
+        "release_date": first_air,
+        "durata_min": None,
+        "stagioni": int(seasons) if isinstance(seasons, int) and seasons > 0 else None,
+        "episodi": int(episodes) if isinstance(episodes, int) and episodes > 0 else None,
+        "paese": ", ".join(countries),
+        "origin_country_codes": country_codes,
+        "generi": ", ".join(genres),
+        "genre_ids": genre_ids,
+        "regista": ", ".join(dict.fromkeys(creators)),
+        "cast": ", ".join(dict.fromkeys(cast_names)),
+        "recensione": (show.get("overview") or "").strip(),
+        "tmdb_vote": tmdb_vote,
+        "tmdb_vote_count": vote_cnt,
+        "poster_url": poster_url,
+        "tmdb_url": f"https://www.themoviedb.org/tv/{sid}" if sid else "https://www.themoviedb.org/",
+    }
+
+
+def get_tmdb_tv_detail(tv_id: int, api_key: str) -> dict[str, Any]:
+    """Fetch full TMDB TV show details including Italian overview, seasons/episodes, and credits."""
+    key = (api_key or "").strip()
+    if not key:
+        raise ValueError("API Key TMDB non configurata.")
+    data = _tmdb_get(f"/tv/{int(tv_id)}", key, {"append_to_response": "credits"})
+    return _normalize_tmdb_tv(data)
+
+
+def _safe_tv_detail(show_stub: dict[str, Any], api_key: str) -> dict[str, Any]:
+    sid = show_stub.get("id")
+    if not sid:
+        return _normalize_tmdb_tv(show_stub)
+    try:
+        return get_tmdb_tv_detail(int(sid), api_key)
+    except Exception:
+        return _normalize_tmdb_tv(show_stub)
+
+
+def search_tmdb_tv(query: str, api_key: str, filters: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Search TMDB TV shows and creators/actors, applying optional filters app-side."""
+    key = (api_key or "").strip()
+    if not key:
+        return {
+            "groups": [],
+            "missing_key": True,
+            "error": "API Key TMDB non configurata.",
+        }
+    q = (query or "").strip()
+    flt = filters or {}
+    if not q:
+        return {"groups": []}
+
+    def _safe_search(path: str) -> dict[str, Any]:
+        return _tmdb_get(path, key, {"query": q, "include_adult": "false", "page": 1})
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_tv = pool.submit(_safe_search, "/search/tv")
+            f_person = pool.submit(_safe_search, "/search/person")
+            tv_res = f_tv.result()
+            person_res = f_person.result()
+    except WikiHttpError as exc:
+        if exc.status == 401:
+            return {"groups": [], "error": "API Key TMDB non valida (401)."}
+        return {"groups": [], "error": f"Errore TMDB (HTTP {exc.status})."}
+    except Exception:
+        return {"groups": [], "error": "Impossibile contattare TMDB. Verifica la connessione internet e riprova."}
+
+    raw_shows = list(tv_res.get("results") or [])[:15]
+    raw_people = (person_res.get("results") or [])[:3]
+
+    person_show_stubs: list[dict[str, Any]] = []
+    seen_person_sids: set[int] = set()
+    if raw_people:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            credit_futures = [
+                pool.submit(_tmdb_get, f"/person/{int(p['id'])}/tv_credits", key)
+                for p in raw_people
+                if p.get("id")
+            ]
+            for fut in credit_futures:
+                try:
+                    cdata = fut.result()
+                except Exception:
+                    continue
+                for s in (cdata.get("crew") or []) + (cdata.get("cast") or []):
+                    sid = s.get("id")
+                    if sid and sid not in seen_person_sids:
+                        seen_person_sids.add(sid)
+                        person_show_stubs.append(s)
+        person_show_stubs.sort(
+            key=lambda s: (float(s.get("popularity") or 0), int(s.get("vote_count") or 0)),
+            reverse=True,
+        )
+        person_show_stubs = person_show_stubs[:15]
+
+    all_stubs: dict[int, dict[str, Any]] = {}
+    for s in raw_shows + person_show_stubs:
+        sid = s.get("id")
+        if sid and sid not in all_stubs:
+            all_stubs[int(sid)] = s
+
+    enriched: dict[int, dict[str, Any]] = {}
+    if all_stubs:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            futs = {sid: pool.submit(_safe_tv_detail, stub, key) for sid, stub in all_stubs.items()}
+            for sid, fut in futs.items():
+                enriched[sid] = fut.result()
+
+    # Apply optional filters app-side to avoid query conflicts
+    y_min = int(flt["year_min"]) if str(flt.get("year_min") or "").strip().isdigit() else None
+    y_max = int(flt["year_max"]) if str(flt.get("year_max") or "").strip().isdigit() else None
+    genre_id = int(flt["genre"]) if str(flt.get("genre") or "").strip().isdigit() else None
+    country_q = _normalize_country_code(str(flt.get("country") or ""))
+    vote_min_raw = str(flt.get("vote_min") or "").strip()
+    vote_min = float(vote_min_raw) if vote_min_raw else None
+
+    def _matches(item: dict[str, Any]) -> bool:
+        if y_min is not None and (item.get("anno") is None or int(item["anno"]) < y_min):
+            return False
+        if y_max is not None and (item.get("anno") is None or int(item["anno"]) > y_max):
+            return False
+        if genre_id is not None and genre_id not in (item.get("genre_ids") or []):
+            return False
+        if country_q and country_q not in (item.get("origin_country_codes") or []):
+            return False
+        if vote_min is not None and (item.get("tmdb_vote") is None or float(item["tmdb_vote"]) < vote_min):
+            return False
+        return True
+
+    title_items = [enriched[int(s["id"])] for s in raw_shows if s.get("id") and int(s["id"]) in enriched and _matches(enriched[int(s["id"])])]
+    person_items = [enriched[int(s["id"])] for s in person_show_stubs if s.get("id") and int(s["id"]) in enriched and _matches(enriched[int(s["id"])])]
+
+    groups: list[dict[str, Any]] = []
+    if title_items:
+        groups.append({"field": "titolo_it", "label": "Serie TV", "color": "#1d4ed8", "items": title_items, "total_count": len(title_items), "truncated": False})
+    if person_items:
+        groups.append({"field": "cast", "label": "Creatori / Cast", "color": "#7c3aed", "items": person_items, "total_count": len(person_items), "truncated": False})
+    return {"groups": groups, "media_type": "tv"}
+
+
 def _safe_movie_detail(movie_stub: dict[str, Any], api_key: str) -> dict[str, Any]:
     mid = movie_stub.get("id")
     if not mid:
