@@ -17,6 +17,7 @@ const API_ENDPOINTS = Object.freeze({
   streamingRefreshJson: '/api/streaming/refresh-json',
   streamingFind: '/api/streaming/find',
   streamingOpen: '/api/streaming/open',
+  streamingOpenRaiplay: '/api/streaming/open-raiplay',
   streamingCheckProvider: '/api/streaming/check-provider',
   export: '/api/export',
   verifyWiki: '/api/verify-wiki',
@@ -384,15 +385,84 @@ function getEnabledPaidServices() {
 }
 
 function renderPaidStreamingButtonsHtml(itemKey, isCard = false) {
-  const active = getEnabledPaidServices();
-  if (!active.length) return '';
   const item = currentItemsMap[itemKey] || {};
   const itemMediaType = String(item.media_type || (typeof mediaType === 'string' ? mediaType : 'movie')).toLowerCase() === 'tv' ? 'tv' : 'movie';
   const cls = isCard ? 'btn-streaming-paid btn-streaming-sm' : 'btn-streaming-paid';
-  return active
-    .map(s => `<button type="button" class="${cls}" title="Verifica disponibilità su ${escHtml(s.label)} in Italia" onclick="verificaEApriAbbonamento('${itemKey}', '${escHtml(s.key)}', event, ${isCard ? 'true' : 'false'}, '${itemMediaType}')">${escHtml(s.short)}</button>`)
-    .join('');
+  const btns = [];
+  if (appSettings.streaming_raiplay_enabled !== false) {
+    btns.push(`<button type="button" class="${cls}" title="Apri su RaiPlay" onclick="apriRaiPlay('${itemKey}', event, ${isCard ? 'true' : 'false'})">RaiPlay</button>`);
+  }
+  const active = getEnabledPaidServices();
+  for (const s of active) {
+    btns.push(`<button type="button" class="${cls}" title="Verifica disponibilità su ${escHtml(s.label)} in Italia" onclick="verificaEApriAbbonamento('${itemKey}', '${escHtml(s.key)}', event, ${isCard ? 'true' : 'false'}, '${itemMediaType}')">${escHtml(s.short)}</button>`);
+  }
+  return btns.join('');
 }
+
+window.apriRaiPlay = async function(itemKey, ev = null, isCard = false) {
+  if (ev) ev.stopPropagation();
+  const f = currentItemsMap[itemKey];
+  const slot = isCard
+    ? document.getElementById(`cardStream_${itemKey}`)
+    : document.getElementById('streamingPanel');
+  const btn = (ev && ev.currentTarget && ev.currentTarget.tagName === 'BUTTON') ? ev.currentTarget : null;
+  if (!f) return;
+
+  const origLabel = btn ? btn.textContent : 'RaiPlay';
+  const compactStyle = isCard
+    ? ' style="margin:6px 0 0;padding:6px 10px;font-size:0.78rem;flex-wrap:wrap;"'
+    : ' style="flex-wrap:wrap;"';
+
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'RaiPlay...';
+  }
+  if (slot && slot.isConnected) {
+    slot.innerHTML = `<div class="streaming-status-box is-loading"${compactStyle}><span>Apertura RaiPlay...</span></div>`;
+  }
+
+  const fallbackSearchUrl = `https://www.raiplay.it/ricerca?q=${encodeURIComponent(String(f.titolo_it || f.titolo_orig || f.title || f.name || '').trim())}`;
+  try {
+    const resp = await fetch(API_ENDPOINTS.streamingOpenRaiplay || '/api/streaming/open-raiplay', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title_it: String(f.titolo_it || f.title || f.name || '').trim(),
+        title_orig: String(f.titolo_orig || f.original_title || f.original_name || '').trim(),
+        open_browser: true,
+      }),
+    });
+    if (!resp.ok) throw new Error('request failed');
+    const res = await resp.json();
+    const targetUrl = (res && (res.open_url || res.search_url)) || fallbackSearchUrl;
+    const msg = (res && res.match_mode === 'direct') ? 'Aperto direttamente su RaiPlay' : 'Aperto su RaiPlay (ricerca)';
+    if (slot && slot.isConnected) {
+      const btnCls = isCard ? 'btn-streaming-paid btn-streaming-sm' : 'btn-streaming-paid';
+      slot.innerHTML = `
+        <div class="streaming-status-box is-found"${compactStyle}>
+          <div style="flex:1;min-width:180px;"><strong>${escHtml(msg)}</strong></div>
+          <a class="${btnCls}" href="${escHtml(targetUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">Apri RaiPlay</a>
+        </div>
+      `;
+    }
+  } catch {
+    window.open(fallbackSearchUrl, '_blank', 'noopener,noreferrer');
+    if (slot && slot.isConnected) {
+      const btnCls = isCard ? 'btn-streaming-paid btn-streaming-sm' : 'btn-streaming-paid';
+      slot.innerHTML = `
+        <div class="streaming-status-box is-found"${compactStyle}>
+          <div style="flex:1;min-width:180px;"><strong>Aperto su RaiPlay (ricerca)</strong></div>
+          <a class="${btnCls}" href="${escHtml(fallbackSearchUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">Apri RaiPlay</a>
+        </div>
+      `;
+    }
+  } finally {
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.textContent = origLabel;
+    }
+  }
+};
 
 function renderStreamingActionButtonsHtml(itemKey, isCard = false) {
   const cls = isCard ? 'btn-streaming btn-streaming-sm' : 'btn-streaming';
@@ -476,27 +546,23 @@ window.verificaEApriAbbonamento = async function(itemKey, serviceKey, ev = null,
     if (res && res.ok && res.available && (res.open_url || res.search_url)) {
       const targetUrl = res.open_url || res.search_url;
       const msg = `Disponibile su ${shortLabel}`;
-      showAppToast(msg, 'ok', 3500);
       if (slot && slot.isConnected) {
         const btnCls = isCard ? 'btn-streaming-paid btn-streaming-sm' : 'btn-streaming-paid';
         slot.innerHTML = `
           <div class="streaming-status-box is-found"${compactStyle}>
             <div style="flex:1;min-width:180px;"><strong>${escHtml(msg)}</strong></div>
-            <a class="${btnCls}" href="${escHtml(targetUrl)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Apri ${escHtml(shortLabel)}</a>
+            <a class="${btnCls}" href="${escHtml(targetUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">Apri ${escHtml(shortLabel)}</a>
           </div>
         `;
       }
       return;
     }
     let userMsg = `Non disponibile su ${shortLabel}`;
-    if (res && res.status === 'not_found_on_tmdb') {
-      userMsg = `Non disponibile su ${shortLabel}`;
-    } else if (res && res.status === 'missing_key') {
+    if (res && res.status === 'missing_key') {
       userMsg = 'Verifica non riuscita';
     } else if (res && res.status === 'tmdb_error') {
       userMsg = 'Verifica non riuscita';
     }
-    showAppToast(userMsg, 'warn', 4000);
     if (slot && slot.isConnected) {
       slot.innerHTML = `
         <div class="streaming-status-box is-offline"${compactStyle}>
@@ -506,7 +572,6 @@ window.verificaEApriAbbonamento = async function(itemKey, serviceKey, ev = null,
     }
   } catch {
     const errMsg = 'Verifica non riuscita';
-    showAppToast(errMsg, 'warn', 4000);
     if (slot && slot.isConnected) {
       slot.innerHTML = `<div class="streaming-status-box is-offline"${compactStyle}><span>${escHtml(errMsg)}</span></div>`;
     }
@@ -625,19 +690,13 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
       const ambiguityHtml = res.ambiguity_notice
         ? `<div style="font-size:0.78rem;color:#92400e;margin-top:4px;">ⓘ ${escHtml(res.ambiguity_notice)}</div>`
         : '';
-      if (res.ambiguity_notice) {
-        showAppToast(res.ambiguity_notice, 'warn', 4500);
-      }
       const skippedHtml = renderStreamingAttemptsHtml(res.skipped, 'Siti scartati');
       const btnCls = isCard ? 'btn-streaming btn-streaming-sm' : 'btn-streaming';
       const linkLabel = res.match_mode === 'direct' ? 'Apri film/serie' : (res.match_mode === 'homepage' ? 'Apri homepage' : 'Apri streaming');
-      const raiplayBtn = (res.raiplay_available && res.raiplay_url && res.source_id !== 'raiplay')
-        ? `<a class="${isCard ? 'btn-streaming-paid btn-streaming-sm' : 'btn-streaming-paid'}" href="${escHtml(res.raiplay_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Disponibile anche su RaiPlay</a>`
-        : '';
       slot.innerHTML = `
         <div class="streaming-status-box is-found"${compactStyle}>
           <div style="flex:1;min-width:180px;"><strong>${escHtml(msg)}</strong>${ambiguityHtml}${skippedHtml}${warnHtml}</div>
-          <span class="streaming-actions-inline">${raiplayBtn}<a class="${btnCls}" href="${escHtml(targetUrl)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${linkLabel}</a></span>
+          <a class="${btnCls}" href="${escHtml(targetUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${linkLabel}</a>
         </div>
       `;
       return;
@@ -1030,7 +1089,7 @@ function buildClickableChips(rawStr, mode, q) {
   return parts.map(part => {
     const clean = cleanPersonQuery(part);
     const enc = encodeURIComponent(clean);
-    return `<button type="button" class="tag-link" onclick="quickSearch('${mode}', decodeURIComponent('${enc}'))">${highlight(part, q)}</button>`;
+    return `<button type="button" class="tag-link" onclick="quickSearch('${mode}', decodeURIComponent('${enc}'))">${escHtml(part)}</button>`;
   }).join(' ');
 }
 
@@ -1858,10 +1917,10 @@ function renderUnifiedResults(data, q, resetCategory = true) {
             <div class="unified-badges-row" style="align-items:center;">${badges}${renderStreamingActionButtonsHtml(key, true)}</div>
             <div id="cardStream_${key}" onclick="event.stopPropagation()"></div>
             <div class="card-top">
-              <h2 class="film-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
+              <h2 class="film-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2>
             </div>
             ${metaParts.length ? `<div class="meta">${metaParts.join(' &middot; ')}</div>` : ''}
-            ${f.regista ? `<div class="meta"><strong>Regia:</strong> ${highlight(f.regista, q)}</div>` : ''}
+            ${f.regista ? `<div class="meta"><strong>Regia:</strong> ${escHtml(f.regista)}</div>` : ''}
             ${alertHtml}
             ${discHtml}
             ${ratingsHtml}
@@ -1945,7 +2004,7 @@ function renderWikiResults(data, q) {
           <div class="unified-card-main">
             <div class="unified-badges-row">${renderSourceBadge('wikipedia')}</div>
             <div class="card-top">
-              <h2 class="film-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
+              <h2 class="film-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2>
               ${f.anno ? `<span class="meta"><strong>${escHtml(String(f.anno))}</strong></span>` : ''}
             </div>
             ${f.extract ? `<div class="unified-review-snippet" style="margin-top:6px;">${highlight(f.extract, q)}</div>` : ''}
@@ -2928,10 +2987,10 @@ function renderModalView(itemKey) {
     const fs = f.field_sources || {};
     const isTvItem = f.media_type === 'tv';
     const metaLines = [];
-    if (f.titolo_orig) metaLines.push(`<span>${highlight(f.titolo_orig, q)} ${fs.titolo_orig ? `<span class="filter-src-badge">${escHtml(fs.titolo_orig)}</span>` : ''}</span>`);
-    if (f.paese) metaLines.push(`<span>${highlight(f.paese, q)}</span>`);
-    if (f.release_date && isTvItem) metaLines.push(`<span>${highlight(String(f.release_date), q)}</span>`);
-    else if (f.anno) metaLines.push(`<span>${highlight(String(f.anno), q)}</span>`);
+    if (f.titolo_orig) metaLines.push(`<span>${escHtml(f.titolo_orig)} ${fs.titolo_orig ? `<span class="filter-src-badge">${escHtml(fs.titolo_orig)}</span>` : ''}</span>`);
+    if (f.paese) metaLines.push(`<span>${escHtml(f.paese)}</span>`);
+    if (f.release_date && isTvItem) metaLines.push(`<span>${escHtml(String(f.release_date))}</span>`);
+    else if (f.anno) metaLines.push(`<span>${escHtml(String(f.anno))}</span>`);
     if (f.colore) metaLines.push(`<span>${escHtml(f.colore)}</span>`);
     if (f.stagioni) metaLines.push(`<span>${escHtml(f.stagioni + (f.stagioni === 1 ? ' stagione' : ' stagioni'))}</span>`);
     if (f.episodi) metaLines.push(`<span>${escHtml(f.episodi + ' episodi')}</span>`);
@@ -2993,10 +3052,10 @@ function renderModalView(itemKey) {
       <div class="unified-card-layout" style="margin-bottom:10px;">
         ${posterHtml}
         <div class="unified-card-main">
-          <h2 class="modal-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
+          <h2 class="modal-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2>
           ${metaLines.length ? `<div class="modal-meta">${metaLines.join(' &middot; ')}</div>` : ''}
-          ${f.regista ? `<div class="modal-meta"><strong>${isTvItem ? 'Creatori' : 'Regia'}:</strong> ${highlight(f.regista, q)}</div>` : ''}
-          ${f.cast ? `<div class="modal-meta"><strong>Cast:</strong> ${highlight(f.cast, q)}</div>` : ''}
+          ${f.regista ? `<div class="modal-meta"><strong>${isTvItem ? 'Creatori' : 'Regia'}:</strong> ${escHtml(f.regista)}</div>` : ''}
+          ${f.cast ? `<div class="modal-meta"><strong>Cast:</strong> ${escHtml(f.cast)}</div>` : ''}
           ${alertHtml}
           ${renderDiscrepanciesHtml(f.discrepancies)}
           ${renderUnifiedRatingsHtml(f.ratings)}
@@ -3072,7 +3131,7 @@ function renderModalView(itemKey) {
       <div class="unified-card-layout">
         ${posterHtml}
         <div class="unified-card-main">
-          <h2 class="modal-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
+          <h2 class="modal-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2>
           ${f.anno ? `<div class="modal-meta"><strong>Anno:</strong> ${escHtml(String(f.anno))}</div>` : ''}
           ${f.extract ? `<div class="modal-review" style="margin-top:10px;padding-top:10px;">${highlight(f.extract, q)}</div>` : ''}
         </div>
@@ -3097,9 +3156,9 @@ function renderModalView(itemKey) {
     const isTvTmdb = isTmdb && f.media_type === 'tv';
     const posterHtml = renderModalPosterHtml(f);
     const metaChips = [];
-    if (f.titolo_orig) metaChips.push(`<span>${highlight(f.titolo_orig, q)}</span>`);
-    if (f.paese) metaChips.push(`<span>${highlight(f.paese, q)}</span>`);
-    if (f.anno) metaChips.push(`<span>${highlight(String(f.anno), q)}</span>`);
+    if (f.titolo_orig) metaChips.push(`<span>${escHtml(f.titolo_orig)}</span>`);
+    if (f.paese) metaChips.push(`<span>${escHtml(f.paese)}</span>`);
+    if (f.anno) metaChips.push(`<span>${escHtml(String(f.anno))}</span>`);
     if (f.durata_min) metaChips.push(`<span>${escHtml(f.durata_min + "'")}</span>`);
     if (f.stagioni) metaChips.push(`<span>${escHtml(f.stagioni + (f.stagioni === 1 ? ' stagione' : ' stagioni'))}</span>`);
     if (f.episodi) metaChips.push(`<span>${escHtml(f.episodi + ' episodi')}</span>`);
@@ -3122,11 +3181,11 @@ function renderModalView(itemKey) {
       <div class="unified-card-layout" style="margin-bottom:10px;">
         ${posterHtml}
         <div class="unified-card-main">
-          <h2 class="modal-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
+          <h2 class="modal-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2>
           ${ratingText ? `<div class="modal-stars" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span>${escHtml(ratingText)}</span>${formatImdbBadgeHtml(f, true)}</div>` : (f.imdb_rating ? `<div class="modal-stars">${formatImdbBadgeHtml(f, true)}</div>` : '')}
           ${metaChips.length ? `<div class="modal-meta">${metaChips.join(' &middot; ')}</div>` : ''}
-          ${f.regista ? `<div class="modal-meta"><strong>${isTvTmdb ? 'Creatori' : 'Regia'}:</strong> ${highlight(f.regista, q)}</div>` : ''}
-          ${f.cast ? `<div class="modal-meta"><strong>Cast:</strong> ${highlight(f.cast, q)}</div>` : ''}
+          ${f.regista ? `<div class="modal-meta"><strong>${isTvTmdb ? 'Creatori' : 'Regia'}:</strong> ${escHtml(f.regista)}</div>` : ''}
+          ${f.cast ? `<div class="modal-meta"><strong>Cast:</strong> ${escHtml(f.cast)}</div>` : ''}
         </div>
       </div>
       ${f.recensione ? `<div class="modal-review"><strong>Sinossi:</strong> ${highlight(f.recensione, q)}</div>` : ''}
@@ -3174,9 +3233,9 @@ function renderModalView(itemKey) {
   }
 
   const metaChips = [];
-  if (f.titolo_orig) metaChips.push(`<span>${highlight(f.titolo_orig, q)}</span>`);
-  if (f.paese) metaChips.push(`<button type="button" class="tag-link" onclick="quickSearch('country', decodeURIComponent('${encodeURIComponent(f.paese)}'))">${highlight(f.paese, q)}</button>`);
-  if (f.anno) metaChips.push(`<button type="button" class="tag-link" onclick="quickSearch('year', '${escHtml(f.anno)}')">${highlight(String(f.anno), q)}</button>`);
+  if (f.titolo_orig) metaChips.push(`<span>${escHtml(f.titolo_orig)}</span>`);
+  if (f.paese) metaChips.push(`<button type="button" class="tag-link" onclick="quickSearch('country', decodeURIComponent('${encodeURIComponent(f.paese)}'))">${escHtml(f.paese)}</button>`);
+  if (f.anno) metaChips.push(`<button type="button" class="tag-link" onclick="quickSearch('year', '${escHtml(f.anno)}')">${escHtml(String(f.anno))}</button>`);
   if (f.colore) metaChips.push(`<button type="button" class="tag-link" onclick="quickSearch('color', '${escHtml(f.colore)}')">${escHtml(f.colore)}</button>`);
   if (f.durata_min) metaChips.push(`<span>${escHtml(f.durata_min + "'")}</span>`);
 
@@ -3193,7 +3252,7 @@ function renderModalView(itemKey) {
       ${renderStreamingActionButtonsHtml(itemKey, false)}
     </div>
     <div id="streamingPanel"></div>
-    <h2 class="modal-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
+    <h2 class="modal-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2>
   `;
   if (f.stelle !== null && f.stelle !== undefined && f.stelle !== '') {
     html += `<div class="modal-stars" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span>${formatStars(f.stelle)}</span>${formatImdbBadgeHtml(f, true)}</div>`;
@@ -3756,10 +3815,6 @@ function renderStreamingSettingsPanelHtml() {
           <input id="cfgStreamHubUrl" type="url" value="${escHtml(hubUrl)}" style="width:100%;padding:7px 10px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.84rem;background:#ffffff;color:var(--ink-teal-dark);" />
           <div style="font-size:0.74rem;color:#64748b;margin-top:3px;">L'app estrae il link reale dalla pagina ponte <code>.meme</code> senza aggiungere mai <code>/it/search</code> al dominio ponte.</div>
         </div>
-        <label style="display:flex;align-items:center;gap:8px;font-size:0.84rem;color:var(--ink-teal-dark);margin-bottom:10px;cursor:pointer;">
-          <input type="checkbox" id="cfgStreamRaiplayEnabled" ${raiplayEnabled ? 'checked' : ''} />
-          <strong>RaiPlay</strong> — integra tra le fonti free (verifica disponibilità in Italia su TMDB)
-        </label>
         <div style="margin-bottom:10px;">
           <label for="cfgStreamChannelsUrl" style="display:block;font-size:0.82rem;font-weight:700;color:var(--ink-teal-dark);margin-bottom:4px;">URL JSON remoto domini (Stream4Me)</label>
           <input id="cfgStreamChannelsUrl" type="url" value="${escHtml(channelsUrl)}" style="width:100%;padding:7px 10px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.84rem;background:#ffffff;color:var(--ink-teal-dark);" />
@@ -3781,11 +3836,15 @@ function renderStreamingSettingsPanelHtml() {
       </div>
 
       <div class="streaming-subsection">
-        <div class="streaming-subsection-title">B) Servizi a pagamento (I tuoi abbonamenti)</div>
+        <div class="streaming-subsection-title">B) I tuoi servizi (RaiPlay e abbonamenti a pagamento)</div>
         <p style="font-size:0.78rem;color:#475569;margin:0 0 8px;">
-          Seleziona gli abbonamenti posseduti: nelle card e nelle schede dettaglio appariranno solo i pulsanti dei servizi attivi (con verifica disponibilità reale in Italia via TMDB).
+          Seleziona i servizi che vuoi mostrare come pulsanti dedicati nelle card e nelle schede dettaglio (RaiPlay verifica lo slug diretto e poi apre la ricerca; gli abbonamenti controllano la disponibilità in Italia via TMDB).
         </p>
         <div class="streaming-subs-grid">
+          <label class="streaming-sub-chip">
+            <input type="checkbox" id="cfgStreamRaiplayEnabled" ${raiplayEnabled ? 'checked' : ''} />
+            <span>RaiPlay (free)</span>
+          </label>
           ${paidGridHtml}
         </div>
       </div>
