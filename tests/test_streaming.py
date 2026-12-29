@@ -197,59 +197,137 @@ class TestStreaming(unittest.TestCase):
         self.assertIn("/it/search?q=Gran%20Torino", res_403["search_url"])
 
     def test_resolve_live_streaming_search_primary_fallback_and_unreachable(self) -> None:
-        # 1) Primary .meme responds OK -> opens StreamingCommunity search URL immediately
-        with patch("app.streaming._probe_url_status", return_value=(True, 200, "https://www.streaming-community.meme/")) as mock_probe, \
+        meme_html = (
+            '<div class="btns">'
+            '<a href="https://streamingcommunity.real/">StreamingCommunity</a>'
+            '<a href="https://streamingunity.example/">StreamingUnity</a>'
+            '</div>'
+        )
+        events = []
+
+        # 1) Primary .meme bridge page -> extracts real href, follows redirect, verifies final search URL
+        def fake_probe_primary(url: str, timeout: float = 3.0):
+            if url == "https://streamingcommunity.real/":
+                return True, 200, "https://streamingcommunity.final/"
+            if url == "https://streamingcommunity.final/it/search?q=Inside%20Out":
+                return True, 200, "https://streamingcommunity.final/it/search?q=Inside%20Out"
+            return False, 404, "HTTP 404"
+
+        with patch("app.streaming._http_get_html_probe", return_value=(True, 200, "https://www.streaming-community.meme/", meme_html)) as mock_hub, \
+             patch("app.streaming._probe_url_status", side_effect=fake_probe_primary) as mock_probe, \
              patch("app.streaming._fetch_stream4me_channels_live") as mock_fetch:
-            res_ok = resolve_live_streaming_search("Inside Out", "Inside Out")
+            res_ok = resolve_live_streaming_search("Inside Out", "Inside Out", progress_cb=events.append)
         self.assertTrue(res_ok["ok"])
         self.assertEqual(res_ok["status"], "ok")
         self.assertFalse(res_ok["fallback"])
-        self.assertEqual(res_ok["search_url"], "https://www.streaming-community.meme/it/search?q=Inside%20Out")
+        self.assertNotIn("streaming-community.meme", res_ok["search_url"])
+        self.assertEqual(res_ok["search_url"], "https://streamingcommunity.final/it/search?q=Inside%20Out")
+        self.assertEqual(res_ok["skipped"], [])
+        mock_hub.assert_called_once()
         mock_fetch.assert_not_called()
-        mock_probe.assert_called_once()
+        probed_primary = [call.args[0] for call in mock_probe.call_args_list]
+        self.assertEqual(
+            probed_primary,
+            [
+                "https://streamingcommunity.real/",
+                "https://streamingcommunity.final/it/search?q=Inside%20Out",
+            ],
+        )
+        self.assertEqual(events[0]["source_name"], "StreamingCommunity")
 
-        # 2) Primary fails -> live no-cache fallback skips duplicate/empty and picks Cineblog01
+        # 2) Bridge extraction fails -> live no-cache fallback skips .meme, checks SC 403/timeout, opens Cineblog01
         channels_direct = {
             "streamingcommunity": "https://streaming-community.meme/",
             "cineblog001": "https://cb01.example/",
             "ilgeniodellostreaming_cam": "https://igds.example/",
             "altadefinizione01": "https://ad01.example/",
         }
+        fb_events = []
 
-        def fake_probe_fb(url: str, timeout: float = 2.5):
-            if "cb01.example" in url:
-                return True, 200, "https://cb01.example/"
-            return False, 0, "Timeout"
+        def fake_probe_fb(url: str, timeout: float = 3.0):
+            if url == "https://cb01.example/?s=Taxi%20Driver":
+                return True, 200, "https://cb01.example/?s=Taxi%20Driver"
+            return False, 403, "HTTP 403"
 
-        with patch("app.streaming._probe_url_status", side_effect=fake_probe_fb) as mock_probe_fb, \
+        with patch("app.streaming._http_get_html_probe", return_value=(True, 200, "https://www.streaming-community.meme/", "<html>no links</html>")), \
+             patch("app.streaming._probe_url_status", side_effect=fake_probe_fb) as mock_probe_fb, \
              patch("app.streaming._fetch_stream4me_channels_live", return_value=channels_direct) as mock_fetch_fb:
-            res_fb = resolve_live_streaming_search("", "Taxi Driver")
+            res_fb = resolve_live_streaming_search("", "Taxi Driver", progress_cb=fb_events.append)
         self.assertTrue(res_fb["ok"])
         self.assertEqual(res_fb["status"], "fallback")
         self.assertTrue(res_fb["fallback"])
         self.assertEqual(res_fb["source_name"], "Cineblog01")
         self.assertEqual(res_fb["search_url"], "https://cb01.example/?s=Taxi%20Driver")
-        self.assertIn("Cineblog01", res_fb["message"])
+        self.assertEqual(res_fb["message"], "Aperto su Cineblog01")
+        self.assertEqual(len(res_fb["skipped"]), 1)
+        self.assertEqual(res_fb["skipped"][0]["source_name"], "StreamingCommunity (.meme)")
+        self.assertIn("link non estratto", res_fb["skipped"][0]["reason"])
         mock_fetch_fb.assert_called_once()
-        # streamingcommunity duplicate of .meme must be skipped
         probed_urls = [call.args[0] for call in mock_probe_fb.call_args_list]
-        self.assertEqual(probed_urls, ["https://www.streaming-community.meme/", "https://cb01.example/"])
+        self.assertEqual(probed_urls, ["https://cb01.example/?s=Taxi%20Driver"])
+        self.assertEqual([e["source_name"] for e in fb_events], ["StreamingCommunity", "Cineblog01"])
 
-        # 3) All domains fail -> clear DNS guidance message
-        with patch("app.streaming._probe_url_status", return_value=(False, 0, "Timeout")), \
+        # 3) Search URL returns 404 on real SC domain -> falls back to Cineblog01 (timeout) -> IGDS (403) -> Altadefinizione (200)
+        channels_all = {
+            "streamingcommunity": "https://sc-alt.example/",
+            "cineblog001": "https://cb01.example/",
+            "ilgeniodellostreaming_cam": "https://igds.example/",
+            "altadefinizione01": "https://ad01.example/",
+        }
+
+        def fake_probe_chain(url: str, timeout: float = 3.0):
+            if url == "https://streamingcommunity.real/":
+                return True, 200, "https://streamingcommunity.real/"
+            if url == "https://streamingcommunity.real/it/search?q=Roma":
+                return False, 404, "HTTP 404"
+            if "sc-alt.example" in url:
+                return False, 404, "HTTP 404"
+            if "cb01.example" in url:
+                return False, 0, "Timeout"
+            if "igds.example" in url:
+                return False, 403, "HTTP 403"
+            if url == "https://ad01.example/?s=Roma":
+                return True, 200, "https://ad01.example/?s=Roma"
+            return False, 0, "Timeout"
+
+        with patch("app.streaming._http_get_html_probe", return_value=(True, 200, "https://www.streaming-community.meme/", meme_html)), \
+             patch("app.streaming._probe_url_status", side_effect=fake_probe_chain), \
+             patch("app.streaming._fetch_stream4me_channels_live", return_value=channels_all):
+            res_chain = resolve_live_streaming_search("Roma", "")
+        self.assertTrue(res_chain["ok"])
+        self.assertEqual(res_chain["source_name"], "Altadefinizione")
+        self.assertEqual(len(res_chain["skipped"]), 4)
+        self.assertIn("404", res_chain["skipped"][0]["reason"])
+        self.assertIn("timeout", res_chain["skipped"][2]["reason"])
+        self.assertIn("403", res_chain["skipped"][3]["reason"])
+        self.assertIn("Cloudflare", res_chain["skipped"][3]["reason"])
+
+        # 4) All domains fail -> clear DNS guidance message + full attempts list
+        with patch("app.streaming._http_get_html_probe", return_value=(False, 0, "", "DNS / Dominio offline")), \
+             patch("app.streaming._probe_url_status", return_value=(False, 0, "Timeout")), \
              patch("app.streaming._fetch_stream4me_channels_live", return_value=channels_direct):
             res_none = resolve_live_streaming_search("La dolce vita")
         self.assertFalse(res_none["ok"])
         self.assertEqual(res_none["status"], "unreachable")
         self.assertIn("1.1.1.1", res_none["message"])
         self.assertIn("8.8.8.8", res_none["message"])
+        self.assertGreaterEqual(len(res_none["attempts"]), 4)
+        self.assertIn("DNS", res_none["attempts"][0]["reason"])
 
-        # 4) Single-word / short title or short film (<30') includes year & warning
-        with patch("app.streaming._probe_url_status", return_value=(True, 200, "https://www.streaming-community.meme/")):
+        # 5) Single-word / short title or short film (<30') includes year & warning
+        def fake_probe_short(url: str, timeout: float = 3.0):
+            if url == "https://streamingcommunity.real/":
+                return True, 200, "https://streamingcommunity.real/"
+            if url == "https://streamingcommunity.real/it/search?q=Amici%201985":
+                return True, 200, "https://streamingcommunity.real/it/search?q=Amici%201985"
+            return False, 404, "HTTP 404"
+
+        with patch("app.streaming._http_get_html_probe", return_value=(True, 200, "https://www.streaming-community.meme/", meme_html)), \
+             patch("app.streaming._probe_url_status", side_effect=fake_probe_short):
             res_short = resolve_live_streaming_search("Amici", "Amici", year=1985, duration_min=20)
         self.assertTrue(res_short["ok"])
         self.assertEqual(res_short["query_used"], "Amici 1985")
-        self.assertEqual(res_short["search_url"], "https://www.streaming-community.meme/it/search?q=Amici%201985")
+        self.assertEqual(res_short["search_url"], "https://streamingcommunity.real/it/search?q=Amici%201985")
         self.assertTrue(res_short["warning"])
 
     def test_exact_title_and_year_matching_rejects_partial_hits(self) -> None:

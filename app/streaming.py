@@ -683,7 +683,67 @@ def _build_streaming_search_url(base_url: str, title: str, path_template: str) -
     return urllib.parse.urljoin(norm_base, path_template.format(q=encoded))
 
 
-def _probe_url_status(url: str, timeout: float = 2.5) -> tuple[bool, int, str]:
+def _is_meme_hub_url(url: str) -> bool:
+    """Return True if the URL points to the streaming-community.meme bridge page."""
+    host = _canonical_origin_key(url)
+    return host == "streaming-community.meme" or host.endswith(".streaming-community.meme")
+
+
+def _format_attempt_reason(status_code: int, raw_err: str, timeout_sec: float = 3.0) -> str:
+    """Format a clear Italian reason string for a failed streaming attempt."""
+    low = str(raw_err or "").strip().lower()
+    if status_code == 404:
+        return "errore 404 (pagina ricerca non trovata)"
+    if status_code in (403, 429):
+        return f"errore {status_code} (accesso bloccato / Cloudflare)"
+    if status_code >= 500:
+        return f"errore {status_code} (errore server)"
+    if status_code >= 400:
+        return f"errore HTTP {status_code}"
+    if "timeout" in low or "timed out" in low:
+        secs = max(1, int(round(timeout_sec)))
+        return f"timeout (nessuna risposta entro {secs}s)"
+    if "dns" in low or "getaddrinfo" in low or "nodename" in low:
+        return "errore di rete / possibile blocco DNS dell'operatore"
+    if "link non estratto" in low:
+        return "errore 404 / link non estratto"
+    if raw_err:
+        return f"errore di rete ({raw_err})"
+    return "errore di rete / possibile blocco DNS dell'operatore"
+
+
+def _http_get_html_probe(url: str, timeout: float = 3.5) -> tuple[bool, int, str, str]:
+    """Fetch HTML live (no cache) following redirects. Returns (ok, status_code, final_url, body_or_err)."""
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": _BROWSER_UA,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "it-IT,it;q=0.9,en;q=0.7",
+            "Cache-Control": "no-cache",
+            "Pragma": "no-cache",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:
+            status = int(getattr(resp, "status", 200))
+            final_url = str(resp.geturl() or url)
+            body = resp.read(512 * 1024).decode("utf-8", errors="replace")
+            if status < 400:
+                return True, status, final_url, body
+            return False, status, final_url, f"HTTP {status}"
+    except urllib.error.HTTPError as exc:
+        code = int(getattr(exc, "code", 0) or 0)
+        final_url = str(exc.geturl() or url)
+        if 0 < code < 400:
+            return True, code, final_url, ""
+        return False, code, final_url, _classify_net_error(exc)
+    except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
+        return False, 0, "", _classify_net_error(exc)
+
+
+def _probe_url_status(url: str, timeout: float = 3.0) -> tuple[bool, int, str]:
     """Perform a fast live HTTP check (no cache). Returns (ok, status_code, final_url_or_err)."""
     req = urllib.request.Request(
         url,
@@ -747,10 +807,12 @@ def resolve_live_streaming_search(
     year: int | str | None = None,
     duration_min: int | str | None = None,
     *,
-    timeout: float = 2.5,
+    timeout: float = 3.0,
+    hub_timeout: float = 3.5,
     channels_timeout: float = 4.0,
+    progress_cb: Any = None,
 ) -> dict[str, Any]:
-    """Resolve a live streaming search URL: primary .meme first, then live no-cache Stream4Me fallback."""
+    """Resolve a live streaming search URL: extract real domain from .meme, else Stream4Me fallback."""
     base_title = str(title_it or "").strip() or str(title_orig or "").strip()
     year_int: int | None = None
     if year not in (None, ""):
@@ -777,29 +839,124 @@ def resolve_live_streaming_search(
         else ""
     )
 
-    primary_url = DEFAULT_STREAMING_HUB_URL
+    attempts: list[dict[str, Any]] = []
     failed_origins: set[str] = set()
 
-    # 1. Primary immediate check: https://www.streaming-community.meme/
-    ok_primary, _code, primary_res = _probe_url_status(primary_url, timeout=timeout)
-    if ok_primary:
-        base_url = _normalize_base_url(primary_res) or _normalize_base_url(primary_url)
-        search_url = _build_streaming_search_url(base_url, query_title, "it/search?q={q}")
-        return {
-            "ok": True,
-            "status": "ok",
-            "fallback": False,
+    def _emit(event: dict[str, Any]) -> None:
+        if callable(progress_cb):
+            try:
+                progress_cb(event)
+            except Exception:
+                pass
+
+    def _record_failure(source_id: str, source_name: str, reason: str, status_code: int = 0, url: str = "") -> None:
+        attempts.append(
+            {
+                "source_id": source_id,
+                "source_name": source_name,
+                "ok": False,
+                "status_code": status_code,
+                "reason": reason,
+                "url": url,
+            }
+        )
+
+    # 1. Primary bridge page: https://www.streaming-community.meme/
+    #    NEVER append /it/search?q=... directly to the .meme domain.
+    primary_url = DEFAULT_STREAMING_HUB_URL
+    primary_key = _canonical_origin_key(primary_url)
+    _emit(
+        {
+            "event": "trying",
             "source_id": "streamingcommunity",
             "source_name": "StreamingCommunity",
-            "base_url": base_url,
-            "search_url": search_url,
-            "query_used": query_title,
-            "warning": warning,
-            "message": "",
+            "message": "Ricerca su StreamingCommunity...",
         }
-    failed_key = _canonical_origin_key(primary_url)
-    if failed_key:
-        failed_origins.add(failed_key)
+    )
+    ok_hub, hub_code, hub_final, hub_body = _http_get_html_probe(primary_url, timeout=hub_timeout)
+    if not ok_hub:
+        reason = _format_attempt_reason(hub_code, hub_body, hub_timeout)
+        _record_failure("streamingcommunity", "StreamingCommunity (.meme)", reason, hub_code, primary_url)
+        if primary_key:
+            failed_origins.add(primary_key)
+    else:
+        extracted = extract_hub_target_url(hub_body, hub_final or primary_url, target_name="StreamingCommunity")
+        if not extracted or _is_meme_hub_url(extracted):
+            _record_failure(
+                "streamingcommunity",
+                "StreamingCommunity (.meme)",
+                _format_attempt_reason(0, "link non estratto", hub_timeout),
+                0,
+                primary_url,
+            )
+            if primary_key:
+                failed_origins.add(primary_key)
+        else:
+            extracted_origin = _canonical_origin_key(extracted)
+            # Follow any redirects on the extracted StreamingCommunity href
+            ok_target, t_code, t_res = _probe_url_status(extracted, timeout=timeout)
+            if not ok_target:
+                reason = _format_attempt_reason(t_code, t_res, timeout)
+                _record_failure("streamingcommunity", "StreamingCommunity (.meme)", reason, t_code, extracted)
+                if primary_key:
+                    failed_origins.add(primary_key)
+                if extracted_origin:
+                    failed_origins.add(extracted_origin)
+            else:
+                real_base = _normalize_base_url(t_res) or _normalize_base_url(extracted)
+                if not real_base or _is_meme_hub_url(real_base):
+                    _record_failure(
+                        "streamingcommunity",
+                        "StreamingCommunity (.meme)",
+                        _format_attempt_reason(0, "link non estratto", timeout),
+                        0,
+                        extracted,
+                    )
+                    if primary_key:
+                        failed_origins.add(primary_key)
+                else:
+                    search_url = _build_streaming_search_url(real_base, query_title, "it/search?q={q}")
+                    ok_search, s_code, s_res = _probe_url_status(search_url, timeout=timeout)
+                    if ok_search:
+                        final_search_url = (
+                            s_res
+                            if isinstance(s_res, str)
+                            and s_res.startswith(("http://", "https://"))
+                            and not _is_meme_hub_url(s_res)
+                            else search_url
+                        )
+                        return {
+                            "ok": True,
+                            "status": "ok",
+                            "fallback": False,
+                            "source_id": "streamingcommunity",
+                            "source_name": "StreamingCommunity",
+                            "base_url": _normalize_base_url(final_search_url) or real_base,
+                            "search_url": final_search_url,
+                            "query_used": query_title,
+                            "warning": warning,
+                            "message": "Ricerca aperta su StreamingCommunity",
+                            "skipped": [],
+                            "attempts": [
+                                {
+                                    "source_id": "streamingcommunity",
+                                    "source_name": "StreamingCommunity",
+                                    "ok": True,
+                                    "status_code": s_code,
+                                    "reason": "",
+                                    "url": final_search_url,
+                                }
+                            ],
+                        }
+                    reason = _format_attempt_reason(s_code, s_res, timeout)
+                    _record_failure("streamingcommunity", "StreamingCommunity (.meme)", reason, s_code, search_url)
+                    if primary_key:
+                        failed_origins.add(primary_key)
+                    if extracted_origin:
+                        failed_origins.add(extracted_origin)
+                    real_origin = _canonical_origin_key(real_base)
+                    if real_origin:
+                        failed_origins.add(real_origin)
 
     # 2. Live no-cache fallback via Stream4Me channels.json
     direct = _fetch_stream4me_channels_live(timeout=channels_timeout)
@@ -810,13 +967,32 @@ def resolve_live_streaming_search(
         candidate_base = _normalize_base_url(candidate_raw)
         if not candidate_base:
             continue
+        if _is_meme_hub_url(candidate_base):
+            # Never append search path directly to the .meme bridge page
+            continue
         cand_origin = _canonical_origin_key(candidate_base)
         if not cand_origin or cand_origin in failed_origins:
             continue
-        ok_cand, _c_code, cand_res = _probe_url_status(candidate_base, timeout=timeout)
+        _emit(
+            {
+                "event": "trying",
+                "source_id": key,
+                "source_name": label,
+                "message": f"Ricerca su {label}...",
+            }
+        )
+        search_url = _build_streaming_search_url(candidate_base, query_title, path_tmpl)
+        ok_cand, c_code, cand_res = _probe_url_status(search_url, timeout=timeout)
         if ok_cand:
-            active_base = _normalize_base_url(cand_res) or candidate_base
-            search_url = _build_streaming_search_url(active_base, query_title, path_tmpl)
+            final_search_url = (
+                cand_res
+                if isinstance(cand_res, str)
+                and cand_res.startswith(("http://", "https://"))
+                and not _is_meme_hub_url(cand_res)
+                else search_url
+            )
+            active_base = _normalize_base_url(final_search_url) or candidate_base
+            skipped = [a for a in attempts if not a.get("ok")]
             return {
                 "ok": True,
                 "status": "fallback",
@@ -824,11 +1000,25 @@ def resolve_live_streaming_search(
                 "source_id": key,
                 "source_name": label,
                 "base_url": active_base,
-                "search_url": search_url,
+                "search_url": final_search_url,
                 "query_used": query_title,
                 "warning": warning,
-                "message": f"StreamingCommunity .meme non raggiungibile, apro {label}",
+                "message": f"Aperto su {label}",
+                "skipped": skipped,
+                "attempts": [
+                    *attempts,
+                    {
+                        "source_id": key,
+                        "source_name": label,
+                        "ok": True,
+                        "status_code": c_code,
+                        "reason": "",
+                        "url": final_search_url,
+                    },
+                ],
             }
+        reason = _format_attempt_reason(c_code, cand_res, timeout)
+        _record_failure(key, label, reason, c_code, search_url)
         failed_origins.add(cand_origin)
 
     # 3. No streaming domain reachable
@@ -843,4 +1033,6 @@ def resolve_live_streaming_search(
         "query_used": query_title,
         "warning": warning,
         "message": "Nessun sito streaming raggiungibile. Verifica la connessione o imposta i DNS 1.1.1.1 / 8.8.8.8.",
+        "skipped": list(attempts),
+        "attempts": attempts,
     }
