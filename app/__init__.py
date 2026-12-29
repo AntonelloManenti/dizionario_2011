@@ -1,3 +1,3 @@
 """dizionario_2011 desktop application package."""
 
-__version__ = "1.0.13-beta.1"
+__version__ = "1.0.14-beta.1"
