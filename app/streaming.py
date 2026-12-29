@@ -1663,24 +1663,24 @@ def resolve_live_streaming_search(
         enabled_map = enabled_domains if isinstance(enabled_domains, dict) else {}
         target_titles_fb = [t for t in (str(title_it or "").strip(), str(title_orig or "").strip()) if t]
 
-        # Build ordered candidate list: priority keys first, then all remaining keys from JSON/overrides
+        # Build dynamic candidate list strictly from Stream4Me JSON "direct" (and user overrides),
+        # skipping "streamingcommunity" (managed separately via .meme).
         ordered_keys: list[str] = []
-        for k in STREAM4ME_PRIORITY_ORDER:
-            if k not in ordered_keys:
-                ordered_keys.append(k)
-        for src_dict in (overrides, direct):
+        for src_dict in (direct, overrides):
             for raw_k in src_dict.keys():
                 k = str(raw_k or "").strip()
                 if not k or k.lower() == "streamingcommunity" or k in ordered_keys:
                     continue
                 ordered_keys.append(k)
 
+        # If the user has saved an explicit selection map, test ONLY checked (True) sites.
+        strict_selection = bool(enabled_map)
         candidates: list[dict[str, str]] = []
         seen_origins: set[str] = set(failed_origins)
         for key in ordered_keys:
             if key.lower() == "streamingcommunity":
                 continue
-            if enabled_map.get(key, True) is False:
+            if strict_selection and enabled_map.get(key) is not True:
                 continue
             candidate_raw = str(overrides.get(key) or "").strip() or str(direct.get(key) or "").strip()
             if not candidate_raw:

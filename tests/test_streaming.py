@@ -556,6 +556,37 @@ class TestStreaming(unittest.TestCase):
         self.assertIn("dominio scaduto o parcheggiato", reasons)
         self.assertEqual(reasons.count("dominio scaduto o parcheggiato"), 3)
 
+    def test_only_selected_json_sites_are_probed(self) -> None:
+        channels = {
+            "sito_attivo": "https://attivo.example/",
+            "sito_disattivo": "https://disattivo.example/",
+            "sito_non_spuntato": "https://nonspuntato.example/",
+        }
+        probed_urls: list[str] = []
+
+        def fake_probe(url: str, timeout: float = 2.5):
+            probed_urls.append(url)
+            if "streaming-community.meme" in url:
+                return False, 0, "", "Timeout"
+            if "attivo.example" in url:
+                return True, 200, url, "<html><title>Attivo Streaming</title><body>Film e serie</body></html>"
+            return False, 500, url, "HTTP 500"
+
+        with patch("app.streaming._http_get_html_probe", side_effect=fake_probe), \
+             patch("app.streaming._fetch_stream4me_channels_live", return_value=channels):
+            res = resolve_live_streaming_search(
+                "Roma",
+                enabled_domains={"sito_attivo": True, "sito_disattivo": False},
+                raiplay_enabled=False,
+            )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["source_id"], "sito_attivo")
+        self.assertFalse(any("disattivo.example" in u for u in probed_urls))
+        self.assertFalse(any("nonspuntato.example" in u for u in probed_urls))
+        attempt_ids = [a["source_id"] for a in res["attempts"]]
+        self.assertNotIn("sito_disattivo", attempt_ids)
+        self.assertNotIn("sito_non_spuntato", attempt_ids)
+
 
 if __name__ == "__main__":
     unittest.main()

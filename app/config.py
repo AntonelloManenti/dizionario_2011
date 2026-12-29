@@ -65,11 +65,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "streaming_channels_url": "https://raw.githubusercontent.com/Stream4me/addon/master/channels.json",
     "streaming_fallback_enabled": True,
     "streaming_raiplay_enabled": True,
-    "streaming_fallback_domains": {
-        "cineblog001": "",
-        "ilgeniodellostreaming_cam": "",
-        "altadefinizione01": "",
-    },
+    "streaming_fallback_domains": {},
     "streaming_enabled_domains": {},
     "streaming_paid_subscriptions": {
         "netflix": False,

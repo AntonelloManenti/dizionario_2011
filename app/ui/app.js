@@ -3754,19 +3754,21 @@ function getDynamicFallbackDomainsObject() {
   const out = {};
   for (const [k, v] of Object.entries(raw)) {
     const key = String(k || '').trim();
-    if (!key || key.toLowerCase() === 'streamingcommunity') continue;
-    out[key] = String(v || '').trim();
+    const val = String(v || '').trim();
+    if (!key || key.toLowerCase() === 'streamingcommunity' || !val) continue;
+    out[key] = val;
   }
   return out;
 }
 
 function renderDynamicDomainRowsHtml(domains, enabledMap) {
-  const entries = Object.entries(domains || {}).filter(([k]) => String(k || '').toLowerCase() !== 'streamingcommunity');
+  const entries = Object.entries(domains || {}).filter(([k, v]) => String(k || '').toLowerCase() !== 'streamingcommunity' && String(v || '').trim());
   if (!entries.length) {
-    return `<div style="font-size:0.8rem;color:#64748b;">Nessun altro dominio caricato dal JSON. Premi <strong>Aggiorna dal JSON ora</strong> per rilevare automaticamente tutti i siti disponibili.</div>`;
+    return `<div style="font-size:0.8rem;color:#64748b;">Nessun dominio caricato dal JSON. Premi <strong>Aggiorna dal JSON ora</strong> per rilevare automaticamente tutti i siti reali.</div>`;
   }
+  const hasSavedSelection = Boolean(enabledMap && Object.keys(enabledMap).length > 0);
   return entries.map(([key, urlVal]) => {
-    const isChecked = enabledMap[key] !== false;
+    const isChecked = hasSavedSelection ? enabledMap[key] === true : true;
     const label = formatStreamSourceLabel(key);
     return `
       <div class="streaming-domain-item" data-stream-key="${escHtml(key)}">
@@ -3775,7 +3777,7 @@ function renderDynamicDomainRowsHtml(domains, enabledMap) {
           <span>${escHtml(label)}</span>
           <code style="font-size:0.7rem;color:#64748b;">${escHtml(key)}</code>
         </label>
-        <input type="url" class="cfg-stream-dom-url" data-key="${escHtml(key)}" value="${escHtml(urlVal || '')}" placeholder="Letto automaticamente dal JSON remoto" style="flex:1;min-width:180px;padding:5px 9px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.8rem;background:#ffffff;color:var(--ink-teal-dark);" />
+        <input type="url" class="cfg-stream-dom-url" data-key="${escHtml(key)}" value="${escHtml(urlVal)}" placeholder="https://..." style="flex:1;min-width:180px;padding:5px 9px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.8rem;background:#ffffff;color:var(--ink-teal-dark);" />
       </div>
     `;
   }).join('');
@@ -3954,13 +3956,11 @@ window.resetStreamingDefaults = function() {
   if (fbEl) fbEl.checked = true;
   if (rpEl) rpEl.checked = true;
   if (listEl) {
-    listEl.innerHTML = renderDynamicDomainRowsHtml(
-      { cineblog001: '', ilgeniodellostreaming_cam: '', altadefinizione01: '' },
-      {}
-    );
+    listEl.innerHTML = renderDynamicDomainRowsHtml({}, {});
   }
   const msgEl = document.getElementById('streamingSettingsMsg');
-  if (msgEl) { msgEl.style.color = '#0f5f5a'; msgEl.textContent = 'Valori predefiniti ripristinati. Premi "Salva impostazioni streaming" per confermare.'; }
+  if (msgEl) { msgEl.style.color = '#0f5f5a'; msgEl.textContent = 'Valori predefiniti ripristinati. Scarico i domini reali dal JSON...'; }
+  window.refreshStreamingJsonNow();
 };
 
 window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
@@ -4083,6 +4083,9 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
     ${tabBody}
   `;
   modal.classList.add('open');
+  if (activeSettingsTab === 'streaming' && !Object.keys(getDynamicFallbackDomainsObject()).length) {
+    window.refreshStreamingJsonNow();
+  }
 };
 window.toggleTmdbGuide = function() {
   const box = document.getElementById('tmdbGuideBox');
