@@ -66,6 +66,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "streaming_fallback_enabled": True,
     "streaming_raiplay_enabled": True,
     "streaming_fallback_domains": {},
+    "streaming_domain_order": [],
     "streaming_enabled_domains": {},
     "streaming_paid_subscriptions": {
         "netflix": False,

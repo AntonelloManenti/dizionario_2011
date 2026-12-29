@@ -36,6 +36,7 @@ from app.imdb_datasets import (
 )
 from app.omdb import get_omdb_quota_status, search_omdb
 from app.streaming import (
+    check_enabled_services_for_title,
     check_paid_provider_availability,
     check_streaming_source,
     fetch_stream4me_domains_report,
@@ -690,6 +691,22 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self._send_json(report, status)
                 return
 
+            if path == "/api/streaming/check-services-batch":
+                settings = load_settings(ctx.settings_path)
+                paid_subs = settings.get("streaming_paid_subscriptions") if isinstance(settings.get("streaming_paid_subscriptions"), dict) else {}
+                res = check_enabled_services_for_title(
+                    str(data.get("title_it") or ""),
+                    title_orig=str(data.get("title_orig") or ""),
+                    year=data.get("year"),
+                    media_type=str(data.get("media_type") or "movie"),
+                    tmdb_id=data.get("tmdb_id"),
+                    raiplay_enabled=bool(settings.get("streaming_raiplay_enabled", True)),
+                    paid_subscriptions=paid_subs,
+                    api_key=str(settings.get("tmdb_api_key") or ""),
+                )
+                self._send_json(res)
+                return
+
             if path == "/api/streaming/open-raiplay":
                 res = open_raiplay_for_title(
                     str(data.get("title_it") or ""),
@@ -730,6 +747,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 channels_url = str(settings.get("streaming_channels_url") or "").strip() or None
                 fallback_enabled = bool(settings.get("streaming_fallback_enabled", True))
                 fallback_domains = settings.get("streaming_fallback_domains") if isinstance(settings.get("streaming_fallback_domains"), dict) else {}
+                domain_order = settings.get("streaming_domain_order") if isinstance(settings.get("streaming_domain_order"), list) else []
                 enabled_domains = settings.get("streaming_enabled_domains") if isinstance(settings.get("streaming_enabled_domains"), dict) else {}
                 raiplay_enabled = bool(settings.get("streaming_raiplay_enabled", True))
                 tmdb_api_key = str(settings.get("tmdb_api_key") or "").strip()
@@ -760,6 +778,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         channels_url=channels_url,
                         fallback_enabled=fallback_enabled,
                         fallback_domains=fallback_domains,
+                        domain_order=domain_order,
                         enabled_domains=enabled_domains,
                         raiplay_enabled=raiplay_enabled,
                         tmdb_api_key=tmdb_api_key,
@@ -786,6 +805,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     channels_url=channels_url,
                     fallback_enabled=fallback_enabled,
                     fallback_domains=fallback_domains,
+                    domain_order=domain_order,
                     enabled_domains=enabled_domains,
                     raiplay_enabled=raiplay_enabled,
                     tmdb_api_key=tmdb_api_key,
