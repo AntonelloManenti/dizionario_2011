@@ -1563,14 +1563,17 @@ function renderUnifiedResults(data, q, resetCategory = true) {
 
   if (items.length === 0) {
     lastSearchGroups = [];
-    const errored = UNIFIED_SOURCE_ORDER
+    const errorDetails = UNIFIED_SOURCE_ORDER
       .filter(k => st[k] && st[k].active && st[k].error)
-      .map(k => (SOURCE_BADGE_MAP[k] ? SOURCE_BADGE_MAP[k].label : k));
+      .map(k => {
+        const lbl = SOURCE_BADGE_MAP[k] ? SOURCE_BADGE_MAP[k].label : k;
+        return `${lbl}: ${st[k].error}`;
+      });
     const hasLocalFilter = activeUnifiedCategory !== 'all' || activeUnifiedSourceFilter !== 'all';
     const msg = allItems.length > 0 && hasLocalFilter
       ? 'Nessun risultato corrisponde ai filtri selezionati.'
-      : (errored.length > 0
-          ? `Nessun risultato trovato. Errore su: ${errored.join(', ')}.`
+      : (errorDetails.length > 0
+          ? `Errore nella ricerca — ${errorDetails.join(' | ')}`
           : 'Nessun risultato trovato nelle fonti attive.');
     resultsEl.innerHTML = html + `<div class="empty-msg">${escHtml(msg)}</div>`;
     return;
@@ -1882,9 +1885,9 @@ function adaptSingleSourceToUnified(data, sourceKey, q) {
     }
   }
 
-  const sourcesStatus = {
-    [normSrc]: { active: true, count: items.length },
-  };
+  const sourcesStatus = (data && data.sources_status && typeof data.sources_status === 'object')
+    ? { ...data.sources_status, [normSrc]: { active: true, ...(data.sources_status[normSrc] || {}), count: items.length } }
+    : { [normSrc]: { active: true, count: items.length } };
   if (webStatus && webStatus.active) {
     sourcesStatus.web = webStatus;
   }
@@ -1935,20 +1938,24 @@ async function runSearch(keepScroll = false) {
 
   const checkedFields = Array.from(document.querySelectorAll('input[name="fields"]:checked')).map(cb => cb.value);
 
+  const advIsOpen = Boolean(advPanel && advPanel.classList.contains('open'));
   if (searchSource === 'all') {
-    const allIds = [
-      ['stars_min', 'allStarsMin'], ['stars_max', 'allStarsMax'],
-      ['year_min', 'allYearMin'], ['year_max', 'allYearMax'],
-      ['dur_min', 'allDurMin'], ['dur_max', 'allDurMax'],
-      ['colore', 'allColore'], ['paese', 'allPaese'],
-      ['genre', 'allTmdbGenre'], ['vote_min', 'allTmdbVoteMin'],
-      ['person', 'allTmdbPerson'],
-      ['imdb_min', 'allImdbMin'], ['imdb_sort', 'allImdbSort'],
-    ];
-    for (const [paramName, elId] of allIds) {
-      const el = document.getElementById(elId);
-      const v = (el && !el.disabled) ? el.value.trim() : '';
-      if (v) params.set(paramName, v);
+    if (advIsOpen || mediaType !== 'tv') {
+      const allIds = [
+        ['stars_min', 'allStarsMin'], ['stars_max', 'allStarsMax'],
+        ['year_min', 'allYearMin'], ['year_max', 'allYearMax'],
+        ['dur_min', 'allDurMin'], ['dur_max', 'allDurMax'],
+        ['colore', 'allColore'], ['paese', 'allPaese'],
+        ['genre', 'allTmdbGenre'], ['vote_min', 'allTmdbVoteMin'],
+        ['person', 'allTmdbPerson'],
+        ['imdb_min', 'allImdbMin'], ['imdb_sort', 'allImdbSort'],
+      ];
+      for (const [paramName, elId] of allIds) {
+        if (mediaType === 'tv' && paramName === 'genre') continue;
+        const el = document.getElementById(elId);
+        const v = (el && !el.disabled) ? el.value.trim() : '';
+        if (v) params.set(paramName, v);
+      }
     }
     if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
   } else if (searchSource === 'local') {
@@ -1966,16 +1973,19 @@ async function runSearch(keepScroll = false) {
 
     if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
   } else if (searchSource === 'tmdb') {
-    const tmdbIds = [
-      ['year_min', 'tmdbYearMin'], ['year_max', 'tmdbYearMax'],
-      ['genre', 'tmdbGenre'], ['country', 'tmdbCountry'],
-      ['vote_min', 'tmdbVoteMin'], ['person', 'tmdbPerson'],
-      ['dur_min', 'tmdbDurMin'], ['dur_max', 'tmdbDurMax'],
-    ];
-    for (const [paramName, elId] of tmdbIds) {
-      const el = document.getElementById(elId);
-      const v = el ? el.value.trim() : '';
-      if (v) params.set(paramName, v);
+    if (advIsOpen || mediaType !== 'tv') {
+      const tmdbIds = [
+        ['year_min', 'tmdbYearMin'], ['year_max', 'tmdbYearMax'],
+        ['genre', 'tmdbGenre'], ['country', 'tmdbCountry'],
+        ['vote_min', 'tmdbVoteMin'], ['person', 'tmdbPerson'],
+        ['dur_min', 'tmdbDurMin'], ['dur_max', 'tmdbDurMax'],
+      ];
+      for (const [paramName, elId] of tmdbIds) {
+        if (mediaType === 'tv' && (paramName === 'genre' || paramName === 'dur_min' || paramName === 'dur_max')) continue;
+        const el = document.getElementById(elId);
+        const v = el ? el.value.trim() : '';
+        if (v) params.set(paramName, v);
+      }
     }
     if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
   } else if (searchSource === 'imdb') {
@@ -2035,9 +2045,9 @@ async function runSearch(keepScroll = false) {
     lastSearchSource = searchSource;
 
     lastSearchGroups = [];
-    const unifiedData = searchSource === 'all'
+    const unifiedData = (searchSource === 'all' && mediaType !== 'tv')
       ? data
-      : adaptSingleSourceToUnified(data, searchSource, q);
+      : adaptSingleSourceToUnified(data, (mediaType === 'tv' && searchSource === 'all') ? 'tmdb' : searchSource, q);
     renderUnifiedResults(unifiedData, q);
     if (!keepScroll) window.scrollTo({ top: 0, behavior: 'smooth' });
   } catch (err) {
@@ -2087,9 +2097,15 @@ window.setMediaType = function(nextType) {
   if (mediaType === next) return;
   mediaType = next;
   novitaMediaType = next;
-  // Reset incompatible genre chips on mode switch
+  // Reset incompatible genre chips and residual advanced filters on mode switch
   novitaSelectedGenres.clear();
   novitaGenresList = novitaGenresByType[next] || [];
+  ['allYearMin', 'allYearMax', 'allTmdbGenre', 'allTmdbVoteMin', 'allTmdbPerson', 'allPaese',
+    'tmdbYearMin', 'tmdbYearMax', 'tmdbGenre', 'tmdbCountry', 'tmdbVoteMin', 'tmdbPerson', 'tmdbDurMin', 'tmdbDurMax',
+  ].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
   if (next === 'tv' && (searchSource === 'local' || searchSource === 'omdb')) {
     searchSource = 'all';
   }
