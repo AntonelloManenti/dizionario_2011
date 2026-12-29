@@ -37,6 +37,7 @@ from app.imdb_datasets import (
 from app.omdb import get_omdb_quota_status, search_omdb
 from app.streaming import (
     check_streaming_source,
+    fetch_stream4me_domains_report,
     find_film_on_streaming,
     normalize_streaming_sources,
     resolve_live_streaming_search,
@@ -674,7 +675,25 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self._send_json(res)
                 return
 
+            if path == "/api/streaming/refresh-json":
+                settings = load_settings(ctx.settings_path)
+                req_url = str(data.get("channels_url") or settings.get("streaming_channels_url") or "").strip()
+                report = fetch_stream4me_domains_report(req_url, timeout=5.0)
+                if report.get("ok"):
+                    settings["streaming_channels_url"] = report.get("channels_url") or req_url
+                    settings["streaming_fallback_domains"] = dict(report.get("domains") or {})
+                    save_settings(settings, ctx.settings_path)
+                    report["settings"] = settings
+                status = 200 if report.get("ok") else 502
+                self._send_json(report, status)
+                return
+
             if path == "/api/streaming/open":
+                settings = load_settings(ctx.settings_path)
+                hub_url = str(settings.get("streaming_hub_url") or "").strip() or None
+                channels_url = str(settings.get("streaming_channels_url") or "").strip() or None
+                fallback_enabled = bool(settings.get("streaming_fallback_enabled", True))
+                fallback_domains = settings.get("streaming_fallback_domains") if isinstance(settings.get("streaming_fallback_domains"), dict) else {}
                 want_stream = bool(data.get("stream", False))
                 if want_stream:
                     self.send_response(200)
@@ -696,6 +715,10 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         title_orig=str(data.get("title_orig") or ""),
                         year=data.get("year"),
                         duration_min=data.get("duration_min"),
+                        hub_url=hub_url,
+                        channels_url=channels_url,
+                        fallback_enabled=fallback_enabled,
+                        fallback_domains=fallback_domains,
                         progress_cb=_emit_ndjson,
                     )
                     target_open_url = res.get("open_url") or res.get("search_url")
@@ -713,6 +736,10 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     title_orig=str(data.get("title_orig") or ""),
                     year=data.get("year"),
                     duration_min=data.get("duration_min"),
+                    hub_url=hub_url,
+                    channels_url=channels_url,
+                    fallback_enabled=fallback_enabled,
+                    fallback_domains=fallback_domains,
                 )
                 target_open_url = res.get("open_url") or res.get("search_url")
                 if res.get("ok") and target_open_url:

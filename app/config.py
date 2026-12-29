@@ -61,6 +61,15 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "allow_ai_web_search": False,
     "imdb_last_updated": "",
     "imdb_stale_dismissed_until": "",
+    "streaming_hub_url": "https://www.streaming-community.meme/",
+    "streaming_channels_url": "https://raw.githubusercontent.com/Stream4me/addon/master/channels.json",
+    "streaming_fallback_enabled": True,
+    "streaming_fallback_domains": {
+        "streamingcommunity": "",
+        "cineblog001": "",
+        "ilgeniodellostreaming_cam": "",
+        "altadefinizione01": "",
+    },
     "streaming_sources": [
         {
             "id": "streamingcommunity",
