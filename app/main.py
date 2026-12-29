@@ -46,6 +46,7 @@ from app.tmdb import (
     discover_latest_tmdb_movies,
     get_tmdb_genres,
     get_tmdb_movie_detail,
+    get_tmdb_recommendations,
     get_tmdb_tv_detail,
     search_tmdb,
 )
@@ -418,15 +419,66 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json({"ok": False, "error": str(exc)}, 502)
                 return
 
+            if path == "/api/tmdb/recommendations":
+                qs = urllib.parse.parse_qs(parsed.query)
+                raw_id = (qs.get("id") or [""])[0]
+                mtype = str((qs.get("media_type") or ["movie"])[0]).strip().lower()
+                if mtype not in ("movie", "tv"):
+                    mtype = "movie"
+                if not raw_id.isdigit():
+                    self._send_json({"ok": False, "items": [], "error": "ID TMDB non valido."}, 400)
+                    return
+                settings = load_settings(ctx.settings_path)
+                try:
+                    items = get_tmdb_recommendations(
+                        int(raw_id),
+                        settings.get("tmdb_api_key", ""),
+                        media_type=mtype,
+                        limit=6,
+                    )
+                    self._send_json({"ok": True, "items": items, "media_type": mtype})
+                except Exception as exc:
+                    self._send_json({"ok": False, "items": [], "error": str(exc)}, 502)
+                return
+
             if path == "/api/tmdb/movie":
                 qs = urllib.parse.parse_qs(parsed.query)
                 raw_id = (qs.get("id") or [""])[0]
+                check_local = str((qs.get("check_local") or [""])[0]).strip().lower() in ("1", "true", "yes")
                 if not raw_id.isdigit():
                     self._send_json({"ok": False, "error": "ID film TMDB non valido."}, 400)
                     return
                 settings = load_settings(ctx.settings_path)
                 try:
                     film = get_tmdb_movie_detail(int(raw_id), settings.get("tmdb_api_key", ""))
+                    if check_local and film:
+                        q_title = str(film.get("titolo_it") or film.get("titolo_orig") or "").strip()
+                        if q_title:
+                            try:
+                                loc_res = search_films(
+                                    ctx.db_path,
+                                    query=q_title,
+                                    year_min=film.get("anno"),
+                                    year_max=film.get("anno"),
+                                    fields=["titolo_it", "titolo_orig"],
+                                )
+                                loc_items = [
+                                    it for g in (loc_res.get("groups") or []) for it in (g.get("items") or [])
+                                ]
+                                norm_it = q_title.lower().strip()
+                                norm_orig = str(film.get("titolo_orig") or "").lower().strip()
+                                matched = next(
+                                    (
+                                        it for it in loc_items
+                                        if str(it.get("titolo_it") or "").lower().strip() == norm_it
+                                        or (norm_orig and str(it.get("titolo_orig") or "").lower().strip() == norm_orig)
+                                    ),
+                                    None,
+                                )
+                                if matched:
+                                    film["local_film"] = matched
+                            except Exception:
+                                pass
                     self._send_json({"ok": True, "film": film})
                 except Exception as exc:
                     self._send_json({"ok": False, "error": str(exc)}, 502)

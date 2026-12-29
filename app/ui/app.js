@@ -6,6 +6,7 @@ const API_ENDPOINTS = Object.freeze({
   wikiSearch: '/api/wiki/search',
   tmdbSearch: '/api/tmdb/search',
   tmdbNovita: '/api/tmdb/novita',
+  tmdbRecommendations: '/api/tmdb/recommendations',
   tmdbGenres: '/api/tmdb/genres',
   tmdbMovie: '/api/tmdb/movie',
   tmdbTv: '/api/tmdb/tv',
@@ -586,6 +587,8 @@ function formatFilmRating(f, detailed = false) {
   return formatStars(f ? f.stelle : null);
 }
 
+let appMode = 'search'; // 'search' | 'discover'
+let modalHistory = [];
 let searchSource = 'all';
 let mediaType = 'movie';
 let tmdbGenresLoaded = false;
@@ -643,6 +646,28 @@ function syncSourceButtonsAndFilters() {
   const hasTmdb = Boolean((appSettings.tmdb_api_key || '').trim());
   const hasOmdb = Boolean((appSettings.omdb_api_key || '').trim());
   const hasImdb = Boolean(imdbStatus && imdbStatus.available);
+
+  const modeSearchBtn = document.getElementById('modeSearchBtn');
+  const modeDiscoverBtn = document.getElementById('modeDiscoverBtn');
+  const searchFormEl = document.getElementById('searchForm');
+  const searchSourcesToggleEl = document.getElementById('searchSourcesToggle');
+  const isDiscover = appMode === 'discover';
+  if (modeSearchBtn) {
+    modeSearchBtn.classList.toggle('active', !isDiscover);
+    modeSearchBtn.setAttribute('aria-selected', !isDiscover ? 'true' : 'false');
+  }
+  if (modeDiscoverBtn) {
+    modeDiscoverBtn.classList.toggle('active', isDiscover);
+    modeDiscoverBtn.setAttribute('aria-selected', isDiscover ? 'true' : 'false');
+    modeDiscoverBtn.disabled = !hasTmdb || isOffline;
+    modeDiscoverBtn.title = isOffline ? OFFLINE_TOOLTIP : (hasTmdb ? 'Sfoglia e scopri Film e Serie TV su TMDB' : 'Richiede chiave TMDB');
+  }
+  if (searchFormEl) {
+    searchFormEl.style.display = isDiscover ? 'none' : '';
+  }
+  if (searchSourcesToggleEl) {
+    searchSourcesToggleEl.style.display = isDiscover ? 'none' : '';
+  }
 
   const allBtn = document.getElementById('sourceAllBtn');
   const novitaBtn = document.getElementById('sourceNovitaBtn');
@@ -775,31 +800,50 @@ function syncSourceButtonsAndFilters() {
   });
 }
 
-window.toggleNovita = function() {
-  if (searchSource === 'novita') {
-    exitNovitaToClassicSearch();
-    return;
-  }
-  window.setSearchSource('novita');
-};
-
-window.setSearchSource = function(src) {
-  const allowed = ['novita', 'all', 'local', 'tmdb', 'omdb'];
-  searchSource = allowed.includes(src) ? src : 'all';
-  if (searchSource === 'novita') {
-    novitaMediaType = mediaType === 'tv' ? 'tv' : 'movie';
-  }
-  syncSourceButtonsAndFilters();
-  updateAdvToggleVisibility();
-
-  if (searchSource === 'novita') {
+window.setAppMode = function(nextMode) {
+  const target = nextMode === 'discover' ? 'discover' : 'search';
+  if (target === 'discover') {
     if (!(appSettings.tmdb_api_key || '').trim()) {
+      appMode = 'discover';
+      searchSource = 'novita';
+      syncSourceButtonsAndFilters();
+      updateAdvToggleVisibility();
       renderMissingApiKeyPrompt('tmdb');
       return;
     }
+    appMode = 'discover';
+    searchSource = 'novita';
+    novitaMediaType = mediaType === 'tv' ? 'tv' : 'movie';
+    syncSourceButtonsAndFilters();
+    updateAdvToggleVisibility();
     loadNovita(false);
     return;
   }
+  appMode = 'search';
+  if (searchSource === 'novita') searchSource = 'all';
+  syncSourceButtonsAndFilters();
+  updateAdvToggleVisibility();
+  if (input.value.trim()) {
+    runSearch(false);
+  } else if (resultsEl) {
+    resultsEl.innerHTML = '';
+  }
+};
+
+window.toggleNovita = function() {
+  window.setAppMode(appMode === 'discover' ? 'search' : 'discover');
+};
+
+window.setSearchSource = function(src) {
+  if (src === 'novita') {
+    window.setAppMode('discover');
+    return;
+  }
+  appMode = 'search';
+  const allowed = ['all', 'local', 'tmdb', 'omdb'];
+  searchSource = allowed.includes(src) ? src : 'all';
+  syncSourceButtonsAndFilters();
+  updateAdvToggleVisibility();
 
   if (searchSource === 'tmdb' || searchSource === 'all') {
     if ((appSettings.tmdb_api_key || '').trim()) {
@@ -898,6 +942,7 @@ window.addEventListener('beforeunload', (e) => {
 
 function closeModal() {
   modal.classList.remove('open');
+  modalHistory = [];
 }
 
 window.addEventListener('blur', () => {
@@ -1003,7 +1048,8 @@ function updateAdvToggleVisibility() {
 }
 
 function exitNovitaToClassicSearch() {
-  if (searchSource !== 'novita') return;
+  if (searchSource !== 'novita' && appMode !== 'discover') return;
+  appMode = 'search';
   searchSource = 'all';
   syncSourceButtonsAndFilters();
   updateAdvToggleVisibility();
@@ -2075,6 +2121,49 @@ const NOVITA_COUNTRY_OPTIONS = [
   ['CA', 'Canada'],
 ];
 
+const NOVITA_EXTRA_COUNTRY_OPTIONS = [
+  ['AR', 'Argentina'],
+  ['AU', 'Australia'],
+  ['AT', 'Austria'],
+  ['BE', 'Belgio'],
+  ['BR', 'Brasile'],
+  ['CH', 'Svizzera'],
+  ['CN', 'Cina'],
+  ['CZ', 'Rep. Ceca'],
+  ['DK', 'Danimarca'],
+  ['FI', 'Finlandia'],
+  ['GR', 'Grecia'],
+  ['HK', 'Hong Kong'],
+  ['HU', 'Ungheria'],
+  ['IE', 'Irlanda'],
+  ['IN', 'India'],
+  ['IR', 'Iran'],
+  ['MX', 'Messico'],
+  ['NL', 'Paesi Bassi'],
+  ['NO', 'Norvegia'],
+  ['NZ', 'Nuova Zelanda'],
+  ['PL', 'Polonia'],
+  ['PT', 'Portogallo'],
+  ['RO', 'Romania'],
+  ['RU', 'Russia'],
+  ['SE', 'Svezia'],
+  ['TR', 'Turchia'],
+  ['TW', 'Taiwan'],
+];
+
+window.toggleNovitaCountryMenu = function(ev) {
+  if (ev) ev.stopPropagation();
+  const menu = document.getElementById('novitaCountryMoreMenu');
+  if (menu) menu.classList.toggle('open');
+};
+
+document.addEventListener('click', (e) => {
+  const menu = document.getElementById('novitaCountryMoreMenu');
+  if (menu && menu.classList.contains('open') && !e.target.closest('.country-more-wrap')) {
+    menu.classList.remove('open');
+  }
+});
+
 const NOVITA_RECENT_YEARS = ['2026', '2025', '2024', '2023', '2022', '2021', '2020'];
 const NOVITA_DECADE_OPTIONS = [
   ['2010s', '2010s'],
@@ -2238,10 +2327,27 @@ function renderNovitaFilterBoxHtml() {
     return h;
   };
 
+  const primaryCodes = new Set(NOVITA_COUNTRY_OPTIONS.map(([code]) => code));
   const countryPills = NOVITA_COUNTRY_OPTIONS.map(([code, label]) => {
     const active = novitaSelectedCountries.has(code) ? ' active' : '';
     return `<button type="button" class="unified-cat-pill${active}" onclick="toggleNovitaCountry('${code}')">${escHtml(label)} (${code})</button>`;
   }).join('');
+  const extraSelectedPills = NOVITA_EXTRA_COUNTRY_OPTIONS
+    .filter(([code]) => novitaSelectedCountries.has(code) && !primaryCodes.has(code))
+    .map(([code, label]) => `<button type="button" class="unified-cat-pill active" onclick="toggleNovitaCountry('${code}')">${escHtml(label)} (${code})</button>`)
+    .join('');
+  const extraMenuItems = NOVITA_EXTRA_COUNTRY_OPTIONS.map(([code, label]) => {
+    const active = novitaSelectedCountries.has(code) ? ' active' : '';
+    return `<button type="button" class="country-more-item${active}" onclick="toggleNovitaCountry('${code}')">${escHtml(label)} (${code})</button>`;
+  }).join('');
+  const countryMoreHtml = `
+    <span class="country-more-wrap">
+      <button type="button" class="unified-cat-pill" onclick="toggleNovitaCountryMenu(event)">+ Altri paesi ▾</button>
+      <div id="novitaCountryMoreMenu" class="country-more-menu" onclick="event.stopPropagation()">
+        ${extraMenuItems}
+      </div>
+    </span>
+  `;
 
   const voteOpts = (selectedVal, placeholder) => {
     let h = `<option value="">${placeholder}</option>`;
@@ -2291,6 +2397,8 @@ function renderNovitaFilterBoxHtml() {
       <div class="unified-categories-row">
         <strong style="color:var(--ink-teal-dark);">Paese:</strong>
         ${countryPills}
+        ${extraSelectedPills}
+        ${countryMoreHtml}
       </div>
     </div>
   `;
@@ -2525,6 +2633,135 @@ function renderTrailerButtonHtml(f, detailsLoaded = false) {
   return '';
 }
 
+function extractTmdbIdAndType(f) {
+  if (!f) return null;
+  const isTv = f.media_type === 'tv';
+  if (f.source === 'tmdb' && f.id) {
+    return { id: String(f.id), mediaType: isTv ? 'tv' : 'movie' };
+  }
+  const url = String(f.tmdb_url || '');
+  const m = url.match(/\/(movie|tv)\/(\d+)/);
+  if (m) return { id: m[2], mediaType: m[1] };
+  if (isTv && f.id && Array.isArray(f.sources) && f.sources.includes('tmdb')) {
+    return { id: String(f.id), mediaType: 'tv' };
+  }
+  return null;
+}
+
+function renderModalBackButtonHtml() {
+  if (!modalHistory.length) return '';
+  return `<button type="button" class="btn-modal-back" onclick="modalGoBack()">← Torna indietro</button>`;
+}
+
+function renderRecommendationsSectionHtml(itemKey) {
+  return `<div id="modalRecsSection_${escHtml(itemKey)}"></div>`;
+}
+
+function loadRecommendationsForModal(itemKey, f) {
+  const info = extractTmdbIdAndType(f);
+  const slot = document.getElementById(`modalRecsSection_${itemKey}`);
+  if (!info || !slot) return;
+  if (!(appSettings.tmdb_api_key || '').trim() || isOffline) return;
+
+  const cacheKey = `${info.mediaType}:${info.id}`;
+  window._tmdbRecsCache = window._tmdbRecsCache || {};
+  const renderRecs = (items) => {
+    if (!Array.isArray(items) || !items.length || activeKey !== itemKey) return;
+    const curSlot = document.getElementById(`modalRecsSection_${itemKey}`);
+    if (!curSlot) return;
+    const heading = info.mediaType === 'tv' ? 'Serie TV consigliate' : 'Titoli consigliati';
+    const cards = items.map(rec => {
+      const poster = rec.poster_url
+        ? `<img class="rec-poster" src="${escHtml(rec.poster_url)}" alt="${escHtml(rec.titolo_it || '')}" loading="lazy" />`
+        : `<div class="rec-poster-placeholder">Nessuna locandina</div>`;
+      const voteHtml = rec.tmdb_vote
+        ? `<span class="rec-vote-badge">★ ${Number(rec.tmdb_vote).toFixed(1)}</span>`
+        : '';
+      return `
+        <button type="button" class="rec-card" onclick="openRecommendedItem(${Number(rec.id)}, '${escHtml(rec.media_type || info.mediaType)}')" title="${escHtml(rec.titolo_it || '')}">
+          ${poster}
+          <div class="rec-info">
+            <div class="rec-title">${escHtml(rec.titolo_it || '')}</div>
+            <div class="rec-meta"><span>${rec.anno ? escHtml(String(rec.anno)) : ''}</span>${voteHtml}</div>
+          </div>
+        </button>
+      `;
+    }).join('');
+    curSlot.innerHTML = `
+      <div class="rec-section">
+        <h3 class="rec-section-title">${escHtml(heading)}</h3>
+        <div class="rec-strip">${cards}</div>
+      </div>
+    `;
+  };
+
+  if (window._tmdbRecsCache[cacheKey]) {
+    renderRecs(window._tmdbRecsCache[cacheKey]);
+    return;
+  }
+
+  fetch(`${API_ENDPOINTS.tmdbRecommendations}?id=${encodeURIComponent(info.id)}&media_type=${encodeURIComponent(info.mediaType)}`)
+    .then(r => r.json())
+    .then(d => {
+      if (!d || !d.ok || !Array.isArray(d.items)) return;
+      window._tmdbRecsCache[cacheKey] = d.items;
+      renderRecs(d.items);
+    })
+    .catch(() => {});
+}
+
+window.modalGoBack = function() {
+  if (!modalHistory.length) return;
+  const prev = modalHistory.pop();
+  if (!prev) return;
+  currentItemsMap[prev.key] = prev.item;
+  renderModalView(prev.key);
+};
+
+window.openRecommendedItem = async function(newId, mtype) {
+  const normType = mtype === 'tv' ? 'tv' : 'movie';
+  if (activeKey && currentItemsMap[activeKey]) {
+    modalHistory.push({ key: activeKey, item: currentItemsMap[activeKey] });
+  }
+  const newKey = `rec_${normType}_${newId}`;
+  modalBody.innerHTML = `
+    <div class="modal-top-actions">${renderModalBackButtonHtml()}</div>
+    <div class="empty-msg">Caricamento scheda in corso...</div>
+  `;
+  modal.classList.add('open');
+  modal.scrollTop = 0;
+
+  try {
+    const endpoint = normType === 'tv'
+      ? `${API_ENDPOINTS.tmdbTv}?id=${encodeURIComponent(newId)}`
+      : `${API_ENDPOINTS.tmdbMovie}?id=${encodeURIComponent(newId)}&check_local=1`;
+    const resp = await fetch(endpoint);
+    const data = await resp.json();
+    if (!resp.ok || !data.ok || !data.film) {
+      modalBody.innerHTML = `
+        <div class="modal-top-actions">${renderModalBackButtonHtml()}</div>
+        <div class="error-msg">${escHtml((data && data.error) || 'Impossibile caricare la scheda selezionata.')}</div>
+      `;
+      return;
+    }
+    const film = data.film;
+    currentItemsMap[newKey] = {
+      ...film,
+      source: 'tmdb',
+      sources: ['tmdb'],
+      media_type: normType,
+      _tvDetailsLoaded: normType === 'tv',
+      _movieDetailsLoaded: normType === 'movie',
+    };
+    renderModalView(newKey);
+  } catch (err) {
+    modalBody.innerHTML = `
+      <div class="modal-top-actions">${renderModalBackButtonHtml()}</div>
+      <div class="error-msg">Errore caricamento scheda: ${escHtml(err.message)}</div>
+    `;
+  }
+};
+
 function renderModalView(itemKey) {
   const f = currentItemsMap[itemKey];
   if (!f) return;
@@ -2596,6 +2833,7 @@ function renderModalView(itemKey) {
 
     modalBody.innerHTML = `
       <div class="modal-top-actions">
+        ${renderModalBackButtonHtml()}
         <button type="button" class="btn-streaming" onclick="apriStreamingFree('${itemKey}', event, false)">Vedi in streaming free</button>
         ${trailerBtnHtml}
         ${f.local_film ? `<button type="button" class="btn-wiki" onclick="openLocalFromUnified('${itemKey}')">Apri scheda Mereghetti (Verifica / Edit)</button>` : ''}
@@ -2626,9 +2864,11 @@ function renderModalView(itemKey) {
         ${extLinks.join(' ')}
         <span style="flex:1;"></span>
       </div>
+      ${renderRecommendationsSectionHtml(itemKey)}
     `;
     modal.classList.add('open');
     modal.scrollTop = 0;
+    loadRecommendationsForModal(itemKey, f);
     // Lazy-load full TV show details (seasons, episodes, creators, cast, trailer, HD poster)
     if (isTvItem && f.id && !f._tvDetailsLoaded) {
       f._tvDetailsLoaded = true;
@@ -2722,8 +2962,10 @@ function renderModalView(itemKey) {
     const trailerBtnHtml = isTmdb ? renderTrailerButtonHtml(f, detailsReady) : '';
     let html = `
       <div class="modal-top-actions">
+        ${renderModalBackButtonHtml()}
         <button type="button" class="btn-streaming" onclick="apriStreamingFree('${itemKey}', event, false)">Vedi in streaming free</button>
         ${trailerBtnHtml}
+        ${f.local_film ? `<button type="button" class="btn-wiki" onclick="openLocalFromUnified('${itemKey}')">Apri scheda Mereghetti (Verifica / Edit)</button>` : ''}
       </div>
       <div id="streamingPanel"></div>
       <div class="status-badges"><span class="status-pill">${sourceBadge}</span></div>
@@ -2748,10 +2990,12 @@ function renderModalView(itemKey) {
         <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'docx')">Word (.docx)</button>
         <span id="exportSingleStatus" style="font-size:0.82rem;color:#475569;margin-left:auto;"></span>
       </div>
+      ${isTmdb ? renderRecommendationsSectionHtml(itemKey) : ''}
     `;
     modalBody.innerHTML = html;
     modal.classList.add('open');
     modal.scrollTop = 0;
+    if (isTmdb) loadRecommendationsForModal(itemKey, f);
 
     if (isTmdb && f.id && !f.trailer) {
       if (isTvTmdb && !f._tvDetailsLoaded) {
@@ -2833,6 +3077,7 @@ function renderModalView(itemKey) {
 window.openCardFromList = function(itemKey) {
   const sel = window.getSelection ? window.getSelection().toString().trim() : '';
   if (sel.length > 0) return;
+  modalHistory = [];
   renderModalView(itemKey);
 };
 window.openModal = renderModalView;
