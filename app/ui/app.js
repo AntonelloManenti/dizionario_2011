@@ -476,16 +476,24 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
     const warnHtml = res.warning
       ? `<div style="font-size:0.78rem;color:#92400e;margin-top:4px;" title="${escHtml(res.warning)}">ⓘ ${escHtml(res.warning)}</div>`
       : '';
-    if (res.ok && res.search_url) {
+    const targetUrl = (res.ok && (res.open_url || res.search_url)) ? (res.open_url || res.search_url) : '';
+    if (res.ok && targetUrl) {
       const msg = res.fallback
         ? (res.message || `Aperto su ${res.source_name || 'streaming'}`)
         : (res.message || `Ricerca aperta su ${res.source_name || 'StreamingCommunity'}`);
+      const ambiguityHtml = res.ambiguity_notice
+        ? `<div style="font-size:0.78rem;color:#92400e;margin-top:4px;">ⓘ ${escHtml(res.ambiguity_notice)}</div>`
+        : '';
+      if (res.ambiguity_notice) {
+        showAppToast(res.ambiguity_notice, 'warn', 4500);
+      }
       const skippedHtml = renderStreamingAttemptsHtml(res.skipped, 'Siti scartati');
       const btnCls = isCard ? 'btn-streaming btn-streaming-sm' : 'btn-streaming';
+      const linkLabel = res.match_mode === 'direct' ? 'Apri film/serie' : 'Apri streaming';
       slot.innerHTML = `
         <div class="streaming-status-box is-found"${compactStyle}>
-          <div style="flex:1;min-width:180px;"><strong>${escHtml(msg)}</strong>${skippedHtml}${warnHtml}</div>
-          <a class="${btnCls}" href="${escHtml(res.search_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Apri streaming</a>
+          <div style="flex:1;min-width:180px;"><strong>${escHtml(msg)}</strong>${ambiguityHtml}${skippedHtml}${warnHtml}</div>
+          <a class="${btnCls}" href="${escHtml(targetUrl)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${linkLabel}</a>
         </div>
       `;
       return;
