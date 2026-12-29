@@ -376,23 +376,25 @@ def _extract_matching_film_link(
             continue
         label_txt = re.sub(r"<[^>]+>", " ", html.unescape(m.group(2)))
         norm_label = _norm_stream_title(label_txt)
+        # Strip trailing year token like "(1976)" or "1976" from the anchor label for exact title comparison
+        norm_label_no_year = re.sub(r"\s+\b(?:19|20)\d{2}\b$", "", norm_label).strip()
         norm_path = _norm_stream_title(parsed.path.replace("-", " ").replace("_", " "))
+        norm_slug_only = _norm_stream_title(parsed.path.rstrip("/").split("/")[-1].replace("-", " ").replace("_", " "))
+        norm_slug_no_year = re.sub(r"\s+\b(?:19|20)\d{2}\b$", "", norm_slug_only).strip()
         score = 0
         for nt in norm_targets:
-            if norm_label == nt:
+            if norm_label == nt or norm_label_no_year == nt:
                 score = max(score, 10)
-            elif nt and (nt in norm_label or nt in norm_path):
-                score = max(score, 6)
+            elif norm_slug_only == nt or norm_slug_no_year == nt:
+                score = max(score, 9)
         if score <= 0:
             continue
         if year is not None:
             blob = f"{label_txt} {parsed.path}"
             years_found = [int(y) for y in re.findall(r"\b(?:19|20)\d{2}\b", blob)]
-            if years_found:
-                if any(abs(y - year) <= 1 for y in years_found):
-                    score += 3
-                else:
-                    continue
+            if not years_found or year not in years_found:
+                continue
+            score += 3
         if score > best_score:
             best_score = score
             best_url = abs_url
@@ -460,8 +462,6 @@ def _extract_inertia_film_link(
                 score = max(score, 10)
             elif norm_slug == nt:
                 score = max(score, 9)
-            elif nt and (nt in norm_name or nt in norm_slug):
-                score = max(score, 6)
         if score <= 0:
             continue
         if year is not None:
@@ -469,11 +469,9 @@ def _extract_inertia_film_link(
                 str(item.get(k) or "") for k in ("last_air_date", "release_date", "year")
             )
             years_found = [int(y) for y in re.findall(r"\b(?:19|20)\d{2}\b", date_blob)]
-            if years_found:
-                if any(abs(y - year) <= 1 for y in years_found):
-                    score += 3
-                else:
-                    continue
+            if not years_found or year not in years_found:
+                continue
+            score += 3
         if str(item.get("type") or "").lower() == "movie":
             score += 2
         if score > best_score:
@@ -746,12 +744,39 @@ def _fetch_stream4me_channels_live(timeout: float = 4.0) -> dict[str, str]:
 def resolve_live_streaming_search(
     title_it: str,
     title_orig: str = "",
+    year: int | str | None = None,
+    duration_min: int | str | None = None,
     *,
     timeout: float = 2.5,
     channels_timeout: float = 4.0,
 ) -> dict[str, Any]:
     """Resolve a live streaming search URL: primary .meme first, then live no-cache Stream4Me fallback."""
-    query_title = str(title_it or "").strip() or str(title_orig or "").strip()
+    base_title = str(title_it or "").strip() or str(title_orig or "").strip()
+    year_int: int | None = None
+    if year not in (None, ""):
+        try:
+            year_int = int(str(year).strip()[:4])
+        except ValueError:
+            year_int = None
+
+    dur_int: int | None = None
+    if duration_min not in (None, ""):
+        try:
+            dur_int = int(re.sub(r"[^0-9]", "", str(duration_min)) or 0) or None
+        except ValueError:
+            dur_int = None
+
+    word_count = len([w for w in _norm_stream_title(base_title).split() if w])
+    is_short_title = word_count == 1
+    is_short_film = dur_int is not None and 0 < dur_int < 30
+    needs_year_hint = is_short_title or is_short_film
+    query_title = f"{base_title} {year_int}".strip() if (needs_year_hint and year_int and str(year_int) not in base_title) else base_title
+    warning = (
+        "Titolo breve o cortometraggio: anno incluso nella ricerca (potrebbe non essere disponibile in streaming)."
+        if needs_year_hint
+        else ""
+    )
+
     primary_url = DEFAULT_STREAMING_HUB_URL
     failed_origins: set[str] = set()
 
@@ -768,6 +793,8 @@ def resolve_live_streaming_search(
             "source_name": "StreamingCommunity",
             "base_url": base_url,
             "search_url": search_url,
+            "query_used": query_title,
+            "warning": warning,
             "message": "",
         }
     failed_key = _canonical_origin_key(primary_url)
@@ -798,6 +825,8 @@ def resolve_live_streaming_search(
                 "source_name": label,
                 "base_url": active_base,
                 "search_url": search_url,
+                "query_used": query_title,
+                "warning": warning,
                 "message": f"StreamingCommunity .meme non raggiungibile, apro {label}",
             }
         failed_origins.add(cand_origin)
@@ -811,5 +840,7 @@ def resolve_live_streaming_search(
         "source_name": "",
         "base_url": "",
         "search_url": "",
+        "query_used": query_title,
+        "warning": warning,
         "message": "Nessun sito streaming raggiungibile. Verifica la connessione o imposta i DNS 1.1.1.1 / 8.8.8.8.",
     }

@@ -584,6 +584,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 res = resolve_live_streaming_search(
                     str(data.get("title_it") or ""),
                     title_orig=str(data.get("title_orig") or ""),
+                    year=data.get("year"),
+                    duration_min=data.get("duration_min"),
                 )
                 if res.get("ok") and res.get("search_url"):
                     try:
