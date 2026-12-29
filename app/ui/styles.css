@@ -402,9 +402,6 @@ body > * {
   gap: 10px;
   flex-wrap: wrap;
 }
-body.mode-search .adv-toggle-row {
-  justify-content: flex-start;
-}
 
 .source-toggle {
   display: inline-flex;
