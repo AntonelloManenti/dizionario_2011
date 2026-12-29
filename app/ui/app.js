@@ -466,13 +466,73 @@ window.apriRaiPlay = async function(itemKey, ev = null, isCard = false) {
 };
 
 const streamingAutoBadgesCache = new Map();
-const streamingAutoBadgesInflight = new Set();
+const streamingAutoBadgesInflight = new Map(); // primaryKey -> Promise
+
+function normalizeBadgeTitle(raw) {
+  return String(raw || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
 
 function getEnabledAutoServicesSignature() {
   const parts = [];
   if (appSettings.streaming_raiplay_enabled !== false) parts.push('raiplay');
   for (const s of getEnabledPaidServices()) parts.push(s.key);
   return parts.join(',');
+}
+
+function getStreamingBadgeCacheKeys(norm, sig) {
+  const keys = [];
+  const mt = norm.media_type === 'tv' ? 'tv' : 'movie';
+  if (norm.tmdb_id) {
+    keys.push(`${sig}|${mt}|tmdb:${norm.tmdb_id}`);
+  }
+  const tIt = normalizeBadgeTitle(norm.title_it);
+  const tOrig = normalizeBadgeTitle(norm.title_orig);
+  const yr = String(norm.year || '').trim();
+  if (tIt) keys.push(`${sig}|${mt}|title:${tIt}|${yr}`);
+  if (tOrig && tOrig !== tIt) keys.push(`${sig}|${mt}|title:${tOrig}|${yr}`);
+  return keys;
+}
+
+function getCachedStreamingBadges(norm, sig) {
+  const keys = getStreamingBadgeCacheKeys(norm, sig);
+  for (const k of keys) {
+    if (streamingAutoBadgesCache.has(k)) {
+      return { hit: true, badges: streamingAutoBadgesCache.get(k) };
+    }
+  }
+  return { hit: false, badges: [] };
+}
+
+function setCachedStreamingBadges(norm, sig, badges, resolvedTmdbId = null) {
+  const keys = getStreamingBadgeCacheKeys(norm, sig);
+  if (resolvedTmdbId) {
+    const mt = norm.media_type === 'tv' ? 'tv' : 'movie';
+    const rKey = `${sig}|${mt}|tmdb:${resolvedTmdbId}`;
+    if (!keys.includes(rKey)) keys.unshift(rKey);
+  }
+  for (const k of keys) {
+    streamingAutoBadgesCache.set(k, badges);
+  }
+  return keys;
+}
+
+function updateBadgeSlotsForKeys(keys, badges) {
+  if (!Array.isArray(keys) || !keys.length) return;
+  const keySet = new Set(keys);
+  document.querySelectorAll('.streaming-auto-badges[data-badge-keys]').forEach(el => {
+    const attr = String(el.getAttribute('data-badge-keys') || '');
+    if (!attr) return;
+    const elKeys = attr.split('||');
+    if (elKeys.some(k => keySet.has(k))) {
+      const isCardSlot = el.getAttribute('data-badge-card') === '1';
+      el.innerHTML = renderAutoBadgeLinksHtml(badges, isCardSlot);
+    }
+  });
 }
 
 function renderAutoBadgeLinksHtml(badges, isCard = false) {
@@ -489,25 +549,26 @@ function scheduleAutoBadgesCheck(itemKey, isCard = false) {
   if (!sig) return;
   const f = currentItemsMap[itemKey];
   if (!f) return;
-  const norm = normalizzaDatiStreaming(f, f.media_type || (typeof mediaType === 'string' ? mediaType : 'movie'));
-  const titleKey = (norm.title_it || norm.title_orig || '').toLowerCase();
-  if (!titleKey) return;
-  const cacheKey = `${sig}|${norm.media_type}|${norm.tmdb_id || ''}|${titleKey}|${norm.year || ''}`;
-  const slotId = `${isCard ? 'cardAutoBadges_' : 'modalAutoBadges_'}${itemKey}`;
+  const explicitType = String(f.media_type || (typeof mediaType === 'string' ? mediaType : 'movie')).toLowerCase() === 'tv' ? 'tv' : 'movie';
+  const norm = normalizzaDatiStreaming(f, explicitType);
+  const keys = getStreamingBadgeCacheKeys(norm, sig);
+  if (!keys.length) return;
 
-  if (streamingAutoBadgesCache.has(cacheKey)) {
-    setTimeout(() => {
-      const el = document.getElementById(slotId);
-      if (el && el.isConnected) {
-        el.innerHTML = renderAutoBadgeLinksHtml(streamingAutoBadgesCache.get(cacheKey), isCard);
-      }
-    }, 0);
+  const cached = getCachedStreamingBadges(norm, sig);
+  if (cached.hit) {
+    setTimeout(() => updateBadgeSlotsForKeys(keys, cached.badges), 0);
     return;
   }
 
-  if (streamingAutoBadgesInflight.has(cacheKey)) return;
-  streamingAutoBadgesInflight.add(cacheKey);
-  setTimeout(async () => {
+  // If a request for ANY of this title's keys is already in flight, wait and reuse it
+  // instead of silently returning or firing a duplicate request.
+  const inflightKey = keys.find(k => streamingAutoBadgesInflight.has(k));
+  if (inflightKey) {
+    return;
+  }
+
+  const primaryKey = keys[0];
+  const reqPromise = (async () => {
     try {
       const resp = await fetch(API_ENDPOINTS.streamingCheckServicesBatch || '/api/streaming/check-services-batch', {
         method: 'POST',
@@ -516,38 +577,39 @@ function scheduleAutoBadgesCheck(itemKey, isCard = false) {
       });
       if (!resp.ok) return;
       const data = await resp.json();
-      const avail = (data && data.ok && Array.isArray(data.available)) ? data.available : [];
-      streamingAutoBadgesCache.set(cacheKey, avail);
-      const el = document.getElementById(slotId);
-      if (el && el.isConnected) {
-        el.innerHTML = renderAutoBadgeLinksHtml(avail, isCard);
-      }
+      if (!data || !data.ok || !Array.isArray(data.available)) return;
+      const avail = data.available;
+      const allKeys = setCachedStreamingBadges(norm, sig, avail, data.tmdb_id || null);
+      updateBadgeSlotsForKeys(allKeys, avail);
     } catch {
-      // silent: no badge, no error text
+      // silent: never wipe already-cached badges, no error text
     } finally {
-      streamingAutoBadgesInflight.delete(cacheKey);
+      for (const k of keys) streamingAutoBadgesInflight.delete(k);
     }
-  }, 0);
+  })();
+  for (const k of keys) streamingAutoBadgesInflight.set(k, reqPromise);
 }
 
 function renderStreamingActionButtonsHtml(itemKey, isCard = false) {
   const cls = isCard ? 'btn-streaming btn-streaming-sm' : 'btn-streaming';
   const slotId = `${isCard ? 'cardAutoBadges_' : 'modalAutoBadges_'}${itemKey}`;
   const sig = getEnabledAutoServicesSignature();
-  if (sig) {
-    scheduleAutoBadgesCheck(itemKey, isCard);
-  }
   const f = currentItemsMap[itemKey];
   let cachedHtml = '';
+  let keysAttr = '';
   if (sig && f) {
-    const norm = normalizzaDatiStreaming(f, f.media_type || (typeof mediaType === 'string' ? mediaType : 'movie'));
-    const titleKey = (norm.title_it || norm.title_orig || '').toLowerCase();
-    const cacheKey = `${sig}|${norm.media_type}|${norm.tmdb_id || ''}|${titleKey}|${norm.year || ''}`;
-    if (streamingAutoBadgesCache.has(cacheKey)) {
-      cachedHtml = renderAutoBadgeLinksHtml(streamingAutoBadgesCache.get(cacheKey), isCard);
+    const explicitType = String(f.media_type || (typeof mediaType === 'string' ? mediaType : 'movie')).toLowerCase() === 'tv' ? 'tv' : 'movie';
+    const norm = normalizzaDatiStreaming(f, explicitType);
+    const keys = getStreamingBadgeCacheKeys(norm, sig);
+    keysAttr = keys.join('||');
+    const cached = getCachedStreamingBadges(norm, sig);
+    if (cached.hit) {
+      cachedHtml = renderAutoBadgeLinksHtml(cached.badges, isCard);
+    } else {
+      scheduleAutoBadgesCheck(itemKey, isCard);
     }
   }
-  return `<span class="streaming-actions-inline"${isCard ? ' style="margin-left:auto;"' : ''}><button type="button" class="${cls}"${isCard ? ' style="margin-left:0;"' : ''} onclick="apriStreamingFree('${itemKey}', event, ${isCard ? 'true' : 'false'})">Vedi in streaming free</button><span class="streaming-auto-badges" id="${slotId}">${cachedHtml}</span></span>`;
+  return `<span class="streaming-actions-inline"${isCard ? ' style="margin-left:auto;"' : ''}><button type="button" class="${cls}"${isCard ? ' style="margin-left:0;"' : ''} onclick="apriStreamingFree('${itemKey}', event, ${isCard ? 'true' : 'false'})">Vedi in streaming free</button><span class="streaming-auto-badges" id="${slotId}" data-badge-keys="${escHtml(keysAttr)}" data-badge-card="${isCard ? '1' : '0'}">${cachedHtml}</span></span>`;
 }
 
 function normalizzaDatiStreaming(item, explicitMediaType = '') {
