@@ -42,7 +42,7 @@ from app.streaming import (
     resolve_live_streaming_search,
     upsert_streaming_source,
 )
-from app.tmdb import get_tmdb_genres, get_tmdb_movie_detail, search_tmdb
+from app.tmdb import discover_latest_tmdb_movies, get_tmdb_genres, get_tmdb_movie_detail, search_tmdb
 from app.unified_search import (
     is_network_online,
     run_web_search_cached,
@@ -296,6 +296,17 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json({"groups": groups, "web_results": web_items, "web_status": web_st, "offline": not is_network_online()})
                 except Exception as exc:
                     self._send_json({"groups": [], "error": str(exc)}, 500)
+                return
+
+            if path == "/api/tmdb/novita":
+                qs = urllib.parse.parse_qs(parsed.query)
+                flat = {k: v[0] for k, v in qs.items() if v}
+                settings = load_settings(ctx.settings_path)
+                res = discover_latest_tmdb_movies(settings.get("tmdb_api_key", ""), filters=flat)
+                if res.get("items"):
+                    res["items"] = enrich_films_with_imdb(res["items"])
+                status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
+                self._send_json(res, status)
                 return
 
             if path == "/api/tmdb/search":

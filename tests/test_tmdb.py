@@ -216,6 +216,58 @@ class TestTmdbSearch(unittest.TestCase):
             title_ids = [it["id"] for g in res_title["groups"] for it in g["items"]]
             self.assertEqual(title_ids, [999])
 
+    def test_discover_latest_tmdb_movies_fetches_60_and_filters(self) -> None:
+        from app.tmdb import discover_latest_tmdb_movies
+
+        seen_pages: list[int] = []
+        seen_params: list[dict] = []
+
+        def fake_tmdb_get(path: str, api_key: str, extra_params: dict | None = None) -> dict:
+            if path == "/genre/movie/list":
+                return {"genres": [{"id": 18, "name": "Dramma"}, {"id": 28, "name": "Azione"}]}
+            if path == "/discover/movie":
+                p = int((extra_params or {}).get("page") or 1)
+                seen_pages.append(p)
+                seen_params.append(dict(extra_params or {}))
+                base = (p - 1) * 20
+                return {
+                    "results": [
+                        {
+                            "id": base + i + 1,
+                            "title": f"Film {base + i + 1}",
+                            "original_title": f"Movie {base + i + 1}",
+                            "release_date": "2026-05-01" if i % 2 == 0 else "2024-05-01",
+                            "vote_average": 7.5,
+                            "vote_count": 50,
+                            "genre_ids": [18],
+                            "origin_country": ["IT"],
+                            "overview": "Sinossi.",
+                        }
+                        for i in range(20)
+                    ]
+                }
+            return {}
+
+        with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
+            res = discover_latest_tmdb_movies(
+                "fake-key",
+                filters={"genres": "18,28", "years": "2026,2024", "vote_min": "6.0", "vote_max": "9.0", "countries": "IT,US"},
+            )
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(sorted(seen_pages), [1, 2, 3])
+        self.assertEqual(len(res["items"]), 60)
+        self.assertEqual(res["items"][0]["source"], "unified")
+        self.assertEqual(res["items"][0]["sources"], ["tmdb"])
+        self.assertEqual(res["items"][0]["generi"], "Dramma")
+        p0 = seen_params[0]
+        self.assertEqual(p0["sort_by"], "primary_release_date.desc")
+        self.assertEqual(p0["vote_count.gte"], 5)
+        self.assertEqual(p0["with_genres"], "18,28")
+        self.assertEqual(p0["vote_average.gte"], 6.0)
+        self.assertEqual(p0["vote_average.lte"], 9.0)
+        self.assertEqual(p0["with_origin_country"], "IT|US")
+
 
 if __name__ == "__main__":
     unittest.main()
