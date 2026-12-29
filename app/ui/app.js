@@ -649,9 +649,12 @@ function syncSourceButtonsAndFilters() {
 
   const modeSearchBtn = document.getElementById('modeSearchBtn');
   const modeDiscoverBtn = document.getElementById('modeDiscoverBtn');
+  const searchBarRowEl = document.getElementById('searchBarRow');
   const searchFormEl = document.getElementById('searchForm');
   const searchSourcesToggleEl = document.getElementById('searchSourcesToggle');
   const isDiscover = appMode === 'discover';
+  document.body.classList.toggle('mode-discover', isDiscover);
+  document.body.classList.toggle('mode-search', !isDiscover);
   if (modeSearchBtn) {
     modeSearchBtn.classList.toggle('active', !isDiscover);
     modeSearchBtn.setAttribute('aria-selected', !isDiscover ? 'true' : 'false');
@@ -661,6 +664,9 @@ function syncSourceButtonsAndFilters() {
     modeDiscoverBtn.setAttribute('aria-selected', isDiscover ? 'true' : 'false');
     modeDiscoverBtn.disabled = !hasTmdb || isOffline;
     modeDiscoverBtn.title = isOffline ? OFFLINE_TOOLTIP : (hasTmdb ? 'Sfoglia e scopri Film e Serie TV su TMDB' : 'Richiede chiave TMDB');
+  }
+  if (searchBarRowEl) {
+    searchBarRowEl.style.display = isDiscover ? 'none' : '';
   }
   if (searchFormEl) {
     searchFormEl.style.display = isDiscover ? 'none' : '';
@@ -1136,7 +1142,7 @@ function renderGroupCardsHtml(g, itemCounterObj) {
     if (f.durata_min) metaParts.push(escHtml(f.durata_min + "'"));
 
     const imdbBadge = formatImdbBadgeHtml(f, false);
-    cardsHtml += `<article class="card" style="border-left-color:${g.color}" onclick="openCardFromList('${key}')">`;
+    cardsHtml += `<article class="card" onclick="openCardFromList('${key}')">`;
     cardsHtml += `<div class="card-top"><h2 class="film-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2><div class="stars" style="display:flex;gap:6px;align-items:center;">${formatFilmRating(f)}${imdbBadge}<button type="button" class="btn-streaming btn-streaming-sm" onclick="apriStreamingFree('${key}', event, true)">Vedi in streaming free</button></div></div>`;
     if (metaParts.length) cardsHtml += `<div class="meta">${metaParts.join(' &middot; ')}</div>`;
     if (f.regista) cardsHtml += `<div class="meta"><strong>Regia:</strong> ${escHtml(f.regista)}</div>`;
@@ -1701,9 +1707,8 @@ function renderUnifiedResults(data, q, resetCategory = true) {
          </div>`
       : '';
 
-    const borderColor = getUnifiedCardBorderColor(f, activeUnifiedCategory);
     html += `
-      <article class="card unified-card${isDubious ? ' is-dubious' : ''}" style="border-left-color:${borderColor};" onclick="openCardFromList('${key}')">
+      <article class="card unified-card${isDubious ? ' is-dubious' : ''}" onclick="openCardFromList('${key}')">
         <div class="unified-card-layout">
           ${posterHtml}
           <div class="unified-card-main">
@@ -2435,7 +2440,7 @@ function renderNovitaView(items) {
       : '';
 
     html += `
-      <article class="card unified-card" style="border-left-color:#1d4ed8;" onclick="openCardFromList('${key}')">
+      <article class="card unified-card" onclick="openCardFromList('${key}')">
         <div class="unified-card-layout">
           ${posterHtml}
           <div class="unified-card-main">
