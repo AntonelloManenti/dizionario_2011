@@ -301,10 +301,10 @@ class TestStreaming(unittest.TestCase):
         self.assertIn("403", skipped_reasons)
         self.assertIn("Cloudflare", skipped_reasons)
 
-        # 4) All domains fail -> clear DNS guidance message + full attempts list
+        # 4) All domains fail with RaiPlay disabled -> clear DNS guidance message + full attempts list
         with patch("app.streaming._http_get_html_probe", return_value=(False, 0, "", "DNS / Dominio offline")), \
              patch("app.streaming._fetch_stream4me_channels_live", return_value=channels_direct):
-            res_none = resolve_live_streaming_search("La dolce vita")
+            res_none = resolve_live_streaming_search("La dolce vita", raiplay_enabled=False)
         self.assertFalse(res_none["ok"])
         self.assertEqual(res_none["status"], "unreachable")
         self.assertIn("1.1.1.1", res_none["message"])
@@ -504,6 +504,57 @@ class TestStreaming(unittest.TestCase):
         self.assertFalse(res_miss["available"])
         self.assertEqual(res_miss["status"], "not_found_on_tmdb")
         self.assertIn("titolo non trovato su TMDB", res_miss["message"])
+
+    def test_raiplay_direct_slug_and_always_fallback(self) -> None:
+        # 1) Direct slug found on RaiPlay (even without TMDB key or TMDB lag, e.g. "Elf Me")
+        def fake_elf_me(url: str, timeout: float = 2.5):
+            if url == "https://www.raiplay.it/programmi/elfme":
+                return True, 200, url, "<html><title>Elf Me - RaiPlay</title><body>Film streaming</body></html>"
+            return False, 0, "", "Timeout"
+
+        with patch("app.streaming._http_get_html_probe", side_effect=fake_elf_me), \
+             patch("app.streaming._fetch_stream4me_channels_live", return_value={}):
+            res = resolve_live_streaming_search("Elf Me", raiplay_enabled=True, tmdb_api_key="")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["source_id"], "raiplay")
+        self.assertEqual(res["match_mode"], "direct")
+        self.assertEqual(res["open_url"], "https://www.raiplay.it/programmi/elfme")
+
+        # 2) Direct slug returns 404 & all other sites fail -> STILL opens RaiPlay search URL
+        with patch("app.streaming._http_get_html_probe", return_value=(False, 404, "", "HTTP 404")), \
+             patch("app.streaming._fetch_stream4me_channels_live", return_value={}):
+            res_fb = resolve_live_streaming_search("Qualsiasi Titolo", raiplay_enabled=True, tmdb_api_key="")
+        self.assertTrue(res_fb["ok"])
+        self.assertEqual(res_fb["source_id"], "raiplay")
+        self.assertEqual(res_fb["match_mode"], "search")
+        self.assertEqual(res_fb["open_url"], "https://www.raiplay.it/ricerca?q=Qualsiasi%20Titolo")
+
+    def test_parked_and_expired_domains_rejected(self) -> None:
+        channels = {
+            "cineblog001": "https://scaduto-sedo.example/",
+            "ilgeniodellostreaming_cam": "https://redirect-generico.example/",
+            "altadefinizione01": "https://ad01-ok.example/",
+        }
+
+        def fake_probe(url: str, timeout: float = 2.5):
+            if "streaming-community.meme" in url:
+                return False, 0, "", "Timeout"
+            if "scaduto-sedo.example" in url:
+                return True, 200, url, "<html><title>Buy this domain - Sedo</title><body>Domain for sale</body></html>"
+            if "redirect-generico.example" in url:
+                return True, 200, "https://totally-unrelated-shop.example/", "<html><title>Shoes</title><body>Buy sneakers online</body></html>"
+            if "ad01-ok.example" in url:
+                return True, 200, url, "<html><title>Altadefinizione - Film streaming</title><body>Guarda film e serie</body></html>"
+            return False, 404, url, "HTTP 404"
+
+        with patch("app.streaming._http_get_html_probe", side_effect=fake_probe), \
+             patch("app.streaming._fetch_stream4me_channels_live", return_value=channels):
+            res = resolve_live_streaming_search("Roma", raiplay_enabled=False)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["source_name"], "Altadefinizione")
+        reasons = [s["reason"] for s in res["skipped"]]
+        self.assertIn("dominio scaduto o non valido", reasons)
+        self.assertEqual(reasons.count("dominio scaduto o non valido"), 2)
 
 
 if __name__ == "__main__":
