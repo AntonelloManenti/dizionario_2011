@@ -48,8 +48,8 @@ from app.tmdb import (
     get_tmdb_movie_detail,
     get_tmdb_tv_detail,
     search_tmdb,
-    search_tmdb_tv,
 )
+from app.tv_sources import list_tv_sources, normalize_tv_record, search_tv_sources
 from app.unified_search import (
     is_network_online,
     run_web_search_cached,
@@ -305,12 +305,18 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json({"groups": [], "error": str(exc)}, 500)
                 return
 
+            if path == "/api/tv/sources":
+                self._send_json({"ok": True, "sources": list_tv_sources()})
+                return
+
             if path == "/api/tmdb/novita":
                 qs = urllib.parse.parse_qs(parsed.query)
                 flat = {k: v[0] for k, v in qs.items() if v}
                 settings = load_settings(ctx.settings_path)
                 res = discover_latest_tmdb_movies(settings.get("tmdb_api_key", ""), filters=flat)
                 if res.get("items"):
+                    if str(flat.get("media_type") or "movie").strip().lower() == "tv":
+                        res["items"] = [normalize_tv_record(it, source="tmdb") for it in res["items"]]
                     res["items"] = enrich_films_with_imdb(res["items"])
                 status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
                 self._send_json(res, status)
@@ -323,7 +329,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 mtype = str(flat.get("media_type") or "movie").strip().lower()
                 settings = load_settings(ctx.settings_path)
                 fn = (
-                    (lambda: search_tmdb_tv(q, settings.get("tmdb_api_key", ""), filters=flat))
+                    (lambda: search_tv_sources(q, settings.get("tmdb_api_key", ""), filters=flat))
                     if mtype == "tv"
                     else (lambda: search_tmdb(q, settings.get("tmdb_api_key", ""), filters=flat))
                 )
