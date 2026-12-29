@@ -3915,6 +3915,11 @@ function formatStreamSourceLabel(key) {
   return k.replace(/[_-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 }
 
+function isExcludedFreeJsonKey(key) {
+  const low = String(key || '').trim().toLowerCase();
+  return !low || low === 'streamingcommunity' || low.includes('raiplay');
+}
+
 function getDynamicFallbackDomainsObject() {
   const raw = (appSettings.streaming_fallback_domains && typeof appSettings.streaming_fallback_domains === 'object')
     ? appSettings.streaming_fallback_domains
@@ -3923,14 +3928,14 @@ function getDynamicFallbackDomainsObject() {
   for (const [k, v] of Object.entries(raw)) {
     const key = String(k || '').trim();
     const val = String(v || '').trim();
-    if (!key || key.toLowerCase() === 'streamingcommunity' || !val) continue;
+    if (isExcludedFreeJsonKey(key) || !val) continue;
     out[key] = val;
   }
   return out;
 }
 
 function renderDynamicDomainRowsHtml(domains, enabledMap, domainOrder = null) {
-  const validEntries = Object.entries(domains || {}).filter(([k, v]) => String(k || '').toLowerCase() !== 'streamingcommunity' && String(v || '').trim());
+  const validEntries = Object.entries(domains || {}).filter(([k, v]) => !isExcludedFreeJsonKey(k) && String(v || '').trim());
   if (!validEntries.length) {
     return `<div style="font-size:0.8rem;color:#64748b;">Nessun dominio caricato dal JSON. Premi <strong>Aggiorna dal JSON ora</strong> per rilevare automaticamente tutti i siti reali.</div>`;
   }
@@ -4088,7 +4093,7 @@ window.saveStreamingSettings = async function() {
   const domainOrder = [];
   document.querySelectorAll('#cfgStreamDynamicList .streaming-domain-item').forEach(row => {
     const key = String(row.getAttribute('data-stream-key') || '').trim();
-    if (!key || key.toLowerCase() === 'streamingcommunity') return;
+    if (isExcludedFreeJsonKey(key)) return;
     const urlInp = row.querySelector('.cfg-stream-dom-url');
     const toggleInp = row.querySelector('.cfg-stream-dom-toggle');
     domains[key] = (urlInp ? urlInp.value : '').trim();

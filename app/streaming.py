@@ -73,6 +73,7 @@ PAID_STREAMING_SERVICES: tuple[dict[str, Any], ...] = (
         "provider_ids": (8, 1796),
         "provider_names": ("netflix",),
         "search_url": "https://www.netflix.com/search?q={q}",
+        "copy_title": True,
     },
     {
         "key": "prime_video",
@@ -80,6 +81,7 @@ PAID_STREAMING_SERVICES: tuple[dict[str, Any], ...] = (
         "provider_ids": (119, 9, 10),
         "provider_names": ("amazon prime video", "prime video"),
         "search_url": "https://www.primevideo.com/search/ref=atv_nb_sr?phrase={q}",
+        "copy_title": False,
     },
     {
         "key": "disney_plus",
@@ -110,7 +112,7 @@ PAID_STREAMING_SERVICES: tuple[dict[str, Any], ...] = (
         "label": "Paramount+",
         "provider_ids": (531, 1853),
         "provider_names": ("paramount+", "paramount plus"),
-        "search_url": "https://www.paramountplus.com/it/search/",
+        "search_url": "https://www.paramountplus.com/it/",
         "copy_title": True,
     },
     {
@@ -126,11 +128,16 @@ PAID_STREAMING_SERVICES: tuple[dict[str, Any], ...] = (
         "label": "Infinity+",
         "provider_ids": (110, 359),
         "provider_names": ("infinity+", "infinity", "mediaset infinity"),
-        "search_url": "https://mediasetinfinity.mediaset.it/ricerca?q={q}",
-        "copy_title": False,
+        "search_url": "https://mediasetinfinity.mediaset.it/",
+        "copy_title": True,
     },
 )
 PAID_STREAMING_MAP: dict[str, dict[str, Any]] = {s["key"]: s for s in PAID_STREAMING_SERVICES}
+
+
+def _is_excluded_free_json_key(key: str) -> bool:
+    low = str(key or "").strip().lower()
+    return not low or low == "streamingcommunity" or "raiplay" in low
 
 
 def build_paid_service_target(service_key: str, title: str) -> dict[str, Any]:
@@ -143,7 +150,7 @@ def build_paid_service_target(service_key: str, title: str) -> dict[str, Any]:
     tmpl = str(svc.get("search_url") or "")
     url = tmpl.format(q=encoded) if "{q}" in tmpl else tmpl
     copy_title = bool(svc.get("copy_title", False))
-    notice = f"Titolo copiato: incollalo nella ricerca di {svc['label']}" if copy_title else ""
+    notice = f"Titolo copiato per {svc['label']}" if copy_title else ""
     return {
         "url": url,
         "copy_title": copy_title,
@@ -1095,17 +1102,17 @@ def fetch_stream4me_domains_report(
                 return {"ok": False, "domains": {}, "labels": {}, "error": "Oggetto 'direct' mancante nel JSON."}
             domains: dict[str, str] = {}
             labels: dict[str, str] = {}
-            # First add priority known keys (excluding streamingcommunity, managed via .meme)
+            # First add priority known keys (excluding streamingcommunity and any raiplay entry)
             for key in STREAM4ME_PRIORITY_ORDER:
-                if key in direct:
+                if key in direct and not _is_excluded_free_json_key(key):
                     val = str(direct.get(key) or "").strip()
                     if val:
                         domains[key] = val
                         labels[key] = _human_source_label(key)
-            # Then dynamically add ALL other keys present in "direct" (excluding streamingcommunity)
+            # Then dynamically add ALL other keys present in "direct" (excluding streamingcommunity and raiplay)
             for raw_k, raw_v in direct.items():
                 key = str(raw_k or "").strip()
-                if not key or key.lower() == "streamingcommunity" or key in domains:
+                if _is_excluded_free_json_key(key) or key in domains:
                     continue
                 val = str(raw_v or "").strip()
                 if not val:
@@ -1277,11 +1284,16 @@ def _resolve_direct_streaming_url(
     return None, "Più titoli trovati per questo nome: apro la pagina dei risultati."
 
 
-def _match_tmdb_provider_entry(it_data: dict[str, Any], provider_ids: tuple[int, ...], provider_names: tuple[str, ...]) -> bool:
-    """Check if any IT watch/provider entry matches flatrate, free, or ads."""
+def _match_tmdb_provider_entry(
+    it_data: dict[str, Any],
+    provider_ids: tuple[int, ...],
+    provider_names: tuple[str, ...],
+    buckets: tuple[str, ...] = ("flatrate", "free", "ads"),
+) -> bool:
+    """Check if any IT watch/provider entry matches the given buckets strictly."""
     if not isinstance(it_data, dict):
         return False
-    for bucket in ("flatrate", "free", "ads"):
+    for bucket in buckets:
         entries = it_data.get(bucket)
         if not isinstance(entries, list):
             continue
@@ -1292,7 +1304,10 @@ def _match_tmdb_provider_entry(it_data: dict[str, Any], provider_ids: tuple[int,
             if isinstance(pid, int) and pid in provider_ids:
                 return True
             pname = str(entry.get("provider_name") or "").strip().lower()
-            if pname and any(tok in pname for tok in provider_names):
+            if pname and any(
+                pname == tok or re.search(rf"(?:^|\W){re.escape(tok)}(?:$|\W)", pname)
+                for tok in provider_names
+            ):
                 return True
     return False
 
@@ -1441,17 +1456,21 @@ def check_enabled_services_for_title(
             except Exception:
                 it_data = {}
 
-    # 1. RaiPlay (direct slug first, then TMDB IT)
+    # 1. RaiPlay (direct slug first, then TMDB IT free/ads/flatrate)
     if raiplay_enabled and q:
         rp_url = ""
+        rp_copy = False
+        rp_notice = ""
         slug = _raiplay_slug(q)
         if slug:
             direct_url = f"https://www.raiplay.it/programmi/{slug}"
             ok_rp, rp_code, rp_final, rp_body = _http_get_html_probe(direct_url, timeout=2.5)
             if ok_rp and rp_code == 200 and not _is_parked_or_expired_html(rp_body, direct_url, rp_final):
                 rp_url = rp_final or direct_url
-        if not rp_url and it_data and _match_tmdb_provider_entry(it_data, (222,), ("rai play", "raiplay")):
-            rp_url = f"https://www.raiplay.it/ricerca?q={encoded}"
+        if not rp_url and it_data and _match_tmdb_provider_entry(it_data, (222,), ("rai play", "raiplay"), buckets=("free", "ads", "flatrate")):
+            rp_url = f"https://www.raiplay.it/ricerca.html?q={encoded}"
+            rp_copy = True
+            rp_notice = "Titolo copiato per RaiPlay"
         if rp_url:
             available_badges.append(
                 {
@@ -1459,27 +1478,18 @@ def check_enabled_services_for_title(
                     "label": "RaiPlay",
                     "short": "RaiPlay",
                     "url": rp_url,
+                    "copy_title": rp_copy,
+                    "notice": rp_notice,
+                    "title_to_copy": q,
                 }
             )
 
-    # 2. Paid subscriptions (strictly flatrate in Italy via TMDB IT)
+    # 2. Paid subscriptions (strictly flatrate in Italy via TMDB IT; ignores rent/buy/ads)
     if enabled_paid and it_data:
         for svc in enabled_paid:
-            flatrate = it_data.get("flatrate")
-            if not isinstance(flatrate, list):
-                continue
-            matched = False
-            for entry in flatrate:
-                if not isinstance(entry, dict):
-                    continue
-                pid = entry.get("provider_id")
-                if isinstance(pid, int) and pid in svc["provider_ids"]:
-                    matched = True
-                    break
-                pname = str(entry.get("provider_name") or "").strip().lower()
-                if pname and any(tok in pname for tok in svc["provider_names"]):
-                    matched = True
-                    break
+            matched = _match_tmdb_provider_entry(
+                it_data, svc["provider_ids"], svc["provider_names"], buckets=("flatrate",)
+            )
             if matched and q:
                 target = build_paid_service_target(svc["key"], q)
                 available_badges.append(
@@ -1562,7 +1572,7 @@ def check_paid_provider_availability(
         }
 
     it_data = prov.get("it") or {}
-    available = _match_tmdb_provider_entry(it_data, svc["provider_ids"], svc["provider_names"])
+    available = _match_tmdb_provider_entry(it_data, svc["provider_ids"], svc["provider_names"], buckets=("flatrate",))
     if not available:
         return {
             "ok": True,
@@ -1796,18 +1806,18 @@ def resolve_live_streaming_search(
         target_titles_fb = [t for t in (str(title_it or "").strip(), str(title_orig or "").strip()) if t]
 
         # Build dynamic candidate list: exact user domain_order first, then any remaining
-        # keys from Stream4Me JSON "direct" (and user overrides), always skipping "streamingcommunity".
+        # keys from Stream4Me JSON "direct" (and user overrides), always skipping "streamingcommunity" and "raiplay".
         ordered_keys: list[str] = []
         if isinstance(domain_order, list):
             for raw_k in domain_order:
                 k = str(raw_k or "").strip()
-                if not k or k.lower() == "streamingcommunity" or k in ordered_keys:
+                if _is_excluded_free_json_key(k) or k in ordered_keys:
                     continue
                 ordered_keys.append(k)
         for src_dict in (direct, overrides):
             for raw_k in src_dict.keys():
                 k = str(raw_k or "").strip()
-                if not k or k.lower() == "streamingcommunity" or k in ordered_keys:
+                if _is_excluded_free_json_key(k) or k in ordered_keys:
                     continue
                 ordered_keys.append(k)
 
@@ -1816,7 +1826,7 @@ def resolve_live_streaming_search(
         candidates: list[dict[str, str]] = []
         seen_origins: set[str] = set(failed_origins)
         for key in ordered_keys:
-            if key.lower() == "streamingcommunity":
+            if _is_excluded_free_json_key(key):
                 continue
             if strict_selection and enabled_map.get(key) is not True:
                 continue
