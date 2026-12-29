@@ -362,70 +362,52 @@ window.resetDefaultStreamingSource = async function() {
   }
 };
 
-window.checkFilmStreamingOnCard = async function(ev, itemKey) {
+function normalizzaDatiStreaming(item) {
+  const f = item || {};
+  // Use primary source fields of the record only (never mix uncertain local_film/local_tv data)
+  const titleIt = String(f.titolo_it || f.title || f.name || '').trim();
+  const titleOrig = String(f.titolo_orig || f.original_title || f.original_name || '').trim();
+  const rawDate = String(f.anno || f.release_date || f.first_air_date || '').trim();
+  const yearMatch = rawDate.match(/\b(?:19|20)\d{2}\b/);
+  return {
+    title_it: titleIt,
+    title_orig: titleOrig,
+    year: yearMatch ? yearMatch[0] : '',
+    duration_min: f.durata_min || '',
+  };
+}
+
+window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
   if (ev) ev.stopPropagation();
   const f = currentItemsMap[itemKey];
-  const slot = document.getElementById(`cardStream_${itemKey}`);
+  const slot = isCard
+    ? document.getElementById(`cardStream_${itemKey}`)
+    : document.getElementById('streamingPanel');
+  const btn = (ev && ev.currentTarget && ev.currentTarget.tagName === 'BUTTON')
+    ? ev.currentTarget
+    : (!isCard ? document.querySelector('#modalBody .modal-top-actions .btn-streaming') : null);
   if (!f || !slot) return;
-  slot.innerHTML = '<div class="streaming-status-box" style="margin:6px 0 0;padding:6px 10px;font-size:0.78rem;"><span>Ricerca su streaming free in corso...</span></div>';
-  try {
-    const resp = await fetch('/api/streaming/find', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        title_it: f.titolo_it || '',
-        title_orig: f.titolo_orig || '',
-        year: f.anno || '',
-      }),
-    });
-    const res = await resp.json();
-    if (res.status === 'found' && res.url) {
-      slot.innerHTML = `<div class="streaming-status-box is-found" style="margin:6px 0 0;padding:6px 10px;font-size:0.78rem;"><span><strong>Disponibile in streaming free</strong></span><a class="btn-streaming btn-streaming-sm" href="${escHtml(res.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Apri streaming</a></div>`;
-      return;
-    }
-    if (res.status === 'not_found') {
-      slot.innerHTML = '<div class="streaming-status-box" style="margin:6px 0 0;padding:6px 10px;font-size:0.78rem;"><span>Questo film non è presente in streaming free al momento.</span></div>';
-      return;
-    }
-    const sid = String(res.source_id || 'streamingcommunity');
-    const searchLink = res.search_url
-      ? `<a class="btn-outline-cream" style="padding:2px 8px;font-size:0.72rem;text-decoration:none;" href="${escHtml(res.search_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Cerca nel browser</a>`
-      : '';
-    const updateBtn = res.needs_update !== false
-      ? `<button type="button" class="btn-outline-cream" style="padding:2px 8px;font-size:0.72rem;" onclick="event.stopPropagation();openEditStreamingSource('${escHtml(sid)}')">Aggiorna link</button>`
-      : '';
-    slot.innerHTML = `<div class="streaming-status-box is-offline" style="margin:6px 0 0;padding:6px 10px;font-size:0.78rem;"><span>${escHtml(res.message || 'Sorgente non raggiungibile o blocco anti-bot.')}</span>${searchLink}${updateBtn}</div>`;
-  } catch {
-    slot.innerHTML = '<div class="streaming-status-box is-offline" style="margin:6px 0 0;padding:6px 10px;font-size:0.78rem;"><span>Sorgente non raggiungibile o blocco anti-bot.</span></div>';
-  }
-};
 
-window.checkFilmStreaming = async function(itemKey) {
-  const f = currentItemsMap[itemKey];
-  const panel = document.getElementById('streamingPanel');
-  const btn = document.querySelector('#modalBody .modal-top-actions .btn-streaming');
-  if (!f || !panel) return;
+  const compactStyle = isCard
+    ? ' style="margin:6px 0 0;padding:6px 10px;font-size:0.78rem;flex-wrap:wrap;"'
+    : ' style="flex-wrap:wrap;"';
   const origLabel = btn ? btn.textContent : 'Vedi in streaming free';
   if (btn) {
     btn.disabled = true;
     btn.textContent = 'Verifica fonti in corso...';
     btn.title = 'Verifica fonti in corso...';
   }
-  panel.innerHTML = '<div class="streaming-status-box"><span>Verifica fonti in corso...</span></div>';
+  slot.innerHTML = `<div class="streaming-status-box"${compactStyle}><span>Verifica fonti in corso...</span></div>`;
+
   try {
     const resp = await fetch(API_ENDPOINTS.streamingOpen || '/api/streaming/open', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        // Use primary source fields of the card only (never mix uncertain local_film data)
-        title_it: f.titolo_it || '',
-        title_orig: f.titolo_orig || '',
-        year: f.anno || '',
-        duration_min: f.durata_min || '',
-      }),
+      body: JSON.stringify(normalizzaDatiStreaming(f)),
     });
     const res = await resp.json();
-    if (activeKey !== itemKey) return;
+    if (!isCard && activeKey !== itemKey) return;
+    if (!slot.isConnected) return;
     const warnHtml = res.warning
       ? `<div style="font-size:0.78rem;color:#92400e;margin-top:4px;" title="${escHtml(res.warning)}">ⓘ ${escHtml(res.warning)}</div>`
       : '';
@@ -433,23 +415,25 @@ window.checkFilmStreaming = async function(itemKey) {
       const msg = res.fallback && res.message
         ? res.message
         : `Ricerca aperta su ${res.source_name || 'StreamingCommunity'}.`;
-      panel.innerHTML = `
-        <div class="streaming-status-box is-found" style="flex-wrap:wrap;">
-          <div style="flex:1;min-width:200px;"><strong>${escHtml(msg)}</strong>${warnHtml}</div>
-          <a class="btn-streaming" href="${escHtml(res.search_url)}" target="_blank" rel="noopener">Apri streaming</a>
+      const btnCls = isCard ? 'btn-streaming btn-streaming-sm' : 'btn-streaming';
+      slot.innerHTML = `
+        <div class="streaming-status-box is-found"${compactStyle}>
+          <div style="flex:1;min-width:180px;"><strong>${escHtml(msg)}</strong>${warnHtml}</div>
+          <a class="${btnCls}" href="${escHtml(res.search_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Apri streaming</a>
         </div>
       `;
       return;
     }
-    panel.innerHTML = `
-      <div class="streaming-status-box is-offline" style="flex-wrap:wrap;">
-        <div style="flex:1;min-width:200px;"><span>${escHtml(res.message || 'Nessun sito streaming raggiungibile. Verifica la connessione o imposta i DNS 1.1.1.1 / 8.8.8.8.')}</span>${warnHtml}</div>
+    slot.innerHTML = `
+      <div class="streaming-status-box is-offline"${compactStyle}>
+        <div style="flex:1;min-width:180px;"><span>${escHtml(res.message || 'Nessun sito streaming raggiungibile. Verifica la connessione o imposta i DNS 1.1.1.1 / 8.8.8.8.')}</span>${warnHtml}</div>
       </div>
     `;
   } catch {
-    if (activeKey !== itemKey) return;
-    panel.innerHTML = `
-      <div class="streaming-status-box is-offline">
+    if (!isCard && activeKey !== itemKey) return;
+    if (!slot.isConnected) return;
+    slot.innerHTML = `
+      <div class="streaming-status-box is-offline"${compactStyle}>
         <span>Nessun sito streaming raggiungibile. Verifica la connessione o imposta i DNS 1.1.1.1 / 8.8.8.8.</span>
       </div>
     `;
@@ -1000,7 +984,7 @@ function renderGroupCardsHtml(g, itemCounterObj) {
 
     const imdbBadge = formatImdbBadgeHtml(f, false);
     cardsHtml += `<article class="card" style="border-left-color:${g.color}" onclick="openCardFromList('${key}')">`;
-    cardsHtml += `<div class="card-top"><h2 class="film-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2><div class="stars" style="display:flex;gap:6px;align-items:center;">${formatFilmRating(f)}${imdbBadge}<button type="button" class="btn-streaming btn-streaming-sm" onclick="checkFilmStreamingOnCard(event, '${key}')">Vedi in streaming free</button></div></div>`;
+    cardsHtml += `<div class="card-top"><h2 class="film-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2><div class="stars" style="display:flex;gap:6px;align-items:center;">${formatFilmRating(f)}${imdbBadge}<button type="button" class="btn-streaming btn-streaming-sm" onclick="apriStreamingFree('${key}', event, true)">Vedi in streaming free</button></div></div>`;
     if (metaParts.length) cardsHtml += `<div class="meta">${metaParts.join(' &middot; ')}</div>`;
     if (f.regista) cardsHtml += `<div class="meta"><strong>Regia:</strong> ${escHtml(f.regista)}</div>`;
     cardsHtml += `<div id="cardStream_${key}" onclick="event.stopPropagation()"></div>`;
@@ -1567,7 +1551,7 @@ function renderUnifiedResults(data, q, resetCategory = true) {
         <div class="unified-card-layout">
           ${posterHtml}
           <div class="unified-card-main">
-            <div class="unified-badges-row" style="align-items:center;">${badges}<button type="button" class="btn-streaming btn-streaming-sm" onclick="checkFilmStreamingOnCard(event, '${key}')">Vedi in streaming free</button></div>
+            <div class="unified-badges-row" style="align-items:center;">${badges}<button type="button" class="btn-streaming btn-streaming-sm" onclick="apriStreamingFree('${key}', event, true)">Vedi in streaming free</button></div>
             <div id="cardStream_${key}" onclick="event.stopPropagation()"></div>
             <div class="card-top">
               <h2 class="film-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
@@ -2156,7 +2140,7 @@ function renderNovitaView(items) {
         <div class="unified-card-layout">
           ${posterHtml}
           <div class="unified-card-main">
-            <div class="unified-badges-row" style="align-items:center;">${badges}<button type="button" class="btn-streaming btn-streaming-sm" onclick="checkFilmStreamingOnCard(event, '${key}')">Vedi in streaming free</button></div>
+            <div class="unified-badges-row" style="align-items:center;">${badges}<button type="button" class="btn-streaming btn-streaming-sm" onclick="apriStreamingFree('${key}', event, true)">Vedi in streaming free</button></div>
             <div id="cardStream_${key}" onclick="event.stopPropagation()"></div>
             <div class="card-top">
               <h2 class="film-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2>
@@ -2335,7 +2319,7 @@ function renderModalView(itemKey) {
 
     modalBody.innerHTML = `
       <div class="modal-top-actions">
-        <button type="button" class="btn-streaming" onclick="checkFilmStreaming('${itemKey}')">Vedi in streaming free</button>
+        <button type="button" class="btn-streaming" onclick="apriStreamingFree('${itemKey}', event, false)">Vedi in streaming free</button>
         ${f.local_film ? `<button type="button" class="btn-wiki" onclick="openLocalFromUnified('${itemKey}')">Apri scheda Mereghetti (Verifica / Edit)</button>` : ''}
       </div>
       <div id="streamingPanel"></div>
@@ -2434,7 +2418,7 @@ function renderModalView(itemKey) {
     const extLabel = isTmdb ? 'Apri su TMDB' : 'Apri su IMDb';
     let html = `
       <div class="modal-top-actions">
-        <button type="button" class="btn-streaming" onclick="checkFilmStreaming('${itemKey}')">Vedi in streaming free</button>
+        <button type="button" class="btn-streaming" onclick="apriStreamingFree('${itemKey}', event, false)">Vedi in streaming free</button>
       </div>
       <div id="streamingPanel"></div>
       <div class="status-badges"><span class="status-pill">${sourceBadge}</span></div>
@@ -2479,7 +2463,7 @@ function renderModalView(itemKey) {
 
   let html = `
     <div class="modal-top-actions">
-      <button type="button" class="btn-streaming" onclick="checkFilmStreaming('${itemKey}')">Vedi in streaming free</button>
+      <button type="button" class="btn-streaming" onclick="apriStreamingFree('${itemKey}', event, false)">Vedi in streaming free</button>
     </div>
     <div id="streamingPanel"></div>
     <h2 class="modal-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
