@@ -601,12 +601,14 @@ function syncSourceButtonsAndFilters() {
 
   const isTvMode = mediaType === 'tv';
   if (localBtn) {
+    localBtn.style.display = isTvMode ? 'none' : '';
     localBtn.disabled = isTvMode;
-    localBtn.title = isTvMode ? 'Solo per Film — in modalità Serie TV i dati arrivano da TMDB' : '';
+    localBtn.title = isTvMode ? 'Solo per Film' : '';
   }
   if (allBtn) {
-    allBtn.disabled = isTvMode;
-    allBtn.title = isTvMode ? 'Solo per Film — in modalità Serie TV i dati arrivano da TMDB' : '';
+    allBtn.style.display = '';
+    allBtn.disabled = false;
+    allBtn.title = isTvMode ? 'Tutte le fonti Serie TV attive (TMDB)' : '';
   }
   if (novitaBtn) {
     novitaBtn.disabled = !hasTmdb || isOffline;
@@ -618,9 +620,10 @@ function syncSourceButtonsAndFilters() {
   }
   if (omdbBtn) {
     const omdbLimited = hasOmdb && Boolean(omdbQuotaStatus && omdbQuotaStatus.rate_limited);
+    omdbBtn.style.display = isTvMode ? 'none' : '';
     omdbBtn.disabled = isTvMode || !hasOmdb || omdbLimited || isOffline;
     omdbBtn.title = isTvMode
-      ? 'Solo per Film — in modalità Serie TV i dati arrivano da TMDB'
+      ? 'Solo per Film'
       : (isOffline ? OFFLINE_TOOLTIP : (!hasOmdb ? 'Richiede chiave OMDb' : (omdbLimited ? OMDB_RATE_LIMIT_TOOLTIP : '')));
   }
   if (imdbBtn) {
@@ -632,9 +635,9 @@ function syncSourceButtonsAndFilters() {
     wikiBtn.title = isOffline ? OFFLINE_TOOLTIP : '';
   }
 
-  // If currently on a source unavailable in TV mode, switch to TMDB (or Novità stays Novità)
-  if (isTvMode && searchSource !== 'novita' && searchSource !== 'tmdb') {
-    searchSource = hasTmdb && !isOffline ? 'tmdb' : 'novita';
+  // If currently on a source unavailable in TV mode, switch to 'all' (which routes to active TV sources)
+  if (isTvMode && (searchSource === 'local' || searchSource === 'omdb')) {
+    searchSource = 'all';
   }
   // If currently on a source whose key was removed, OMDb rate-limited, or offline, fall back gracefully
   if (searchSource === 'novita' && (!hasTmdb || isOffline)) searchSource = isOffline ? 'local' : 'all';
@@ -1994,9 +1997,7 @@ window.setMediaType = function(nextType) {
   // Reset incompatible genre chips on mode switch
   novitaSelectedGenres.clear();
   novitaGenresList = novitaGenresByType[next] || [];
-  if (next === 'tv') {
-    if (searchSource !== 'novita') searchSource = 'tmdb';
-  } else if (searchSource === 'tmdb') {
+  if (next === 'tv' && (searchSource === 'local' || searchSource === 'omdb')) {
     searchSource = 'all';
   }
   syncSourceButtonsAndFilters();
@@ -2058,11 +2059,6 @@ window.loadMoreNovita = function() {
 };
 
 function renderNovitaFilterBoxHtml() {
-  const typePills = `
-    <button type="button" class="unified-cat-pill${novitaMediaType === 'movie' ? ' active' : ''}" onclick="setNovitaMediaType('movie')">Film</button>
-    <button type="button" class="unified-cat-pill${novitaMediaType === 'tv' ? ' active' : ''}" onclick="setNovitaMediaType('tv')">Serie TV</button>
-  `;
-
   const genrePills = novitaGenresList.map(g => {
     const idStr = String(g.id);
     const active = novitaSelectedGenres.has(idStr) ? ' active' : '';
@@ -2099,12 +2095,6 @@ function renderNovitaFilterBoxHtml() {
   return `
     <div class="unified-sources-summary">
       <div class="unified-categories-row">
-        <strong style="color:var(--ink-teal-dark);">Tipo:</strong>
-        ${typePills}
-        <span style="font-size:0.78rem;font-weight:600;color:#475569;margin-left:8px;">${escHtml(countTxt)}</span>
-        ${resetBtnHtml}
-      </div>
-      <div class="unified-categories-row">
         <strong style="color:var(--ink-teal-dark);">Genere:</strong>
         ${genrePills || '<span style="font-size:0.78rem;color:#64748b;">Caricamento generi...</span>'}
       </div>
@@ -2120,6 +2110,8 @@ function renderNovitaFilterBoxHtml() {
         <label style="font-size:0.78rem;display:inline-flex;align-items:center;gap:4px;">a
           <select id="novitaVoteMax" class="unified-sort-select" onchange="setNovitaVoteRange()">${voteOpts(novitaVoteMax, 'Max')}</select>
         </label>
+        <span style="font-size:0.78rem;font-weight:600;color:#475569;margin-left:8px;">${escHtml(countTxt)}</span>
+        ${resetBtnHtml}
       </div>
       <div class="unified-categories-row">
         <strong style="color:var(--ink-teal-dark);">Paese:</strong>

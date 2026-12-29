@@ -218,10 +218,12 @@ body > * {
   padding: 2px;
   gap: 2px;
 }
-.media-type-row {
-  display: flex;
-  justify-content: center;
-  margin: 8px 0 4px;
+.source-btn-novita {
+  border: 1px solid var(--ink-teal-border);
+  background: #ffffff;
+}
+.source-btn-novita.active {
+  border-color: var(--accent-primary);
 }
 
 .source-btn {
