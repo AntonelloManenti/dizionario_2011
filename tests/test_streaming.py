@@ -641,10 +641,11 @@ class TestStreaming(unittest.TestCase):
         from app.streaming import build_paid_service_target
 
         title = "Gran Torino"
-        self.assertEqual(
-            build_paid_service_target("netflix", title)["url"],
-            "https://www.netflix.com/search?q=Gran%20Torino",
-        )
+        nf = build_paid_service_target("netflix", title)
+        self.assertEqual(nf["url"], "https://www.netflix.com/search?q=Gran%20Torino")
+        self.assertTrue(nf["copy_title"])
+        self.assertEqual(nf["notice"], "Titolo copiato per Netflix")
+
         self.assertEqual(
             build_paid_service_target("prime_video", title)["url"],
             "https://www.primevideo.com/search/ref=atv_nb_sr?phrase=Gran%20Torino",
@@ -653,28 +654,77 @@ class TestStreaming(unittest.TestCase):
         self.assertEqual(dp["url"], "https://www.disneyplus.com/it-it/browse/search")
         self.assertNotIn("/search?q=", dp["url"])
         self.assertTrue(dp["copy_title"])
-        self.assertIn("Disney+", dp["notice"])
+        self.assertEqual(dp["notice"], "Titolo copiato per Disney+")
 
         now = build_paid_service_target("now_sky", title)
         self.assertEqual(now["url"], "https://www.nowtv.it/")
         self.assertTrue(now["copy_title"])
+        self.assertEqual(now["notice"], "Titolo copiato per NOW / Sky")
 
         self.assertEqual(
             build_paid_service_target("apple_tv_plus", title)["url"],
             "https://tv.apple.com/it/search?term=Gran%20Torino",
         )
         pm = build_paid_service_target("paramount_plus", title)
-        self.assertEqual(pm["url"], "https://www.paramountplus.com/it/search/")
+        self.assertEqual(pm["url"], "https://www.paramountplus.com/it/")
         self.assertTrue(pm["copy_title"])
+        self.assertEqual(pm["notice"], "Titolo copiato per Paramount+")
 
         self.assertEqual(
             build_paid_service_target("mubi", title)["url"],
             "https://mubi.com/it/search?query=Gran%20Torino",
         )
-        self.assertEqual(
-            build_paid_service_target("infinity_plus", title)["url"],
-            "https://mediasetinfinity.mediaset.it/ricerca?q=Gran%20Torino",
-        )
+        inf = build_paid_service_target("infinity_plus", title)
+        self.assertEqual(inf["url"], "https://mediasetinfinity.mediaset.it/")
+        self.assertTrue(inf["copy_title"])
+        self.assertEqual(inf["notice"], "Titolo copiato per Infinity+")
+
+    def test_paid_services_ignore_rent_buy_ads_and_free_skips_raiplay(self) -> None:
+        from app.streaming import check_enabled_services_for_title, fetch_stream4me_domains_report
+        import json
+
+        # 1) Paid services strictly ignore rent, buy, and ads (only flatrate allowed)
+        with patch("app.tmdb.find_tmdb_id_for_title", return_value=777), \
+             patch("app.tmdb.get_tmdb_watch_providers_it", return_value={
+                 "ok": True,
+                 "it": {
+                     "rent": [{"provider_id": 119, "provider_name": "Amazon Prime Video"}],
+                     "buy": [{"provider_id": 8, "provider_name": "Netflix"}],
+                     "ads": [{"provider_id": 337, "provider_name": "Disney Plus"}],
+                     "flatrate": [],
+                 },
+             }):
+            res = check_enabled_services_for_title(
+                "Bentornati al Sud",
+                year=2012,
+                media_type="movie",
+                raiplay_enabled=False,
+                paid_subscriptions={"prime_video": True, "netflix": True, "disney_plus": True},
+                api_key="fake-key",
+            )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["available"], [])
+
+        # 2) Free JSON loader skips both streamingcommunity and any raiplay key
+        payload = {
+            "direct": {
+                "streamingcommunity": "https://sc.example/",
+                "raiplay": "https://raiplay.it/",
+                "raiplay_live": "https://raiplay.it/live",
+                "altadefinizione01": "https://ad01.example/",
+            }
+        }
+
+        class FakeResp:
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def read(self, n=-1): return json.dumps(payload).encode("utf-8")
+
+        with patch("urllib.request.urlopen", return_value=FakeResp()):
+            report = fetch_stream4me_domains_report("https://raw.example/channels.json")
+        self.assertTrue(report["ok"])
+        self.assertEqual(list(report["domains"].keys()), ["altadefinizione01"])
 
 
 if __name__ == "__main__":
