@@ -221,22 +221,29 @@ class TestTmdbSearch(unittest.TestCase):
 
         seen_pages: list[int] = []
         seen_params: list[dict] = []
+        seen_paths: list[str] = []
 
         def fake_tmdb_get(path: str, api_key: str, extra_params: dict | None = None) -> dict:
-            if path == "/genre/movie/list":
+            seen_paths.append(path)
+            if path in ("/genre/movie/list", "/genre/tv/list"):
                 return {"genres": [{"id": 18, "name": "Dramma"}, {"id": 28, "name": "Azione"}]}
-            if path == "/discover/movie":
+            if path in ("/discover/movie", "/discover/tv"):
                 p = int((extra_params or {}).get("page") or 1)
                 seen_pages.append(p)
                 seen_params.append(dict(extra_params or {}))
                 base = (p - 1) * 20
                 return {
+                    "total_results": 438,
+                    "total_pages": 22,
                     "results": [
                         {
                             "id": base + i + 1,
                             "title": f"Film {base + i + 1}",
+                            "name": f"Serie {base + i + 1}",
                             "original_title": f"Movie {base + i + 1}",
-                            "release_date": "2026-05-01" if i % 2 == 0 else "2024-05-01",
+                            "original_name": f"Show {base + i + 1}",
+                            "release_date": "2024-05-01" if (extra_params or {}).get("primary_release_year") == 2024 else "2026-05-01",
+                            "first_air_date": "2024-05-01",
                             "vote_average": 7.5,
                             "vote_count": 50,
                             "genre_ids": [18],
@@ -244,29 +251,52 @@ class TestTmdbSearch(unittest.TestCase):
                             "overview": "Sinossi.",
                         }
                         for i in range(20)
-                    ]
+                    ],
                 }
             return {}
 
+        # 1) Initial unfiltered view -> pages 1,2,3 -> exactly 60 titles
         with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
-            res = discover_latest_tmdb_movies(
-                "fake-key",
-                filters={"genres": "18,28", "years": "2026,2024", "vote_min": "6.0", "vote_max": "9.0", "countries": "IT,US"},
-            )
-
-        self.assertTrue(res["ok"])
+            res_init = discover_latest_tmdb_movies("fake-key", filters={})
+        self.assertTrue(res_init["ok"])
+        self.assertEqual(res_init["mode"], "latest60")
         self.assertEqual(sorted(seen_pages), [1, 2, 3])
-        self.assertEqual(len(res["items"]), 60)
-        self.assertEqual(res["items"][0]["source"], "unified")
-        self.assertEqual(res["items"][0]["sources"], ["tmdb"])
-        self.assertEqual(res["items"][0]["generi"], "Dramma")
+        self.assertEqual(len(res_init["items"]), 60)
+        self.assertFalse(res_init["has_more"])
+        self.assertEqual(seen_params[0]["sort_by"], "primary_release_date.desc")
+
+        # 2) Filtered view with past year -> popularity.desc, pagination, total_results
+        seen_pages.clear()
+        seen_params.clear()
+        with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
+            res_flt = discover_latest_tmdb_movies(
+                "fake-key",
+                filters={"media_type": "movie", "genres": "18,28", "years": "2024", "vote_min": "6.0", "vote_max": "9.0", "countries": "IT,US", "page": "2"},
+            )
+        self.assertTrue(res_flt["ok"])
+        self.assertEqual(res_flt["mode"], "filtered")
+        self.assertEqual(seen_pages, [2])
+        self.assertEqual(res_flt["total_results"], 438)
+        self.assertEqual(res_flt["total_pages"], 22)
+        self.assertTrue(res_flt["has_more"])
         p0 = seen_params[0]
-        self.assertEqual(p0["sort_by"], "primary_release_date.desc")
-        self.assertEqual(p0["vote_count.gte"], 5)
+        self.assertEqual(p0["sort_by"], "popularity.desc")
+        self.assertEqual(p0["primary_release_year"], 2024)
         self.assertEqual(p0["with_genres"], "18,28")
         self.assertEqual(p0["vote_average.gte"], 6.0)
         self.assertEqual(p0["vote_average.lte"], 9.0)
         self.assertEqual(p0["with_origin_country"], "IT|US")
+
+        # 3) TV filtered view uses /discover/tv and first_air_date_year
+        seen_paths.clear()
+        seen_params.clear()
+        with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
+            res_tv = discover_latest_tmdb_movies("fake-key", filters={"media_type": "tv", "years": "2024", "page": "1"})
+        self.assertTrue(res_tv["ok"])
+        self.assertIn("/discover/tv", seen_paths)
+        self.assertEqual(seen_params[0]["first_air_date_year"], 2024)
+        self.assertEqual(seen_params[0]["sort_by"], "popularity.desc")
+        self.assertEqual(res_tv["items"][0]["media_type"], "tv")
 
 
 if __name__ == "__main__":
