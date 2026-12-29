@@ -41,6 +41,7 @@ from app.streaming import (
     fetch_stream4me_domains_report,
     find_film_on_streaming,
     normalize_streaming_sources,
+    open_raiplay_for_title,
     resolve_live_streaming_search,
     upsert_streaming_source,
 )
@@ -689,6 +690,20 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self._send_json(report, status)
                 return
 
+            if path == "/api/streaming/open-raiplay":
+                res = open_raiplay_for_title(
+                    str(data.get("title_it") or ""),
+                    title_orig=str(data.get("title_orig") or ""),
+                )
+                target_url = res.get("open_url") or res.get("search_url") or ""
+                if target_url and bool(data.get("open_browser", True)):
+                    try:
+                        res["opened_in_browser"] = bool(webbrowser.open(target_url, new=2))
+                    except Exception:
+                        res["opened_in_browser"] = False
+                self._send_json(res)
+                return
+
             if path == "/api/streaming/check-provider":
                 settings = load_settings(ctx.settings_path)
                 res = check_paid_provider_availability(
@@ -703,7 +718,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 target_url = res.get("open_url") or res.get("search_url") or ""
                 if res.get("ok") and res.get("available") and target_url and bool(data.get("open_browser", True)):
                     try:
-                        res["opened_in_browser"] = bool(webbrowser.open(target_url))
+                        res["opened_in_browser"] = bool(webbrowser.open(target_url, new=2))
                     except Exception:
                         res["opened_in_browser"] = False
                 self._send_json(res)
@@ -755,7 +770,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     target_open_url = res.get("open_url") or res.get("search_url")
                     if res.get("ok") and target_open_url:
                         try:
-                            opened = bool(webbrowser.open(target_open_url))
+                            opened = bool(webbrowser.open(target_open_url, new=2))
                         except Exception:
                             opened = False
                         res["opened_in_browser"] = opened
@@ -780,7 +795,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 target_open_url = res.get("open_url") or res.get("search_url")
                 if res.get("ok") and target_open_url:
                     try:
-                        opened = bool(webbrowser.open(target_open_url))
+                        opened = bool(webbrowser.open(target_open_url, new=2))
                     except Exception:
                         opened = False
                     res["opened_in_browser"] = opened

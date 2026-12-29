@@ -805,8 +805,8 @@ def _format_attempt_reason(status_code: int, raw_err: str, timeout_sec: float = 
         return f"timeout (nessuna risposta entro {secs}s)"
     if "dns" in low or "getaddrinfo" in low or "nodename" in low:
         return "errore di rete / possibile blocco DNS dell'operatore"
-    if "dominio scaduto o non valido" in low:
-        return "dominio scaduto o non valido"
+    if "dominio scaduto o parcheggiato" in low or "dominio scaduto o non valido" in low:
+        return "dominio scaduto o parcheggiato"
     if "link non estratto" in low:
         return "errore 404 / link non estratto"
     if raw_err:
@@ -815,7 +815,9 @@ def _format_attempt_reason(status_code: int, raw_err: str, timeout_sec: float = 
 
 
 _PARKED_HOST_MARKERS: tuple[str, ...] = (
+    "domainname.de",
     "sedo.",
+    "sedo.com",
     "godaddy.",
     "hugedomains.",
     "dan.com",
@@ -827,6 +829,10 @@ _PARKED_HOST_MARKERS: tuple[str, ...] = (
     "domainmarket.",
 )
 _PARKED_TEXT_MARKERS: tuple[str, ...] = (
+    "domainname.de",
+    "buy domains",
+    "sell domains",
+    "domain brokerage",
     "domain for sale",
     "buy this domain",
     "this domain is for sale",
@@ -844,6 +850,8 @@ _PARKED_TEXT_MARKERS: tuple[str, ...] = (
     "dominio in vendita",
     "parked domain",
     "domain is parked",
+    "parked",
+    "expired",
     "is for sale!",
     "acquire this domain",
 )
@@ -881,15 +889,20 @@ def _is_parked_or_expired_html(page_html: str, requested_url: str, final_url: st
     if any(marker in low for marker in _PARKED_TEXT_MARKERS):
         return True
 
+    plain = re.sub(r"<[^>]+>", " ", low)
+    plain = re.sub(r"\s+", " ", plain).strip()
+
     # Reject unexpected redirects to a completely different generic domain
     if req_host and final_host and req_host != final_host:
         req_core = req_host.split(".")[0]
         final_core = final_host.split(".")[0]
         if req_core != final_core and req_core not in final_host and final_core not in req_host:
-            # Strip tags and check if there is real streaming content
-            plain = re.sub(r"<[^>]+>", " ", low).strip()
             if plain and not any(cue in plain for cue in _STREAMING_CONTENT_CUES):
                 return True
+
+    # Reject substantial HTML pages with zero film/serie/streaming/search cues
+    if len(plain) > 25 and not any(cue in plain for cue in _STREAMING_CONTENT_CUES):
+        return True
 
     return False
 
@@ -1320,6 +1333,41 @@ def check_raiplay_availability(
     }
 
 
+def open_raiplay_for_title(title_it: str, title_orig: str = "", timeout: float = 2.5) -> dict[str, Any]:
+    """Dedicated RaiPlay resolver: try direct /programmi/<slug>, always fall back to /ricerca?q=..."""
+    q = str(title_it or title_orig or "").strip()
+    encoded = urllib.parse.quote(q, safe="")
+    search_url = f"https://www.raiplay.it/ricerca?q={encoded}" if encoded else "https://www.raiplay.it/"
+    slug = _raiplay_slug(q)
+    if slug:
+        direct_url = f"https://www.raiplay.it/programmi/{slug}"
+        ok_rp, rp_code, rp_final, rp_body = _http_get_html_probe(direct_url, timeout=timeout)
+        if ok_rp and rp_code == 200 and not _is_parked_or_expired_html(rp_body, direct_url, rp_final):
+            final_url = rp_final or direct_url
+            return {
+                "ok": True,
+                "available": True,
+                "service_key": "raiplay",
+                "service_label": "RaiPlay",
+                "match_mode": "direct",
+                "direct_url": final_url,
+                "search_url": search_url,
+                "open_url": final_url,
+                "message": "Aperto direttamente su RaiPlay",
+            }
+    return {
+        "ok": True,
+        "available": True,
+        "service_key": "raiplay",
+        "service_label": "RaiPlay",
+        "match_mode": "search",
+        "direct_url": "",
+        "search_url": search_url,
+        "open_url": search_url,
+        "message": "Aperto su RaiPlay (ricerca)",
+    }
+
+
 def check_paid_provider_availability(
     service_key: str,
     title_it: str,
@@ -1484,23 +1532,8 @@ def resolve_live_streaming_search(
             }
         )
 
-    # Optional RaiPlay check in Italy (when enabled & TMDB key is configured)
+    # RaiPlay is now managed via its own dedicated button, never inside the free cascade.
     def _maybe_check_raiplay() -> tuple[bool, str]:
-        if not raiplay_enabled or not str(tmdb_api_key or "").strip():
-            return False, ""
-        try:
-            rp = check_raiplay_availability(
-                title_it,
-                title_orig=title_orig,
-                year=year_int,
-                media_type=media_type,
-                tmdb_id=tmdb_id,
-                api_key=tmdb_api_key,
-            )
-            if rp.get("available") and rp.get("url"):
-                return True, str(rp["url"])
-        except Exception:
-            pass
         return False, ""
 
     # 1. Primary bridge page (configured in Impostazioni -> Gestione streaming)
@@ -1694,7 +1727,7 @@ def resolve_live_streaming_search(
             winner = None
             for cand, ok_cand, c_code, cand_res, cand_body in batch_results:
                 if ok_cand and _is_parked_or_expired_html(cand_body, cand["probe_url"], cand_res):
-                    _record_failure(cand["key"], cand["label"], "dominio scaduto o non valido", c_code, cand["probe_url"])
+                    _record_failure(cand["key"], cand["label"], "dominio scaduto o parcheggiato", c_code, cand["probe_url"])
                     failed_origins.add(_canonical_origin_key(cand["base_url"]))
                     continue
                 if ok_cand and winner is None:
@@ -1763,66 +1796,8 @@ def resolve_live_streaming_search(
                     ],
                 }
 
-    # 3. RaiPlay direct/search fallback when enabled in Impostazioni
-    #    Even without TMDB confirmation, never fail with "Nessun sito streaming raggiungibile"
-    #    when RaiPlay is enabled: try direct /programmi/<slug>, else open RaiPlay search URL.
-    if raiplay_enabled:
-        rp_direct_url = ""
-        rp_search_url = (
-            f"https://www.raiplay.it/ricerca?q={urllib.parse.quote(base_title, safe='')}"
-            if base_title
-            else "https://www.raiplay.it/"
-        )
-        try:
-            rp = check_raiplay_availability(
-                title_it,
-                title_orig=title_orig,
-                year=year_int,
-                media_type=media_type,
-                tmdb_id=tmdb_id,
-                api_key=tmdb_api_key,
-            )
-            if rp.get("available") and rp.get("match_mode") == "direct" and rp.get("url"):
-                rp_direct_url = str(rp["url"])
-            if rp.get("search_url"):
-                rp_search_url = str(rp["search_url"])
-        except Exception:
-            pass
-        open_rp_url = rp_direct_url or rp_search_url
-        rp_mode = "direct" if rp_direct_url else "search"
-        rp_msg = "Aperto direttamente su RaiPlay" if rp_direct_url else "Aperto su RaiPlay (ricerca)"
-        return {
-            "ok": True,
-            "status": "fallback",
-            "fallback": True,
-            "source_id": "raiplay",
-            "source_name": "RaiPlay",
-            "base_url": "https://www.raiplay.it/",
-            "search_url": rp_search_url,
-            "direct_url": rp_direct_url,
-            "open_url": open_rp_url,
-            "match_mode": rp_mode,
-            "ambiguity_notice": "",
-            "query_used": query_title,
-            "warning": warning,
-            "message": rp_msg,
-            "raiplay_available": True,
-            "raiplay_url": open_rp_url,
-            "skipped": list(attempts),
-            "attempts": [
-                *attempts,
-                {
-                    "source_id": "raiplay",
-                    "source_name": "RaiPlay",
-                    "ok": True,
-                    "status_code": 200,
-                    "reason": "",
-                    "url": open_rp_url,
-                },
-            ],
-        }
-
-    # 4. No streaming domain reachable
+    # Note: RaiPlay is now a dedicated button in "I tuoi servizi", NOT part of the free cascade.
+    # 3. No streaming domain reachable
     return {
         "ok": False,
         "status": "unreachable",
