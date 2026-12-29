@@ -1371,6 +1371,109 @@ mark.search-highlight {
   border-radius: 10px;
   border: 1px solid var(--border-mid);
   background: var(--surface-chip);
+  display: block;
+}
+.poster-zoom-wrap {
+  position: relative;
+  display: inline-block;
+  flex-shrink: 0;
+  cursor: zoom-in;
+  border-radius: 10px;
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+.poster-zoom-wrap:hover,
+.poster-zoom-wrap:focus-visible {
+  transform: scale(1.02);
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.24);
+  outline: none;
+}
+.poster-zoom-badge {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #ffffff;
+  font-size: 0.72rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.82;
+  pointer-events: none;
+  transition: opacity 0.16s ease;
+}
+.poster-zoom-wrap:hover .poster-zoom-badge {
+  opacity: 1;
+}
+.poster-lightbox {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 12000;
+  background: rgba(15, 23, 42, 0.88);
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.poster-lightbox.open {
+  display: flex;
+}
+.poster-lightbox-img {
+  max-width: 90vw;
+  max-height: 90vh;
+  object-fit: contain;
+  border-radius: 10px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+}
+.poster-lightbox-close {
+  position: fixed;
+  top: 18px;
+  right: 22px;
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  background: rgba(15, 23, 42, 0.7);
+  color: #ffffff;
+  font-size: 1.6rem;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s ease;
+}
+.poster-lightbox-close:hover {
+  background: rgba(200, 35, 72, 0.9);
+}
+.btn-trailer {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1.5px solid #b91c1c;
+  border-radius: 10px;
+  padding: 7px 14px;
+  font-size: 0.86rem;
+  font-weight: 600;
+  background: #dc2626;
+  color: #ffffff;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.btn-trailer:hover {
+  background: #b91c1c;
+  border-color: #991b1b;
+}
+.trailer-unavailable {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.8rem;
+  color: #64748b;
+  padding: 4px 8px;
 }
 .unified-card-main {
   flex: 1;

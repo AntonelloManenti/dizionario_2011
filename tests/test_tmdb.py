@@ -333,6 +333,90 @@ class TestTmdbSearch(unittest.TestCase):
         self.assertEqual(seen_params[0]["first_air_date.lte"], "1985-12-31")
         self.assertEqual(seen_params[0]["sort_by"], "popularity.desc")
 
+    def test_pick_best_trailer_priority_and_hd_poster(self) -> None:
+        from app.tmdb import _pick_best_trailer, get_tmdb_movie_detail, get_tmdb_tv_detail
+
+        # 1) Italian official trailer wins over EN / orig / teaser / non-YouTube
+        v1 = {
+            "results": [
+                {"site": "Vimeo", "type": "Trailer", "iso_639_1": "it", "official": True, "key": "vimeo1"},
+                {"site": "YouTube", "type": "Teaser", "iso_639_1": "it", "official": True, "key": "teaser_it"},
+                {"site": "YouTube", "type": "Trailer", "iso_639_1": "en", "official": True, "key": "tr_en"},
+                {"site": "YouTube", "type": "Trailer", "iso_639_1": "it", "official": False, "key": "tr_it_unoff"},
+                {"site": "YouTube", "type": "Trailer", "iso_639_1": "it", "official": True, "key": "tr_it_off"},
+            ]
+        }
+        best1 = _pick_best_trailer(v1, original_language="en")
+        self.assertIsNotNone(best1)
+        self.assertEqual(best1["key"], "tr_it_off")
+        self.assertEqual(best1["lang"], "it")
+
+        # 2) No IT trailer -> original language trailer wins over EN
+        v2 = {
+            "results": [
+                {"site": "YouTube", "type": "Trailer", "iso_639_1": "en", "official": True, "key": "tr_en"},
+                {"site": "YouTube", "type": "Trailer", "iso_639_1": "ja", "official": False, "key": "tr_ja"},
+            ]
+        }
+        best2 = _pick_best_trailer(v2, original_language="ja")
+        self.assertIsNotNone(best2)
+        self.assertEqual(best2["key"], "tr_ja")
+        self.assertEqual(best2["lang"], "ja")
+
+        # 3) No trailers -> falls back to Teaser (IT first)
+        v3 = {
+            "results": [
+                {"site": "YouTube", "type": "Teaser", "iso_639_1": "en", "official": True, "key": "ts_en"},
+                {"site": "YouTube", "type": "Teaser", "iso_639_1": "it", "official": False, "key": "ts_it"},
+            ]
+        }
+        best3 = _pick_best_trailer(v3, original_language="en")
+        self.assertIsNotNone(best3)
+        self.assertEqual(best3["key"], "ts_it")
+
+        # 4) Movie detail includes videos append, fallback /videos call when missing IT, and poster_hd_url
+        def fake_movie(path: str, api_key: str, extra_params: dict | None = None) -> dict:
+            if path == "/movie/550":
+                self.assertIn("videos", (extra_params or {}).get("append_to_response", ""))
+                return {
+                    "id": 550,
+                    "title": "Fight Club",
+                    "original_title": "Fight Club",
+                    "original_language": "en",
+                    "poster_path": "/fc.jpg",
+                    "videos": {"results": []},
+                }
+            return {}
+
+        with patch("app.tmdb._tmdb_get", side_effect=fake_movie), \
+             patch("app.tmdb._tmdb_get_all_videos", return_value={"results": [{"site": "YouTube", "type": "Trailer", "iso_639_1": "fr", "key": "fr123"}]}):
+            detail = get_tmdb_movie_detail(550, "fake-key")
+        self.assertEqual(detail["poster_path"], "/fc.jpg")
+        self.assertEqual(detail["poster_hd_url"], "https://image.tmdb.org/t/p/original/fc.jpg")
+        self.assertEqual(detail["trailer"]["key"], "fr123")
+        self.assertEqual(detail["trailer"]["lang"], "fr")
+
+        # 5) TV detail returns IT trailer directly without needing fallback
+        def fake_tv(path: str, api_key: str, extra_params: dict | None = None) -> dict:
+            if path == "/tv/1396":
+                self.assertIn("videos", (extra_params or {}).get("append_to_response", ""))
+                return {
+                    "id": 1396,
+                    "name": "Breaking Bad",
+                    "original_name": "Breaking Bad",
+                    "original_language": "en",
+                    "poster_path": "/bb.jpg",
+                    "videos": {"results": [{"site": "YouTube", "type": "Trailer", "iso_639_1": "it", "official": True, "key": "bb_it"}]},
+                }
+            return {}
+
+        with patch("app.tmdb._tmdb_get", side_effect=fake_tv), \
+             patch("app.tmdb._tmdb_get_all_videos") as mock_all_v:
+            tv_det = get_tmdb_tv_detail(1396, "fake-key")
+        mock_all_v.assert_not_called()
+        self.assertEqual(tv_det["trailer"]["key"], "bb_it")
+        self.assertEqual(tv_det["poster_hd_url"], "https://image.tmdb.org/t/p/original/bb.jpg")
+
     def test_search_tmdb_tv_and_detail(self) -> None:
         from app.tmdb import get_tmdb_tv_detail, search_tmdb_tv
 
