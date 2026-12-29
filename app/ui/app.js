@@ -525,12 +525,21 @@ function formatFilmRating(f, detailed = false) {
 let searchSource = 'all';
 let tmdbGenresLoaded = false;
 let novitaGenresList = [];
+let novitaGenresByType = { movie: [], tv: [] };
+let novitaMediaType = 'movie';
 let novitaSelectedGenres = new Set();
 let novitaSelectedYears = new Set();
 let novitaVoteMin = '';
 let novitaVoteMax = '';
 let novitaSelectedCountries = new Set();
 let novitaLastItems = [];
+let novitaMode = 'latest60';
+let novitaSortBy = '';
+let novitaPage = 1;
+let novitaTotalPages = 1;
+let novitaTotalResults = 0;
+let novitaHasMore = false;
+let novitaLoadingMore = false;
 let isOffline = false;
 let omdbQuotaStatus = { count: 0, limit: 1000, rate_limited: false, rate_limited_until: '' };
 const OMDB_RATE_LIMIT_TOOLTIP = 'Limite giornaliero OMDb raggiunto (1.000/1.000). Si riattiva a mezzanotte UTC.';
@@ -1938,25 +1947,42 @@ function getNovitaYearOptions() {
   return years;
 }
 
+function hasActiveNovitaFilters() {
+  return novitaSelectedGenres.size > 0
+    || novitaSelectedYears.size > 0
+    || Boolean(novitaVoteMin)
+    || Boolean(novitaVoteMax)
+    || novitaSelectedCountries.size > 0;
+}
+
+window.setNovitaMediaType = function(mtype) {
+  const next = mtype === 'tv' ? 'tv' : 'movie';
+  if (novitaMediaType === next) return;
+  novitaMediaType = next;
+  novitaSelectedGenres.clear();
+  novitaGenresList = novitaGenresByType[next] || [];
+  loadNovita(false, false);
+};
+
 window.toggleNovitaGenre = function(idStr) {
   const key = String(idStr);
   if (novitaSelectedGenres.has(key)) novitaSelectedGenres.delete(key);
   else novitaSelectedGenres.add(key);
-  loadNovita(true);
+  loadNovita(true, false);
 };
 
 window.toggleNovitaYear = function(yrStr) {
   const key = String(yrStr);
   if (novitaSelectedYears.has(key)) novitaSelectedYears.delete(key);
   else novitaSelectedYears.add(key);
-  loadNovita(true);
+  loadNovita(true, false);
 };
 
 window.toggleNovitaCountry = function(code) {
   const key = String(code).toUpperCase();
   if (novitaSelectedCountries.has(key)) novitaSelectedCountries.delete(key);
   else novitaSelectedCountries.add(key);
-  loadNovita(true);
+  loadNovita(true, false);
 };
 
 window.setNovitaVoteRange = function() {
@@ -1964,7 +1990,7 @@ window.setNovitaVoteRange = function() {
   const maxEl = document.getElementById('novitaVoteMax');
   novitaVoteMin = minEl ? minEl.value : '';
   novitaVoteMax = maxEl ? maxEl.value : '';
-  loadNovita(true);
+  loadNovita(true, false);
 };
 
 window.resetNovitaFilters = function() {
@@ -1973,10 +1999,20 @@ window.resetNovitaFilters = function() {
   novitaVoteMin = '';
   novitaVoteMax = '';
   novitaSelectedCountries.clear();
-  loadNovita(true);
+  loadNovita(true, false);
+};
+
+window.loadMoreNovita = function() {
+  if (novitaLoadingMore || !novitaHasMore) return;
+  loadNovita(true, true);
 };
 
 function renderNovitaFilterBoxHtml() {
+  const typePills = `
+    <button type="button" class="unified-cat-pill${novitaMediaType === 'movie' ? ' active' : ''}" onclick="setNovitaMediaType('movie')">Film</button>
+    <button type="button" class="unified-cat-pill${novitaMediaType === 'tv' ? ' active' : ''}" onclick="setNovitaMediaType('tv')">Serie TV</button>
+  `;
+
   const genrePills = novitaGenresList.map(g => {
     const idStr = String(g.id);
     const active = novitaSelectedGenres.has(idStr) ? ' active' : '';
@@ -2002,17 +2038,22 @@ function renderNovitaFilterBoxHtml() {
     return h;
   };
 
-  const hasAny = novitaSelectedGenres.size > 0
-    || novitaSelectedYears.size > 0
-    || Boolean(novitaVoteMin)
-    || Boolean(novitaVoteMax)
-    || novitaSelectedCountries.size > 0;
+  const hasAny = hasActiveNovitaFilters();
+  const countTxt = novitaMode === 'filtered'
+    ? `Trovati ${Number(novitaTotalResults || 0).toLocaleString('it-IT')} risultati` + (novitaSortBy === 'popularity.desc' ? ' · ordinati per popolarità' : '')
+    : `Ultime ${novitaLastItems.length} novità`;
   const resetBtnHtml = hasAny
     ? `<button type="button" class="unified-cat-pill" style="margin-left:auto;" onclick="resetNovitaFilters()">Azzera filtri</button>`
     : '';
 
   return `
     <div class="unified-sources-summary">
+      <div class="unified-categories-row">
+        <strong style="color:var(--ink-teal-dark);">Tipo:</strong>
+        ${typePills}
+        <span style="font-size:0.78rem;font-weight:600;color:#475569;margin-left:8px;">${escHtml(countTxt)}</span>
+        ${resetBtnHtml}
+      </div>
       <div class="unified-categories-row">
         <strong style="color:var(--ink-teal-dark);">Genere:</strong>
         ${genrePills || '<span style="font-size:0.78rem;color:#64748b;">Caricamento generi...</span>'}
@@ -2029,8 +2070,6 @@ function renderNovitaFilterBoxHtml() {
         <label style="font-size:0.78rem;display:inline-flex;align-items:center;gap:4px;">a
           <select id="novitaVoteMax" class="unified-sort-select" onchange="setNovitaVoteRange()">${voteOpts(novitaVoteMax, 'Max')}</select>
         </label>
-        <span style="font-size:0.76rem;color:#475569;margin-left:6px;">${novitaLastItems.length} novità</span>
-        ${resetBtnHtml}
       </div>
       <div class="unified-categories-row">
         <strong style="color:var(--ink-teal-dark);">Paese:</strong>
@@ -2089,20 +2128,46 @@ function renderNovitaView(items) {
       </article>
     `;
   }
+  if (novitaMode === 'filtered' && novitaHasMore) {
+    const shown = novitaLastItems.length.toLocaleString('it-IT');
+    const tot = Number(novitaTotalResults || 0).toLocaleString('it-IT');
+    html += `
+      <div style="text-align:center;margin:16px 0 8px;">
+        <button type="button" class="btn-std" id="novitaLoadMoreBtn" onclick="loadMoreNovita()">${novitaLoadingMore ? 'Caricamento...' : `Carica altri risultati (${shown} / ${tot})`}</button>
+      </div>
+    `;
+  }
   resultsEl.innerHTML = html;
 }
 
-async function loadNovita(keepScroll = false) {
+async function loadNovita(keepScroll = false, append = false) {
   if (searchSource !== 'novita') return;
+  const targetPage = append ? (novitaPage + 1) : 1;
   const params = new URLSearchParams();
+  params.set('media_type', novitaMediaType);
+  params.set('page', String(targetPage));
   if (novitaSelectedGenres.size > 0) params.set('genres', Array.from(novitaSelectedGenres).join(','));
   if (novitaSelectedYears.size > 0) params.set('years', Array.from(novitaSelectedYears).join(','));
   if (novitaVoteMin) params.set('vote_min', novitaVoteMin);
   if (novitaVoteMax) params.set('vote_max', novitaVoteMax);
   if (novitaSelectedCountries.size > 0) params.set('countries', Array.from(novitaSelectedCountries).join(','));
 
-  const boxHtml = renderNovitaFilterBoxHtml();
-  resultsEl.innerHTML = boxHtml + '<div class="empty-msg">Caricamento delle ultime 60 novità da TMDB...</div>';
+  if (append) {
+    novitaLoadingMore = true;
+    const moreBtn = document.getElementById('novitaLoadMoreBtn');
+    if (moreBtn) {
+      moreBtn.disabled = true;
+      moreBtn.textContent = 'Caricamento...';
+    }
+  } else {
+    novitaPage = 1;
+    novitaHasMore = false;
+    const boxHtml = renderNovitaFilterBoxHtml();
+    const loadingMsg = hasActiveNovitaFilters()
+      ? 'Ricerca titoli filtrati su TMDB...'
+      : 'Caricamento delle ultime 60 novità da TMDB...';
+    resultsEl.innerHTML = boxHtml + `<div class="empty-msg">${loadingMsg}</div>`;
+  }
 
   try {
     const resp = await fetch(`${API_ENDPOINTS.tmdbNovita}?${params.toString()}`);
@@ -2113,17 +2178,33 @@ async function loadNovita(keepScroll = false) {
         renderMissingApiKeyPrompt('tmdb', data.error);
         return;
       }
-      resultsEl.innerHTML = renderNovitaFilterBoxHtml() + `<div class="error-msg">${escHtml(data.error || 'Errore caricamento novità')}</div>`;
+      if (!append) {
+        resultsEl.innerHTML = renderNovitaFilterBoxHtml() + `<div class="error-msg">${escHtml(data.error || 'Errore caricamento novità')}</div>`;
+      }
       return;
     }
-    if (Array.isArray(data.genres) && data.genres.length > 0 && novitaGenresList.length === 0) {
+    if (Array.isArray(data.genres) && data.genres.length > 0) {
+      novitaGenresByType[novitaMediaType] = data.genres;
       novitaGenresList = data.genres;
     }
-    renderNovitaView(data.items || []);
-    if (!keepScroll) window.scrollTo({ top: 0, behavior: 'smooth' });
+    novitaMode = data.mode || (hasActiveNovitaFilters() ? 'filtered' : 'latest60');
+    novitaSortBy = data.sort_by || '';
+    novitaPage = Number(data.page || targetPage);
+    novitaTotalPages = Number(data.total_pages || 1);
+    novitaTotalResults = Number(data.total_results || 0);
+    novitaHasMore = Boolean(data.has_more);
+
+    const newItems = Array.isArray(data.items) ? data.items : [];
+    const combined = append ? novitaLastItems.concat(newItems) : newItems;
+    novitaLoadingMore = false;
+    renderNovitaView(combined);
+    if (!keepScroll && !append) window.scrollTo({ top: 0, behavior: 'smooth' });
   } catch (err) {
+    novitaLoadingMore = false;
     if (searchSource !== 'novita') return;
-    resultsEl.innerHTML = renderNovitaFilterBoxHtml() + `<div class="error-msg">Errore locale: ${escHtml(err.message)}</div>`;
+    if (!append) {
+      resultsEl.innerHTML = renderNovitaFilterBoxHtml() + `<div class="error-msg">Errore locale: ${escHtml(err.message)}</div>`;
+    }
   }
 }
 
