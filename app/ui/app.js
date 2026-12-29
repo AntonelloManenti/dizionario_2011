@@ -415,27 +415,33 @@ window.checkFilmStreaming = async function(itemKey) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        // Use primary source fields of the card only (never mix uncertain local_film data)
         title_it: f.titolo_it || '',
         title_orig: f.titolo_orig || '',
+        year: f.anno || '',
+        duration_min: f.durata_min || '',
       }),
     });
     const res = await resp.json();
     if (activeKey !== itemKey) return;
+    const warnHtml = res.warning
+      ? `<div style="font-size:0.78rem;color:#92400e;margin-top:4px;" title="${escHtml(res.warning)}">ⓘ ${escHtml(res.warning)}</div>`
+      : '';
     if (res.ok && res.search_url) {
       const msg = res.fallback && res.message
         ? res.message
         : `Ricerca aperta su ${res.source_name || 'StreamingCommunity'}.`;
       panel.innerHTML = `
-        <div class="streaming-status-box is-found">
-          <span><strong>${escHtml(msg)}</strong></span>
+        <div class="streaming-status-box is-found" style="flex-wrap:wrap;">
+          <div style="flex:1;min-width:200px;"><strong>${escHtml(msg)}</strong>${warnHtml}</div>
           <a class="btn-streaming" href="${escHtml(res.search_url)}" target="_blank" rel="noopener">Apri streaming</a>
         </div>
       `;
       return;
     }
     panel.innerHTML = `
-      <div class="streaming-status-box is-offline">
-        <span>${escHtml(res.message || 'Nessun sito streaming raggiungibile. Verifica la connessione o imposta i DNS 1.1.1.1 / 8.8.8.8.')}</span>
+      <div class="streaming-status-box is-offline" style="flex-wrap:wrap;">
+        <div style="flex:1;min-width:200px;"><span>${escHtml(res.message || 'Nessun sito streaming raggiungibile. Verifica la connessione o imposta i DNS 1.1.1.1 / 8.8.8.8.')}</span>${warnHtml}</div>
       </div>
     `;
   } catch {

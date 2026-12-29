@@ -244,6 +244,49 @@ class TestStreaming(unittest.TestCase):
         self.assertIn("1.1.1.1", res_none["message"])
         self.assertIn("8.8.8.8", res_none["message"])
 
+        # 4) Single-word / short title or short film (<30') includes year & warning
+        with patch("app.streaming._probe_url_status", return_value=(True, 200, "https://www.streaming-community.meme/")):
+            res_short = resolve_live_streaming_search("Amici", "Amici", year=1985, duration_min=20)
+        self.assertTrue(res_short["ok"])
+        self.assertEqual(res_short["query_used"], "Amici 1985")
+        self.assertEqual(res_short["search_url"], "https://www.streaming-community.meme/it/search?q=Amici%201985")
+        self.assertTrue(res_short["warning"])
+
+    def test_exact_title_and_year_matching_rejects_partial_hits(self) -> None:
+        from app.streaming import _extract_inertia_film_link, _extract_matching_film_link
+        import html as html_lib
+        import json
+
+        # HTML anchor: "Bigfoot e i suoi amici (1985)" must NOT match "Amici" (1985)
+        html_page = '<a href="/watch/bigfoot-e-i-suoi-amici-1985">Bigfoot e i suoi amici (1985)</a>'
+        self.assertIsNone(_extract_matching_film_link(html_page, "https://sc.example/", ["Amici"], year=1985))
+
+        # Wrong year must NOT match even if title is exact
+        html_wrong_year = '<a href="/watch/amici-1992">Amici (1992)</a>'
+        self.assertIsNone(_extract_matching_film_link(html_wrong_year, "https://sc.example/", ["Amici"], year=1985))
+
+        # Exact title + exact year matches
+        html_exact = '<a href="/watch/amici-1985">Amici (1985)</a>'
+        self.assertEqual(
+            _extract_matching_film_link(html_exact, "https://sc.example/", ["Amici"], year=1985),
+            "https://sc.example/watch/amici-1985",
+        )
+
+        # Inertia JSON: reject partial match and wrong year
+        payload = {
+            "props": {
+                "locale": "it",
+                "titles": [
+                    {"id": 1, "slug": "bigfoot-e-i-suoi-amici", "name": "Bigfoot e i suoi amici", "type": "movie", "release_date": "1985-05-01"},
+                    {"id": 2, "slug": "amici", "name": "Amici", "type": "movie", "release_date": "1992-01-01"},
+                ],
+            }
+        }
+        inertia_html = f'<div id="app" data-page="{html_lib.escape(json.dumps(payload), quote=True)}"></div>'
+        parsed, match_url = _extract_inertia_film_link(inertia_html, "https://sc.example/", ["Amici"], year=1985)
+        self.assertTrue(parsed)
+        self.assertIsNone(match_url)
+
 
 if __name__ == "__main__":
     unittest.main()
