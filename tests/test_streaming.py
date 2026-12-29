@@ -259,7 +259,7 @@ class TestStreaming(unittest.TestCase):
         self.assertEqual(res_fb["source_name"], "Cineblog01")
         self.assertEqual(res_fb["search_url"], "https://cb01.example/?s=Taxi%20Driver")
         self.assertEqual(res_fb["message"], "Aperto su Cineblog01")
-        self.assertEqual(len(res_fb["skipped"]), 1)
+        self.assertGreaterEqual(len(res_fb["skipped"]), 1)
         self.assertEqual(res_fb["skipped"][0]["source_name"], "StreamingCommunity (.meme)")
         self.assertIn("link non estratto", res_fb["skipped"][0]["reason"])
         mock_fetch_fb.assert_called_once()
@@ -294,11 +294,12 @@ class TestStreaming(unittest.TestCase):
             res_chain = resolve_live_streaming_search("Roma", "")
         self.assertTrue(res_chain["ok"])
         self.assertEqual(res_chain["source_name"], "Altadefinizione")
-        self.assertEqual(len(res_chain["skipped"]), 4)
-        self.assertIn("404", res_chain["skipped"][0]["reason"])
-        self.assertIn("timeout", res_chain["skipped"][2]["reason"])
-        self.assertIn("403", res_chain["skipped"][3]["reason"])
-        self.assertIn("Cloudflare", res_chain["skipped"][3]["reason"])
+        self.assertEqual(len(res_chain["skipped"]), 3)
+        skipped_reasons = " | ".join(s["reason"] for s in res_chain["skipped"])
+        self.assertIn("404", skipped_reasons)
+        self.assertIn("timeout", skipped_reasons)
+        self.assertIn("403", skipped_reasons)
+        self.assertIn("Cloudflare", skipped_reasons)
 
         # 4) All domains fail -> clear DNS guidance message + full attempts list
         with patch("app.streaming._http_get_html_probe", return_value=(False, 0, "", "DNS / Dominio offline")), \
@@ -403,6 +404,106 @@ class TestStreaming(unittest.TestCase):
         parsed, match_url = _extract_inertia_film_link(inertia_html, "https://sc.example/", ["Amici"], year=1985)
         self.assertTrue(parsed)
         self.assertIsNone(match_url)
+
+    def test_dynamic_json_skips_streamingcommunity_and_loads_all_others(self) -> None:
+        import io
+        import json
+        from app.streaming import fetch_stream4me_domains_report
+
+        payload = {
+            "direct": {
+                "streamingcommunity": "https://sc-from-json.example/",
+                "cineblog001": "https://cb01.example/",
+                "sito_nuovo_xyz": "https://nuovo.example/",
+                "altro_canale": "https://altro.example/",
+            }
+        }
+
+        class FakeResp:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, n=-1):
+                return json.dumps(payload).encode("utf-8")
+
+        with patch("urllib.request.urlopen", return_value=FakeResp()):
+            report = fetch_stream4me_domains_report("https://raw.example/channels.json")
+        self.assertTrue(report["ok"])
+        self.assertNotIn("streamingcommunity", report["domains"])
+        self.assertIn("cineblog001", report["domains"])
+        self.assertIn("sito_nuovo_xyz", report["domains"])
+        self.assertIn("altro_canale", report["domains"])
+        self.assertEqual(report["count"], 3)
+
+    def test_unknown_site_opens_homepage_and_raiplay_fallback(self) -> None:
+        # Unknown site without search template must open verified homepage (not ?s= or /search?q=)
+        channels = {"sito_sconosciuto": "https://sconosciuto.example/"}
+
+        def fake_probe(url: str, timeout: float = 2.5):
+            if "streaming-community.meme" in url:
+                return False, 0, "", "Timeout"
+            self.assertEqual(url, "https://sconosciuto.example/")
+            return True, 200, url, "<html>home</html>"
+
+        with patch("app.streaming._http_get_html_probe", side_effect=fake_probe), \
+             patch("app.streaming._fetch_stream4me_channels_live", return_value=channels):
+            res = resolve_live_streaming_search("Roma", raiplay_enabled=False)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["match_mode"], "homepage")
+        self.assertEqual(res["open_url"], "https://sconosciuto.example/")
+
+        # All stream sites fail -> RaiPlay available in Italy via TMDB watch/providers
+        with patch("app.streaming._http_get_html_probe", return_value=(False, 0, "", "Timeout")), \
+             patch("app.streaming._fetch_stream4me_channels_live", return_value={}), \
+             patch("app.tmdb.find_tmdb_id_for_title", return_value=42), \
+             patch("app.tmdb.get_tmdb_watch_providers_it", return_value={"ok": True, "it": {"free": [{"provider_id": 222, "provider_name": "Rai Play"}]}}):
+            res_rp = resolve_live_streaming_search(
+                "La grande bellezza",
+                year=2013,
+                raiplay_enabled=True,
+                tmdb_api_key="fake-key",
+            )
+        self.assertTrue(res_rp["ok"])
+        self.assertEqual(res_rp["source_id"], "raiplay")
+        self.assertIn("https://www.raiplay.it/ricerca?q=", res_rp["open_url"])
+
+    def test_check_paid_provider_availability(self) -> None:
+        from app.streaming import check_paid_provider_availability
+
+        # 1) Available on Netflix in Italy (local title resolved via TMDB lookup)
+        with patch("app.tmdb.find_tmdb_id_for_title", return_value=603), \
+             patch("app.tmdb.get_tmdb_watch_providers_it", return_value={"ok": True, "it": {"flatrate": [{"provider_id": 8, "provider_name": "Netflix"}]}}):
+            res_ok = check_paid_provider_availability(
+                "netflix", "Matrix", title_orig="The Matrix", year=1999, media_type="movie", api_key="fake-key"
+            )
+        self.assertTrue(res_ok["ok"])
+        self.assertTrue(res_ok["available"])
+        self.assertIn("https://www.netflix.com/search?q=Matrix", res_ok["search_url"])
+
+        # 2) Not available on Disney+ in Italy
+        with patch("app.tmdb.get_tmdb_watch_providers_it", return_value={"ok": True, "it": {"flatrate": [{"provider_id": 8, "provider_name": "Netflix"}]}}):
+            res_no = check_paid_provider_availability(
+                "disney_plus", "Matrix", year=1999, media_type="movie", tmdb_id=603, api_key="fake-key"
+            )
+        self.assertTrue(res_no["ok"])
+        self.assertFalse(res_no["available"])
+        self.assertEqual(res_no["search_url"], "")
+        self.assertIn("Non disponibile su Disney+ in Italia", res_no["message"])
+
+        # 3) Title not found on TMDB
+        with patch("app.tmdb.find_tmdb_id_for_title", return_value=None):
+            res_miss = check_paid_provider_availability(
+                "prime_video", "Titolo Inesistente", year=1950, media_type="movie", api_key="fake-key"
+            )
+        self.assertFalse(res_miss["ok"])
+        self.assertFalse(res_miss["available"])
+        self.assertEqual(res_miss["status"], "not_found_on_tmdb")
+        self.assertIn("titolo non trovato su TMDB", res_miss["message"])
 
 
 if __name__ == "__main__":

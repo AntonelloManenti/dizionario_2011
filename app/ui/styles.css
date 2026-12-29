@@ -141,6 +141,100 @@ body > * {
   border-width: 1px;
   margin-left: auto;
 }
+.btn-streaming-paid {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 1.5px solid #991b1b;
+  border-radius: 10px;
+  padding: 7px 12px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  background: #fdf8eb;
+  color: #991b1b;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.btn-streaming-paid:hover {
+  background: #991b1b;
+  color: #fdf8eb;
+  border-color: #7f1d1d;
+}
+.btn-streaming-paid:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+.btn-streaming-paid.btn-streaming-sm {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  border-width: 1px;
+}
+.streaming-actions-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.streaming-subsection {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1.5px solid var(--border-mid);
+  background: var(--surface-soft);
+  margin-bottom: 12px;
+}
+.streaming-subsection-title {
+  margin: 0 0 8px;
+  font-size: 0.94rem;
+  font-weight: 800;
+  color: var(--ink-teal-dark);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.streaming-domain-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 250px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.streaming-domain-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: #fdf8eb;
+  border: 1px solid var(--border-mid);
+  flex-wrap: wrap;
+}
+.streaming-subs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 8px;
+}
+.streaming-sub-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #fdf8eb;
+  border: 1.5px solid var(--border-mid);
+  color: var(--ink-teal-dark);
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.streaming-sub-chip:has(input:checked) {
+  border-color: var(--accent-primary);
+  background: #fef2f2;
+  color: #7f1d1d;
+}
 
 .brand {
   font-family: 'Amatic SC', 'Arial Narrow', cursive, sans-serif;

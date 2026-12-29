@@ -1174,3 +1174,118 @@ def search_tmdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
             api_limit_note = f"Nota API TMDB: recuperati {len(movie_items)} titoli su {total_movies_api} totali (limite paginazione esportazione: {max_pages} pagine)."
 
     return {"groups": groups, "api_limit_note": api_limit_note}
+
+
+def _norm_lookup_title(raw: str | None) -> str:
+    import re as _re
+    import unicodedata as _ud
+
+    txt = str(raw or "").strip().lower()
+    if not txt:
+        return ""
+    txt = _ud.normalize("NFKD", txt)
+    txt = "".join(ch for ch in txt if not _ud.combining(ch))
+    txt = _re.sub(r"[^a-z0-9]+", " ", txt)
+    return _re.sub(r"\s+", " ", txt).strip()
+
+
+def find_tmdb_id_for_title(
+    title_it: str,
+    title_orig: str = "",
+    year: int | str | None = None,
+    media_type: str = "movie",
+    api_key: str = "",
+) -> int | None:
+    """Resolve a reliable TMDB ID for a local title using /search/movie or /search/tv."""
+    key = (api_key or "").strip()
+    if not key:
+        return None
+    mtype = "tv" if str(media_type or "movie").strip().lower() == "tv" else "movie"
+    is_tv = mtype == "tv"
+    path = "/search/tv" if is_tv else "/search/movie"
+
+    queries: list[str] = []
+    for t in (title_it, title_orig):
+        cleaned = str(t or "").strip()
+        if cleaned and cleaned not in queries:
+            queries.append(cleaned)
+    if not queries:
+        return None
+
+    year_int: int | None = None
+    if year not in (None, ""):
+        try:
+            year_int = int(str(year).strip()[:4])
+        except ValueError:
+            year_int = None
+
+    norm_targets = [_norm_lookup_title(q) for q in queries if _norm_lookup_title(q)]
+    best_id: int | None = None
+    best_score = 0
+
+    for q in queries:
+        params: dict[str, Any] = {"query": q, "include_adult": "false", "page": 1}
+        if year_int is not None:
+            params["first_air_date_year" if is_tv else "year"] = year_int
+        try:
+            data = _tmdb_get(path, key, params)
+            results = data.get("results") or []
+            if not results and year_int is not None:
+                # Retry once without strict year filter to allow ±1 tolerance
+                params.pop("first_air_date_year" if is_tv else "year", None)
+                data = _tmdb_get(path, key, params)
+                results = data.get("results") or []
+        except Exception:
+            continue
+
+        for item in results[:10]:
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            cand_titles = [
+                _norm_lookup_title(item.get("name") if is_tv else item.get("title")),
+                _norm_lookup_title(item.get("original_name") if is_tv else item.get("original_title")),
+            ]
+            cand_titles = [c for c in cand_titles if c]
+            exact_title = any(nt in cand_titles for nt in norm_targets)
+            if not exact_title:
+                continue
+            cand_date = str((item.get("first_air_date") if is_tv else item.get("release_date")) or "")
+            cand_year = _extract_year(cand_date)
+            score = 10
+            if year_int is not None:
+                if cand_year is not None and cand_year == year_int:
+                    score += 5
+                elif cand_year is not None and abs(cand_year - year_int) <= 1:
+                    score += 3
+                elif cand_year is not None:
+                    # Reject mismatched year (> ±1)
+                    continue
+            if score > best_score:
+                best_score = score
+                best_id = int(item["id"])
+        if best_id is not None and best_score >= 15:
+            return best_id
+
+    return best_id
+
+
+def get_tmdb_watch_providers_it(
+    tmdb_id: int,
+    media_type: str = "movie",
+    api_key: str = "",
+) -> dict[str, Any]:
+    """Fetch TMDB watch/providers for Italy (results.IT)."""
+    key = (api_key or "").strip()
+    if not key:
+        return {"ok": False, "error": "API Key TMDB non configurata.", "it": {}}
+    mtype = "tv" if str(media_type or "movie").strip().lower() == "tv" else "movie"
+    url = f"{TMDB_API_BASE}/{mtype}/{int(tmdb_id)}/watch/providers?{urllib.parse.urlencode({'api_key': key})}"
+    try:
+        data = _http_get_json(url, timeout=6.0)
+        results = data.get("results") if isinstance(data, dict) else {}
+        it_data = results.get("IT") if isinstance(results, dict) and isinstance(results.get("IT"), dict) else {}
+        return {"ok": True, "tmdb_id": int(tmdb_id), "media_type": mtype, "it": it_data}
+    except WikiHttpError as exc:
+        return {"ok": False, "error": f"Errore TMDB (HTTP {exc.status}).", "it": {}}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "it": {}}

@@ -12,6 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any
 
@@ -19,12 +20,111 @@ from app.config import get_ssl_context
 
 DEFAULT_STREAMING_HUB_URL = "https://www.streaming-community.meme/"
 STREAM4ME_CHANNELS_URL = "https://raw.githubusercontent.com/Stream4me/addon/master/channels.json"
+STREAM4ME_PRIORITY_ORDER: tuple[str, ...] = (
+    "cineblog001",
+    "ilgeniodellostreaming_cam",
+    "altadefinizione01",
+)
+KNOWN_SOURCE_LABELS: dict[str, str] = {
+    "cineblog001": "Cineblog01",
+    "cb01": "CB01",
+    "ilgeniodellostreaming_cam": "IlGenioDelloStreaming",
+    "altadefinizione01": "Altadefinizione",
+    "altadefinizione": "Altadefinizione",
+    "guardaserie": "GuardaSerie",
+    "eurostreaming": "Eurostreaming",
+    "serietvsubita": "SerieTVSubITA",
+    "tantifilm": "TantiFilm",
+    "filmsenzalimiti": "FilmSenzaLimiti",
+    "casacinema": "CasaCinema",
+    "italiastreaming": "ItaliaStreaming",
+    "filmpolo": "FilmPolo",
+    "toonitalia": "ToonItalia",
+    "animesaturn": "AnimeSaturn",
+}
+KNOWN_SEARCH_PATHS: dict[str, str] = {
+    "streamingcommunity": "it/search?q={q}",
+    "cineblog001": "?s={q}",
+    "cb01": "?s={q}",
+    "ilgeniodellostreaming_cam": "?s={q}",
+    "altadefinizione01": "?s={q}",
+    "altadefinizione": "?s={q}",
+    "guardaserie": "?s={q}",
+    "eurostreaming": "?s={q}",
+    "serietvsubita": "?s={q}",
+    "tantifilm": "?s={q}",
+    "filmsenzalimiti": "?s={q}",
+    "casacinema": "?s={q}",
+    "italiastreaming": "?s={q}",
+    "filmpolo": "?s={q}",
+    "toonitalia": "?s={q}",
+    "animesaturn": "animelist?search={q}",
+}
 STREAM4ME_FALLBACK_ORDER: tuple[tuple[str, str, str], ...] = (
-    ("streamingcommunity", "StreamingCommunity", "it/search?q={q}"),
     ("cineblog001", "Cineblog01", "?s={q}"),
     ("ilgeniodellostreaming_cam", "IlGenioDelloStreaming", "?s={q}"),
     ("altadefinizione01", "Altadefinizione", "?s={q}"),
 )
+
+PAID_STREAMING_SERVICES: tuple[dict[str, Any], ...] = (
+    {
+        "key": "netflix",
+        "label": "Netflix",
+        "provider_ids": (8, 1796),
+        "provider_names": ("netflix",),
+        "search_url": "https://www.netflix.com/search?q={q}",
+    },
+    {
+        "key": "prime_video",
+        "label": "Amazon Prime Video",
+        "provider_ids": (119, 9, 10),
+        "provider_names": ("amazon prime video", "prime video"),
+        "search_url": "https://www.primevideo.com/search/ref=atv_nb_sr?phrase={q}",
+    },
+    {
+        "key": "disney_plus",
+        "label": "Disney+",
+        "provider_ids": (337,),
+        "provider_names": ("disney plus", "disney+"),
+        "search_url": "https://www.disneyplus.com/search?q={q}",
+    },
+    {
+        "key": "now_sky",
+        "label": "NOW / Sky",
+        "provider_ids": (39, 439, 29),
+        "provider_names": ("now tv", "now", "sky go", "sky"),
+        "search_url": "https://www.nowtv.it/ricerca?q={q}",
+    },
+    {
+        "key": "apple_tv_plus",
+        "label": "Apple TV+",
+        "provider_ids": (350, 2),
+        "provider_names": ("apple tv+", "apple tv plus"),
+        "search_url": "https://tv.apple.com/it/search?term={q}",
+    },
+    {
+        "key": "paramount_plus",
+        "label": "Paramount+",
+        "provider_ids": (531, 1853),
+        "provider_names": ("paramount+", "paramount plus"),
+        "search_url": "https://www.paramountplus.com/it/search/?q={q}",
+    },
+    {
+        "key": "mubi",
+        "label": "MUBI",
+        "provider_ids": (11,),
+        "provider_names": ("mubi",),
+        "search_url": "https://mubi.com/it/search/films?query={q}",
+    },
+    {
+        "key": "infinity_plus",
+        "label": "Infinity+",
+        "provider_ids": (110, 359),
+        "provider_names": ("infinity+", "infinity", "mediaset infinity"),
+        "search_url": "https://mediasetinfinity.mediaset.it/search/{q}",
+    },
+)
+PAID_STREAMING_MAP: dict[str, dict[str, Any]] = {s["key"]: s for s in PAID_STREAMING_SERVICES}
 _DOMAIN_CACHE: dict[str, tuple[float, str]] = {}
 _DOMAIN_CACHE_TTL_SEC = 2700.0  # 45 minutes
 _BROWSER_UA = (
@@ -712,7 +812,30 @@ def _format_attempt_reason(status_code: int, raw_err: str, timeout_sec: float = 
     return "errore di rete / possibile blocco DNS dell'operatore"
 
 
-def _http_get_html_probe(url: str, timeout: float = 3.5) -> tuple[bool, int, str, str]:
+def _is_cf_challenge_html(page_html: str) -> bool:
+    if not page_html:
+        return False
+    sample = page_html[:8192].lower()
+    markers = (
+        "just a moment...",
+        "cf-browser-verification",
+        "__cf_chl_opt",
+        "/cdn-cgi/challenge-platform/",
+        "attention required! | cloudflare",
+        "verify you are human",
+    )
+    return any(m in sample for m in markers)
+
+
+def _human_source_label(key: str) -> str:
+    low = str(key or "").strip().lower()
+    if low in KNOWN_SOURCE_LABELS:
+        return KNOWN_SOURCE_LABELS[low]
+    cleaned = re.sub(r"[_-]+", " ", str(key or "").strip())
+    return cleaned.title() if cleaned else "Sito streaming"
+
+
+def _http_get_html_probe(url: str, timeout: float = 3.0) -> tuple[bool, int, str, str]:
     """Fetch HTML live (no cache) following redirects. Returns (ok, status_code, final_url, body_or_err)."""
     req = urllib.request.Request(
         url,
@@ -730,9 +853,11 @@ def _http_get_html_probe(url: str, timeout: float = 3.5) -> tuple[bool, int, str
             status = int(getattr(resp, "status", 200))
             final_url = str(resp.geturl() or url)
             body = resp.read(512 * 1024).decode("utf-8", errors="replace")
-            if status < 400:
-                return True, status, final_url, body
-            return False, status, final_url, f"HTTP {status}"
+            if status >= 400:
+                return False, status, final_url, f"HTTP {status}"
+            if _is_cf_challenge_html(body):
+                return False, 403, final_url, "HTTP 403 Cloudflare"
+            return True, status, final_url, body
     except urllib.error.HTTPError as exc:
         code = int(getattr(exc, "code", 0) or 0)
         final_url = str(exc.geturl() or url)
@@ -810,11 +935,11 @@ def fetch_stream4me_domains_report(
     channels_url: str = STREAM4ME_CHANNELS_URL,
     timeout: float = 5.0,
 ) -> dict[str, Any]:
-    """Fetch remote channels.json live (no cache) and return the 4 ordered direct domains or error details."""
+    """Fetch remote channels.json live (no cache) and return ALL direct domains except streamingcommunity."""
     base_url = str(channels_url or STREAM4ME_CHANNELS_URL).strip() or STREAM4ME_CHANNELS_URL
     ok_u, cleaned_or_err = validate_streaming_url(base_url)
     if not ok_u:
-        return {"ok": False, "domains": {}, "error": cleaned_or_err}
+        return {"ok": False, "domains": {}, "labels": {}, "error": cleaned_or_err}
     sep = "&" if "?" in cleaned_or_err else "?"
     ts = int(time.time() * 1000)
     url = f"{cleaned_or_err}{sep}t={ts}"
@@ -832,26 +957,46 @@ def fetch_stream4me_domains_report(
         with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:
             status = int(getattr(resp, "status", 200))
             if status >= 400:
-                return {"ok": False, "domains": {}, "error": _format_attempt_reason(status, f"HTTP {status}", timeout)}
+                return {"ok": False, "domains": {}, "labels": {}, "error": _format_attempt_reason(status, f"HTTP {status}", timeout)}
             raw = resp.read(512 * 1024).decode("utf-8", errors="replace")
             data = json.loads(raw)
             direct = data.get("direct")
             if not isinstance(direct, dict):
-                return {"ok": False, "domains": {}, "error": "Oggetto 'direct' mancante nel JSON."}
-            domains = {key: str(direct.get(key) or "").strip() for key, _, _ in STREAM4ME_FALLBACK_ORDER}
+                return {"ok": False, "domains": {}, "labels": {}, "error": "Oggetto 'direct' mancante nel JSON."}
+            domains: dict[str, str] = {}
+            labels: dict[str, str] = {}
+            # First add priority known keys (excluding streamingcommunity, managed via .meme)
+            for key in STREAM4ME_PRIORITY_ORDER:
+                if key in direct:
+                    val = str(direct.get(key) or "").strip()
+                    if val:
+                        domains[key] = val
+                        labels[key] = _human_source_label(key)
+            # Then dynamically add ALL other keys present in "direct" (excluding streamingcommunity)
+            for raw_k, raw_v in direct.items():
+                key = str(raw_k or "").strip()
+                if not key or key.lower() == "streamingcommunity" or key in domains:
+                    continue
+                val = str(raw_v or "").strip()
+                if not val:
+                    continue
+                domains[key] = val
+                labels[key] = _human_source_label(key)
             return {
                 "ok": True,
                 "channels_url": cleaned_or_err,
                 "domains": domains,
-                "message": "Domini aggiornati correttamente.",
+                "labels": labels,
+                "count": len(domains),
+                "message": f"Domini aggiornati correttamente ({len(domains)} siti rilevati, escluso StreamingCommunity).",
             }
     except urllib.error.HTTPError as exc:
         code = int(getattr(exc, "code", 0) or 0)
-        return {"ok": False, "domains": {}, "error": _format_attempt_reason(code, _classify_net_error(exc), timeout)}
+        return {"ok": False, "domains": {}, "labels": {}, "error": _format_attempt_reason(code, _classify_net_error(exc), timeout)}
     except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
-        return {"ok": False, "domains": {}, "error": _format_attempt_reason(0, _classify_net_error(exc), timeout)}
+        return {"ok": False, "domains": {}, "labels": {}, "error": _format_attempt_reason(0, _classify_net_error(exc), timeout)}
     except (ValueError, TypeError):
-        return {"ok": False, "domains": {}, "error": "JSON remoto non valido."}
+        return {"ok": False, "domains": {}, "labels": {}, "error": "JSON remoto non valido."}
 
 
 _LEADING_ARTICLES = ("il", "lo", "la", "i", "gli", "le", "un", "uno", "una", "l", "the", "a", "an")
@@ -1002,6 +1147,163 @@ def _resolve_direct_streaming_url(
     return None, "Più titoli trovati per questo nome: apro la pagina dei risultati."
 
 
+def _match_tmdb_provider_entry(it_data: dict[str, Any], provider_ids: tuple[int, ...], provider_names: tuple[str, ...]) -> bool:
+    """Check if any IT watch/provider entry matches flatrate, free, or ads."""
+    if not isinstance(it_data, dict):
+        return False
+    for bucket in ("flatrate", "free", "ads"):
+        entries = it_data.get(bucket)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            pid = entry.get("provider_id")
+            if isinstance(pid, int) and pid in provider_ids:
+                return True
+            pname = str(entry.get("provider_name") or "").strip().lower()
+            if pname and any(tok in pname for tok in provider_names):
+                return True
+    return False
+
+
+def check_raiplay_availability(
+    title_it: str,
+    title_orig: str = "",
+    year: int | str | None = None,
+    media_type: str = "movie",
+    tmdb_id: int | str | None = None,
+    api_key: str = "",
+) -> dict[str, Any]:
+    """Check RaiPlay availability in Italy via TMDB watch/providers."""
+    key = (api_key or "").strip()
+    if not key:
+        return {"ok": False, "available": False, "url": ""}
+    from app.tmdb import find_tmdb_id_for_title, get_tmdb_watch_providers_it
+
+    resolved_id: int | None = None
+    if tmdb_id not in (None, ""):
+        try:
+            resolved_id = int(str(tmdb_id).strip())
+        except ValueError:
+            resolved_id = None
+    if resolved_id is None:
+        resolved_id = find_tmdb_id_for_title(
+            title_it, title_orig=title_orig, year=year, media_type=media_type, api_key=key
+        )
+    if resolved_id is None:
+        return {"ok": False, "available": False, "url": ""}
+
+    prov = get_tmdb_watch_providers_it(resolved_id, media_type=media_type, api_key=key)
+    if not prov.get("ok"):
+        return {"ok": False, "available": False, "url": ""}
+    it_data = prov.get("it") or {}
+    available = _match_tmdb_provider_entry(it_data, (222,), ("rai play", "raiplay"))
+    q = str(title_it or title_orig or "").strip()
+    encoded = urllib.parse.quote(q, safe="")
+    url = f"https://www.raiplay.it/ricerca?q={encoded}" if (available and encoded) else ""
+    return {
+        "ok": True,
+        "available": available,
+        "tmdb_id": resolved_id,
+        "url": url,
+    }
+
+
+def check_paid_provider_availability(
+    service_key: str,
+    title_it: str,
+    title_orig: str = "",
+    year: int | str | None = None,
+    media_type: str = "movie",
+    tmdb_id: int | str | None = None,
+    api_key: str = "",
+) -> dict[str, Any]:
+    """Verify if a film/series is available in Italy on the selected paid streaming subscription."""
+    svc = PAID_STREAMING_MAP.get(str(service_key or "").strip().lower())
+    if not svc:
+        return {
+            "ok": False,
+            "available": False,
+            "service_key": str(service_key or ""),
+            "message": "Servizio streaming non riconosciuto.",
+        }
+    label = svc["label"]
+    key = (api_key or "").strip()
+    if not key:
+        return {
+            "ok": False,
+            "available": False,
+            "status": "missing_key",
+            "service_key": svc["key"],
+            "service_label": label,
+            "message": "API Key TMDB non configurata: impossibile verificare la disponibilità.",
+        }
+
+    from app.tmdb import find_tmdb_id_for_title, get_tmdb_watch_providers_it
+
+    resolved_id: int | None = None
+    if tmdb_id not in (None, ""):
+        try:
+            resolved_id = int(str(tmdb_id).strip())
+        except ValueError:
+            resolved_id = None
+    if resolved_id is None:
+        resolved_id = find_tmdb_id_for_title(
+            title_it, title_orig=title_orig, year=year, media_type=media_type, api_key=key
+        )
+    if resolved_id is None:
+        return {
+            "ok": False,
+            "available": False,
+            "status": "not_found_on_tmdb",
+            "service_key": svc["key"],
+            "service_label": label,
+            "message": "Impossibile verificare la disponibilità: titolo non trovato su TMDB.",
+        }
+
+    prov = get_tmdb_watch_providers_it(resolved_id, media_type=media_type, api_key=key)
+    if not prov.get("ok"):
+        return {
+            "ok": False,
+            "available": False,
+            "status": "tmdb_error",
+            "service_key": svc["key"],
+            "service_label": label,
+            "tmdb_id": resolved_id,
+            "message": prov.get("error") or "Errore durante la verifica su TMDB.",
+        }
+
+    it_data = prov.get("it") or {}
+    available = _match_tmdb_provider_entry(it_data, svc["provider_ids"], svc["provider_names"])
+    if not available:
+        return {
+            "ok": True,
+            "available": False,
+            "status": "not_available",
+            "service_key": svc["key"],
+            "service_label": label,
+            "tmdb_id": resolved_id,
+            "search_url": "",
+            "message": f"Non disponibile su {label} in Italia",
+        }
+
+    q = str(title_it or title_orig or "").strip()
+    encoded = urllib.parse.quote(q, safe="")
+    search_url = svc["search_url"].format(q=encoded)
+    return {
+        "ok": True,
+        "available": True,
+        "status": "available",
+        "service_key": svc["key"],
+        "service_label": label,
+        "tmdb_id": resolved_id,
+        "search_url": search_url,
+        "open_url": search_url,
+        "message": f"Disponibile su {label} in Italia — apro la ricerca.",
+    }
+
+
 def resolve_live_streaming_search(
     title_it: str,
     title_orig: str = "",
@@ -1012,12 +1314,18 @@ def resolve_live_streaming_search(
     channels_url: str | None = None,
     fallback_enabled: bool = True,
     fallback_domains: dict[str, str] | None = None,
-    timeout: float = 3.0,
-    hub_timeout: float = 3.5,
+    enabled_domains: dict[str, bool] | None = None,
+    raiplay_enabled: bool = True,
+    tmdb_api_key: str = "",
+    tmdb_id: int | str | None = None,
+    media_type: str = "movie",
+    timeout: float = 2.5,
+    hub_timeout: float = 3.0,
     channels_timeout: float = 4.0,
+    batch_size: int = 4,
     progress_cb: Any = None,
 ) -> dict[str, Any]:
-    """Resolve a live streaming search URL: extract real domain from .meme, else Stream4Me fallback."""
+    """Resolve a live streaming search URL: .meme bridge -> parallel JSON batches -> optional RaiPlay."""
     base_title = str(title_it or "").strip() or str(title_orig or "").strip()
     year_int: int | None = None
     if year not in (None, ""):
@@ -1065,6 +1373,25 @@ def resolve_live_streaming_search(
                 "url": url,
             }
         )
+
+    # Optional RaiPlay check in Italy (when enabled & TMDB key is configured)
+    def _maybe_check_raiplay() -> tuple[bool, str]:
+        if not raiplay_enabled or not str(tmdb_api_key or "").strip():
+            return False, ""
+        try:
+            rp = check_raiplay_availability(
+                title_it,
+                title_orig=title_orig,
+                year=year_int,
+                media_type=media_type,
+                tmdb_id=tmdb_id,
+                api_key=tmdb_api_key,
+            )
+            if rp.get("available") and rp.get("url"):
+                return True, str(rp["url"])
+        except Exception:
+            pass
+        return False, ""
 
     # 1. Primary bridge page (configured in Impostazioni -> Gestione streaming)
     #    NEVER append /it/search?q=... directly to the .meme domain.
@@ -1141,6 +1468,7 @@ def resolve_live_streaming_search(
                             if direct_url
                             else "Ricerca aperta su StreamingCommunity"
                         )
+                        rp_avail, rp_url = _maybe_check_raiplay()
                         return {
                             "ok": True,
                             "status": "ok",
@@ -1156,6 +1484,8 @@ def resolve_live_streaming_search(
                             "query_used": query_title,
                             "warning": warning,
                             "message": msg,
+                            "raiplay_available": rp_avail,
+                            "raiplay_url": rp_url,
                             "skipped": [],
                             "attempts": [
                                 {
@@ -1178,55 +1508,116 @@ def resolve_live_streaming_search(
                     if real_origin:
                         failed_origins.add(real_origin)
 
-    # 2. Live no-cache fallback via Stream4Me channels.json (if enabled in settings)
+    # 2. Live no-cache fallback via Stream4Me channels.json (parallel batches of 3-4)
+    #    Skips "streamingcommunity" (managed separately via .meme).
     if fallback_enabled:
         active_channels_url = str(channels_url or "").strip() or STREAM4ME_CHANNELS_URL
         try:
             direct = _fetch_stream4me_channels_live(timeout=channels_timeout, channels_url=active_channels_url)
         except TypeError:
-            # Backward-compatibility for unit tests mocking _fetch_stream4me_channels_live(timeout=...)
             direct = _fetch_stream4me_channels_live(timeout=channels_timeout)
         overrides = fallback_domains if isinstance(fallback_domains, dict) else {}
+        enabled_map = enabled_domains if isinstance(enabled_domains, dict) else {}
         target_titles_fb = [t for t in (str(title_it or "").strip(), str(title_orig or "").strip()) if t]
-        for key, label, path_tmpl in STREAM4ME_FALLBACK_ORDER:
+
+        # Build ordered candidate list: priority keys first, then all remaining keys from JSON/overrides
+        ordered_keys: list[str] = []
+        for k in STREAM4ME_PRIORITY_ORDER:
+            if k not in ordered_keys:
+                ordered_keys.append(k)
+        for src_dict in (overrides, direct):
+            for raw_k in src_dict.keys():
+                k = str(raw_k or "").strip()
+                if not k or k.lower() == "streamingcommunity" or k in ordered_keys:
+                    continue
+                ordered_keys.append(k)
+
+        candidates: list[dict[str, str]] = []
+        seen_origins: set[str] = set(failed_origins)
+        for key in ordered_keys:
+            if key.lower() == "streamingcommunity":
+                continue
+            if enabled_map.get(key, True) is False:
+                continue
             candidate_raw = str(overrides.get(key) or "").strip() or str(direct.get(key) or "").strip()
             if not candidate_raw:
                 continue
             candidate_base = _normalize_base_url(candidate_raw)
-            if not candidate_base:
-                continue
-            if _is_meme_hub_url(candidate_base):
-                # Never append search path directly to the .meme bridge page
+            if not candidate_base or _is_meme_hub_url(candidate_base):
                 continue
             cand_origin = _canonical_origin_key(candidate_base)
-            if not cand_origin or cand_origin in failed_origins:
+            if not cand_origin or cand_origin in seen_origins:
                 continue
+            seen_origins.add(cand_origin)
+            label = _human_source_label(key)
+            path_tmpl = KNOWN_SEARCH_PATHS.get(key.lower(), "")
+            probe_url = _build_streaming_search_url(candidate_base, query_title, path_tmpl) if path_tmpl else candidate_base
+            candidates.append(
+                {
+                    "key": key,
+                    "label": label,
+                    "base_url": candidate_base,
+                    "probe_url": probe_url,
+                    "has_search_tmpl": "1" if path_tmpl else "",
+                }
+            )
+
+        def _probe_candidate(cand: dict[str, str]) -> tuple[dict[str, str], bool, int, str, str]:
+            ok_c, code_c, res_c, body_c = _http_get_html_probe(cand["probe_url"], timeout=timeout)
+            return cand, ok_c, code_c, res_c, body_c
+
+        step = max(1, min(4, int(batch_size or 4)))
+        for idx in range(0, len(candidates), step):
+            batch = candidates[idx : idx + step]
+            names_msg = ", ".join(c["label"] for c in batch)
             _emit(
                 {
                     "event": "trying",
-                    "source_id": key,
-                    "source_name": label,
-                    "message": f"Ricerca su {label}...",
+                    "source_id": batch[0]["key"],
+                    "source_name": batch[0]["label"],
+                    "message": f"Verifica in parallelo: {names_msg}..." if len(batch) > 1 else f"Ricerca su {names_msg}...",
                 }
             )
-            search_url = _build_streaming_search_url(candidate_base, query_title, path_tmpl)
-            ok_cand, c_code, cand_res, cand_body = _http_get_html_probe(search_url, timeout=timeout)
-            if ok_cand:
-                final_search_url = (
+            with ThreadPoolExecutor(max_workers=len(batch)) as pool:
+                batch_results = list(pool.map(_probe_candidate, batch))
+
+            winner = None
+            for cand, ok_cand, c_code, cand_res, cand_body in batch_results:
+                if ok_cand and winner is None:
+                    winner = (cand, c_code, cand_res, cand_body)
+                elif not ok_cand:
+                    reason = _format_attempt_reason(c_code, cand_body, timeout)
+                    _record_failure(cand["key"], cand["label"], reason, c_code, cand["probe_url"])
+                    failed_origins.add(_canonical_origin_key(cand["base_url"]))
+
+            if winner is not None:
+                cand, c_code, cand_res, cand_body = winner
+                key = cand["key"]
+                label = cand["label"]
+                candidate_base = cand["base_url"]
+                final_url = (
                     cand_res
                     if isinstance(cand_res, str)
                     and cand_res.startswith(("http://", "https://"))
                     and not _is_meme_hub_url(cand_res)
-                    else search_url
+                    else cand["probe_url"]
                 )
-                active_base = _normalize_base_url(final_search_url) or candidate_base
-                direct_url, ambiguity_notice = _resolve_direct_streaming_url(
-                    cand_body, final_search_url, target_titles_fb, year=year_int
-                )
-                open_url = direct_url or final_search_url
-                match_mode = "direct" if direct_url else "search"
+                active_base = _normalize_base_url(final_url) or candidate_base
+                if cand["has_search_tmpl"]:
+                    direct_url, ambiguity_notice = _resolve_direct_streaming_url(
+                        cand_body, final_url, target_titles_fb, year=year_int
+                    )
+                    open_url = direct_url or final_url
+                    match_mode = "direct" if direct_url else "search"
+                    msg = f"Aperto direttamente su {label}" if direct_url else f"Aperto su {label}"
+                else:
+                    direct_url = None
+                    ambiguity_notice = "Percorso di ricerca non noto per questo sito: apro la homepage verificata."
+                    open_url = active_base
+                    match_mode = "homepage"
+                    msg = f"Aperto su {label} (homepage)"
                 skipped = [a for a in attempts if not a.get("ok")]
-                msg = f"Aperto direttamente su {label}" if direct_url else f"Aperto su {label}"
+                rp_avail, rp_url = _maybe_check_raiplay()
                 return {
                     "ok": True,
                     "status": "fallback",
@@ -1234,7 +1625,7 @@ def resolve_live_streaming_search(
                     "source_id": key,
                     "source_name": label,
                     "base_url": active_base,
-                    "search_url": final_search_url,
+                    "search_url": open_url,
                     "direct_url": direct_url or "",
                     "open_url": open_url,
                     "match_mode": match_mode,
@@ -1242,6 +1633,8 @@ def resolve_live_streaming_search(
                     "query_used": query_title,
                     "warning": warning,
                     "message": msg,
+                    "raiplay_available": rp_avail,
+                    "raiplay_url": rp_url,
                     "skipped": skipped,
                     "attempts": [
                         *attempts,
@@ -1255,11 +1648,42 @@ def resolve_live_streaming_search(
                         },
                     ],
                 }
-            reason = _format_attempt_reason(c_code, cand_body, timeout)
-            _record_failure(key, label, reason, c_code, search_url)
-            failed_origins.add(cand_origin)
 
-    # 3. No streaming domain reachable
+    # 3. Last resort: check RaiPlay if enabled and no other site worked
+    rp_avail, rp_url = _maybe_check_raiplay()
+    if rp_avail and rp_url:
+        return {
+            "ok": True,
+            "status": "fallback",
+            "fallback": True,
+            "source_id": "raiplay",
+            "source_name": "RaiPlay",
+            "base_url": "https://www.raiplay.it/",
+            "search_url": rp_url,
+            "direct_url": "",
+            "open_url": rp_url,
+            "match_mode": "search",
+            "ambiguity_notice": "",
+            "query_used": query_title,
+            "warning": warning,
+            "message": "Disponibile su RaiPlay in Italia",
+            "raiplay_available": True,
+            "raiplay_url": rp_url,
+            "skipped": list(attempts),
+            "attempts": [
+                *attempts,
+                {
+                    "source_id": "raiplay",
+                    "source_name": "RaiPlay",
+                    "ok": True,
+                    "status_code": 200,
+                    "reason": "",
+                    "url": rp_url,
+                },
+            ],
+        }
+
+    # 4. No streaming domain reachable
     return {
         "ok": False,
         "status": "unreachable",

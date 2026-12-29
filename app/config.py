@@ -64,11 +64,22 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "streaming_hub_url": "https://www.streaming-community.meme/",
     "streaming_channels_url": "https://raw.githubusercontent.com/Stream4me/addon/master/channels.json",
     "streaming_fallback_enabled": True,
+    "streaming_raiplay_enabled": True,
     "streaming_fallback_domains": {
-        "streamingcommunity": "",
         "cineblog001": "",
         "ilgeniodellostreaming_cam": "",
         "altadefinizione01": "",
+    },
+    "streaming_enabled_domains": {},
+    "streaming_paid_subscriptions": {
+        "netflix": False,
+        "prime_video": False,
+        "disney_plus": False,
+        "now_sky": False,
+        "apple_tv_plus": False,
+        "paramount_plus": False,
+        "mubi": False,
+        "infinity_plus": False,
     },
     "streaming_sources": [
         {
