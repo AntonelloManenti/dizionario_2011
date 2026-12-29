@@ -801,6 +801,154 @@ def _fetch_stream4me_channels_live(timeout: float = 4.0) -> dict[str, str]:
     return {}
 
 
+_LEADING_ARTICLES = ("il", "lo", "la", "i", "gli", "le", "un", "uno", "una", "l", "the", "a", "an")
+
+
+def _strip_leading_article(norm_title: str) -> str:
+    parts = norm_title.split()
+    if len(parts) > 1 and parts[0] in _LEADING_ARTICLES:
+        return " ".join(parts[1:])
+    return norm_title
+
+
+def _titles_match_exact(norm_a: str, norm_b: str) -> bool:
+    if not norm_a or not norm_b:
+        return False
+    if norm_a == norm_b:
+        return True
+    return _strip_leading_article(norm_a) == _strip_leading_article(norm_b)
+
+
+def _extract_streaming_candidates(page_html: str, base_url: str) -> list[dict[str, Any]]:
+    """Extract normalized streaming search result candidates from Inertia JSON or HTML anchors."""
+    if not page_html:
+        return []
+
+    # 1. StreamingCommunity Inertia JSON (data-page)
+    if "data-page=" in page_html:
+        m = re.search(r'data-page="([^"]+)"', page_html) or re.search(r"data-page='([^']+)'", page_html)
+        if m:
+            try:
+                data = json.loads(html.unescape(m.group(1)))
+                props = data.get("props") if isinstance(data, dict) else None
+                if isinstance(props, dict) and isinstance(props.get("titles"), list):
+                    locale = str(props.get("locale") or "it").strip("/") or "it"
+                    out: list[dict[str, Any]] = []
+                    for item in props["titles"]:
+                        if not isinstance(item, dict):
+                            continue
+                        tid = item.get("id")
+                        slug = str(item.get("slug") or "").strip()
+                        if not tid or not slug:
+                            continue
+                        name = str(item.get("name") or item.get("title") or "").strip()
+                        date_blob = " ".join(
+                            str(item.get(k) or "") for k in ("last_air_date", "release_date", "first_air_date", "year")
+                        )
+                        years = [int(y) for y in re.findall(r"\b(?:19|20)\d{2}\b", date_blob)]
+                        out.append(
+                            {
+                                "url": urllib.parse.urljoin(base_url, f"/{locale}/titles/{tid}-{slug}"),
+                                "norm_name": _norm_stream_title(name),
+                                "norm_slug": _norm_stream_title(slug.replace("-", " ").replace("_", " ")),
+                                "years": years,
+                            }
+                        )
+                    return out
+            except (ValueError, TypeError):
+                pass
+
+    # 2. Generic HTML anchors fallback
+    anchor_re = re.compile(r"<a\b[^>]*href\s*=\s*['\"]([^'\"]+)['\"][^>]*>(.*?)</a>", re.IGNORECASE | re.DOTALL)
+    seen_urls: set[str] = set()
+    out_html: list[dict[str, Any]] = []
+    for m in anchor_re.finditer(page_html):
+        raw_href = html.unescape(m.group(1)).strip()
+        if not raw_href or raw_href.startswith(("#", "javascript:", "mailto:")):
+            continue
+        abs_url = urllib.parse.urljoin(base_url, raw_href)
+        parsed = urllib.parse.urlparse(abs_url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            continue
+        if any(skip in parsed.path.lower() for skip in ("/search", "/login", "/register", "/browse", "/tag/", "/category/", "/genere/")):
+            continue
+        if abs_url in seen_urls:
+            continue
+        label_txt = re.sub(r"<[^>]+>", " ", html.unescape(m.group(2)))
+        norm_label = _norm_stream_title(label_txt)
+        norm_label_no_year = re.sub(r"\s+\b(?:19|20)\d{2}\b$", "", norm_label).strip()
+        norm_slug_only = _norm_stream_title(parsed.path.rstrip("/").split("/")[-1].replace("-", " ").replace("_", " "))
+        norm_slug_no_year = re.sub(r"\s+\b(?:19|20)\d{2}\b$", "", norm_slug_only).strip()
+        if not norm_label_no_year and not norm_slug_no_year:
+            continue
+        years = [int(y) for y in re.findall(r"\b(?:19|20)\d{2}\b", f"{label_txt} {parsed.path}")]
+        seen_urls.add(abs_url)
+        out_html.append(
+            {
+                "url": abs_url,
+                "norm_name": norm_label_no_year,
+                "norm_slug": norm_slug_no_year,
+                "years": years,
+            }
+        )
+    return out_html
+
+
+def _resolve_direct_streaming_url(
+    page_html: str,
+    search_url: str,
+    target_titles: list[str],
+    year: int | None = None,
+) -> tuple[str | None, str]:
+    """Return (direct_url, ambiguity_notice). Only opens directly on an unambiguous exact match."""
+    norm_targets = [_norm_stream_title(t) for t in target_titles if _norm_stream_title(t)]
+    if not norm_targets or not page_html:
+        return None, ""
+
+    candidates = _extract_streaming_candidates(page_html, search_url)
+    if not candidates:
+        return None, ""
+
+    exact_matches: list[dict[str, Any]] = []
+    seen_match_urls: set[str] = set()
+    for cand in candidates:
+        c_name = cand.get("norm_name") or ""
+        c_slug = cand.get("norm_slug") or ""
+        if any(_titles_match_exact(nt, c_name) or _titles_match_exact(nt, c_slug) for nt in norm_targets):
+            if cand["url"] not in seen_match_urls:
+                seen_match_urls.add(cand["url"])
+                exact_matches.append(cand)
+
+    if not exact_matches:
+        return None, "Nessuna corrispondenza esatta trovata: apro la pagina dei risultati."
+
+    def _year_ok(cand: dict[str, Any]) -> bool:
+        if year is None:
+            return True
+        c_years = cand.get("years") or []
+        if not c_years:
+            return True
+        return any(abs(y - year) <= 1 for y in c_years)
+
+    # Rule 2a: single exact title match (year within ±1 if present)
+    if len(exact_matches) == 1:
+        if _year_ok(exact_matches[0]):
+            return exact_matches[0]["url"], ""
+        return None, "Più titoli trovati per questo nome: apro la pagina dei risultati."
+
+    # Rule 2b: multi-word title with unique exact title + year (±1) match
+    is_multi_word = any(len(nt.split()) > 1 for nt in norm_targets)
+    if is_multi_word and year is not None:
+        year_matches = [
+            c for c in exact_matches
+            if (c.get("years") or []) and any(abs(y - year) <= 1 for y in c["years"])
+        ]
+        if len(year_matches) == 1:
+            return year_matches[0]["url"], ""
+
+    return None, "Più titoli trovati per questo nome: apro la pagina dei risultati."
+
+
 def resolve_live_streaming_search(
     title_it: str,
     title_orig: str = "",
@@ -916,7 +1064,7 @@ def resolve_live_streaming_search(
                         failed_origins.add(primary_key)
                 else:
                     search_url = _build_streaming_search_url(real_base, query_title, "it/search?q={q}")
-                    ok_search, s_code, s_res = _probe_url_status(search_url, timeout=timeout)
+                    ok_search, s_code, s_res, s_body = _http_get_html_probe(search_url, timeout=timeout)
                     if ok_search:
                         final_search_url = (
                             s_res
@@ -924,6 +1072,17 @@ def resolve_live_streaming_search(
                             and s_res.startswith(("http://", "https://"))
                             and not _is_meme_hub_url(s_res)
                             else search_url
+                        )
+                        target_titles = [t for t in (str(title_it or "").strip(), str(title_orig or "").strip()) if t]
+                        direct_url, ambiguity_notice = _resolve_direct_streaming_url(
+                            s_body, final_search_url, target_titles, year=year_int
+                        )
+                        open_url = direct_url or final_search_url
+                        match_mode = "direct" if direct_url else "search"
+                        msg = (
+                            "Aperto direttamente su StreamingCommunity"
+                            if direct_url
+                            else "Ricerca aperta su StreamingCommunity"
                         )
                         return {
                             "ok": True,
@@ -933,9 +1092,13 @@ def resolve_live_streaming_search(
                             "source_name": "StreamingCommunity",
                             "base_url": _normalize_base_url(final_search_url) or real_base,
                             "search_url": final_search_url,
+                            "direct_url": direct_url or "",
+                            "open_url": open_url,
+                            "match_mode": match_mode,
+                            "ambiguity_notice": ambiguity_notice,
                             "query_used": query_title,
                             "warning": warning,
-                            "message": "Ricerca aperta su StreamingCommunity",
+                            "message": msg,
                             "skipped": [],
                             "attempts": [
                                 {
@@ -944,11 +1107,11 @@ def resolve_live_streaming_search(
                                     "ok": True,
                                     "status_code": s_code,
                                     "reason": "",
-                                    "url": final_search_url,
+                                    "url": open_url,
                                 }
                             ],
                         }
-                    reason = _format_attempt_reason(s_code, s_res, timeout)
+                    reason = _format_attempt_reason(s_code, s_body, timeout)
                     _record_failure("streamingcommunity", "StreamingCommunity (.meme)", reason, s_code, search_url)
                     if primary_key:
                         failed_origins.add(primary_key)
@@ -960,6 +1123,7 @@ def resolve_live_streaming_search(
 
     # 2. Live no-cache fallback via Stream4Me channels.json
     direct = _fetch_stream4me_channels_live(timeout=channels_timeout)
+    target_titles_fb = [t for t in (str(title_it or "").strip(), str(title_orig or "").strip()) if t]
     for key, label, path_tmpl in STREAM4ME_FALLBACK_ORDER:
         candidate_raw = str(direct.get(key) or "").strip()
         if not candidate_raw:
@@ -982,7 +1146,7 @@ def resolve_live_streaming_search(
             }
         )
         search_url = _build_streaming_search_url(candidate_base, query_title, path_tmpl)
-        ok_cand, c_code, cand_res = _probe_url_status(search_url, timeout=timeout)
+        ok_cand, c_code, cand_res, cand_body = _http_get_html_probe(search_url, timeout=timeout)
         if ok_cand:
             final_search_url = (
                 cand_res
@@ -992,7 +1156,13 @@ def resolve_live_streaming_search(
                 else search_url
             )
             active_base = _normalize_base_url(final_search_url) or candidate_base
+            direct_url, ambiguity_notice = _resolve_direct_streaming_url(
+                cand_body, final_search_url, target_titles_fb, year=year_int
+            )
+            open_url = direct_url or final_search_url
+            match_mode = "direct" if direct_url else "search"
             skipped = [a for a in attempts if not a.get("ok")]
+            msg = f"Aperto direttamente su {label}" if direct_url else f"Aperto su {label}"
             return {
                 "ok": True,
                 "status": "fallback",
@@ -1001,9 +1171,13 @@ def resolve_live_streaming_search(
                 "source_name": label,
                 "base_url": active_base,
                 "search_url": final_search_url,
+                "direct_url": direct_url or "",
+                "open_url": open_url,
+                "match_mode": match_mode,
+                "ambiguity_notice": ambiguity_notice,
                 "query_used": query_title,
                 "warning": warning,
-                "message": f"Aperto su {label}",
+                "message": msg,
                 "skipped": skipped,
                 "attempts": [
                     *attempts,
@@ -1013,11 +1187,11 @@ def resolve_live_streaming_search(
                         "ok": True,
                         "status_code": c_code,
                         "reason": "",
-                        "url": final_search_url,
+                        "url": open_url,
                     },
                 ],
             }
-        reason = _format_attempt_reason(c_code, cand_res, timeout)
+        reason = _format_attempt_reason(c_code, cand_body, timeout)
         _record_failure(key, label, reason, c_code, search_url)
         failed_origins.add(cand_origin)
 

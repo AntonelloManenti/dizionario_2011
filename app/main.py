@@ -646,9 +646,10 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         duration_min=data.get("duration_min"),
                         progress_cb=_emit_ndjson,
                     )
-                    if res.get("ok") and res.get("search_url"):
+                    target_open_url = res.get("open_url") or res.get("search_url")
+                    if res.get("ok") and target_open_url:
                         try:
-                            opened = bool(webbrowser.open(res["search_url"]))
+                            opened = bool(webbrowser.open(target_open_url))
                         except Exception:
                             opened = False
                         res["opened_in_browser"] = opened
@@ -661,9 +662,10 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     year=data.get("year"),
                     duration_min=data.get("duration_min"),
                 )
-                if res.get("ok") and res.get("search_url"):
+                target_open_url = res.get("open_url") or res.get("search_url")
+                if res.get("ok") and target_open_url:
                     try:
-                        opened = bool(webbrowser.open(res["search_url"]))
+                        opened = bool(webbrowser.open(target_open_url))
                     except Exception:
                         opened = False
                     res["opened_in_browser"] = opened
