@@ -12,6 +12,7 @@ const API_ENDPOINTS = Object.freeze({
   streamingSources: '/api/streaming/sources',
   streamingVerify: '/api/streaming/verify',
   streamingFind: '/api/streaming/find',
+  streamingOpen: '/api/streaming/open',
   export: '/api/export',
   verifyWiki: '/api/verify-wiki',
   update: '/api/update',
@@ -397,58 +398,59 @@ window.checkFilmStreamingOnCard = async function(ev, itemKey) {
   }
 };
 
-window.checkFilmStreaming = async function(itemKey, forceRefresh = false) {
+window.checkFilmStreaming = async function(itemKey) {
   const f = currentItemsMap[itemKey];
   const panel = document.getElementById('streamingPanel');
+  const btn = document.querySelector('#modalBody .modal-top-actions .btn-streaming');
   if (!f || !panel) return;
-  panel.innerHTML = '<div class="streaming-status-box"><span>Ricerca su streaming free in corso...</span></div>';
+  const origLabel = btn ? btn.textContent : 'Vedi in streaming free';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Verifica fonti in corso...';
+    btn.title = 'Verifica fonti in corso...';
+  }
+  panel.innerHTML = '<div class="streaming-status-box"><span>Verifica fonti in corso...</span></div>';
   try {
-    const resp = await fetch('/api/streaming/find', {
+    const resp = await fetch(API_ENDPOINTS.streamingOpen || '/api/streaming/open', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         title_it: f.titolo_it || '',
         title_orig: f.titolo_orig || '',
-        year: f.anno || '',
-        force_refresh: Boolean(forceRefresh),
       }),
     });
     const res = await resp.json();
     if (activeKey !== itemKey) return;
-    if (res.status === 'found' && res.url) {
-      const domTxt = res.domain ? ` <small style="color:#475569;">(${escHtml(res.domain)})</small>` : '';
+    if (res.ok && res.search_url) {
+      const msg = res.fallback && res.message
+        ? res.message
+        : `Ricerca aperta su ${res.source_name || 'StreamingCommunity'}.`;
       panel.innerHTML = `
         <div class="streaming-status-box is-found">
-          <span><strong>Disponibile in streaming free</strong>${domTxt}</span>
-          <a class="btn-streaming" href="${escHtml(res.url)}" target="_blank" rel="noopener">Vedi in streaming free</a>
+          <span><strong>${escHtml(msg)}</strong></span>
+          <a class="btn-streaming" href="${escHtml(res.search_url)}" target="_blank" rel="noopener">Apri streaming</a>
         </div>
       `;
       return;
     }
-    if (res.status === 'not_found') {
-      panel.innerHTML = `<div class="streaming-status-box"><span>Questo film non è presente in streaming free al momento.</span></div>`;
-      return;
-    }
-    const sid = String(res.source_id || 'streamingcommunity');
-    const searchLink = res.search_url
-      ? `<a class="btn-outline-cream" style="padding:4px 10px;font-size:0.78rem;text-decoration:none;" href="${escHtml(res.search_url)}" target="_blank" rel="noopener">Cerca nel browser</a>`
-      : '';
-    const updateBtn = res.needs_update !== false
-      ? `<button type="button" class="btn-outline-cream" style="padding:4px 10px;font-size:0.78rem;" onclick="openEditStreamingSource('${escHtml(sid)}')">Aggiorna link</button>`
-      : '';
     panel.innerHTML = `
       <div class="streaming-status-box is-offline">
-        <span>${escHtml(res.message || 'Sorgente non raggiungibile o blocco anti-bot.')}</span>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">${searchLink}${updateBtn}</div>
+        <span>${escHtml(res.message || 'Nessun sito streaming raggiungibile. Verifica la connessione o imposta i DNS 1.1.1.1 / 8.8.8.8.')}</span>
       </div>
     `;
   } catch {
+    if (activeKey !== itemKey) return;
     panel.innerHTML = `
       <div class="streaming-status-box is-offline">
-        <span>Sorgente non raggiungibile o blocco anti-bot.</span>
-        <button type="button" class="btn-outline-cream" style="padding:4px 10px;font-size:0.78rem;" onclick="openEditStreamingSource('streamingcommunity')">Aggiorna link</button>
+        <span>Nessun sito streaming raggiungibile. Verifica la connessione o imposta i DNS 1.1.1.1 / 8.8.8.8.</span>
       </div>
     `;
+  } finally {
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.textContent = origLabel;
+      btn.title = '';
+    }
   }
 };
 
