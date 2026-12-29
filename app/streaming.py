@@ -772,10 +772,15 @@ def _probe_url_status(url: str, timeout: float = 3.0) -> tuple[bool, int, str]:
         return False, 0, _classify_net_error(exc)
 
 
-def _fetch_stream4me_channels_live(timeout: float = 4.0) -> dict[str, str]:
+def _fetch_stream4me_channels_live(
+    timeout: float = 4.0,
+    channels_url: str = STREAM4ME_CHANNELS_URL,
+) -> dict[str, str]:
     """Always download Stream4Me channels.json live with cache-busting timestamp and no-cache headers."""
+    base_url = str(channels_url or STREAM4ME_CHANNELS_URL).strip() or STREAM4ME_CHANNELS_URL
+    sep = "&" if "?" in base_url else "?"
     ts = int(time.time() * 1000)
-    url = f"{STREAM4ME_CHANNELS_URL}?t={ts}"
+    url = f"{base_url}{sep}t={ts}"
     req = urllib.request.Request(
         url,
         headers={
@@ -799,6 +804,54 @@ def _fetch_stream4me_channels_live(timeout: float = 4.0) -> dict[str, str]:
     except (urllib.error.URLError, TimeoutError, socket.timeout, OSError, ValueError, TypeError):
         return {}
     return {}
+
+
+def fetch_stream4me_domains_report(
+    channels_url: str = STREAM4ME_CHANNELS_URL,
+    timeout: float = 5.0,
+) -> dict[str, Any]:
+    """Fetch remote channels.json live (no cache) and return the 4 ordered direct domains or error details."""
+    base_url = str(channels_url or STREAM4ME_CHANNELS_URL).strip() or STREAM4ME_CHANNELS_URL
+    ok_u, cleaned_or_err = validate_streaming_url(base_url)
+    if not ok_u:
+        return {"ok": False, "domains": {}, "error": cleaned_or_err}
+    sep = "&" if "?" in cleaned_or_err else "?"
+    ts = int(time.time() * 1000)
+    url = f"{cleaned_or_err}{sep}t={ts}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": _BROWSER_UA,
+            "Accept": "application/json,text/plain,*/*;q=0.8",
+            "Cache-Control": "no-cache",
+            "Pragma": "no-cache",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:
+            status = int(getattr(resp, "status", 200))
+            if status >= 400:
+                return {"ok": False, "domains": {}, "error": _format_attempt_reason(status, f"HTTP {status}", timeout)}
+            raw = resp.read(512 * 1024).decode("utf-8", errors="replace")
+            data = json.loads(raw)
+            direct = data.get("direct")
+            if not isinstance(direct, dict):
+                return {"ok": False, "domains": {}, "error": "Oggetto 'direct' mancante nel JSON."}
+            domains = {key: str(direct.get(key) or "").strip() for key, _, _ in STREAM4ME_FALLBACK_ORDER}
+            return {
+                "ok": True,
+                "channels_url": cleaned_or_err,
+                "domains": domains,
+                "message": "Domini aggiornati correttamente.",
+            }
+    except urllib.error.HTTPError as exc:
+        code = int(getattr(exc, "code", 0) or 0)
+        return {"ok": False, "domains": {}, "error": _format_attempt_reason(code, _classify_net_error(exc), timeout)}
+    except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
+        return {"ok": False, "domains": {}, "error": _format_attempt_reason(0, _classify_net_error(exc), timeout)}
+    except (ValueError, TypeError):
+        return {"ok": False, "domains": {}, "error": "JSON remoto non valido."}
 
 
 _LEADING_ARTICLES = ("il", "lo", "la", "i", "gli", "le", "un", "uno", "una", "l", "the", "a", "an")
@@ -955,6 +1008,10 @@ def resolve_live_streaming_search(
     year: int | str | None = None,
     duration_min: int | str | None = None,
     *,
+    hub_url: str | None = None,
+    channels_url: str | None = None,
+    fallback_enabled: bool = True,
+    fallback_domains: dict[str, str] | None = None,
     timeout: float = 3.0,
     hub_timeout: float = 3.5,
     channels_timeout: float = 4.0,
@@ -1009,9 +1066,9 @@ def resolve_live_streaming_search(
             }
         )
 
-    # 1. Primary bridge page: https://www.streaming-community.meme/
+    # 1. Primary bridge page (configured in Impostazioni -> Gestione streaming)
     #    NEVER append /it/search?q=... directly to the .meme domain.
-    primary_url = DEFAULT_STREAMING_HUB_URL
+    primary_url = str(hub_url or "").strip() or DEFAULT_STREAMING_HUB_URL
     primary_key = _canonical_origin_key(primary_url)
     _emit(
         {
@@ -1121,79 +1178,86 @@ def resolve_live_streaming_search(
                     if real_origin:
                         failed_origins.add(real_origin)
 
-    # 2. Live no-cache fallback via Stream4Me channels.json
-    direct = _fetch_stream4me_channels_live(timeout=channels_timeout)
-    target_titles_fb = [t for t in (str(title_it or "").strip(), str(title_orig or "").strip()) if t]
-    for key, label, path_tmpl in STREAM4ME_FALLBACK_ORDER:
-        candidate_raw = str(direct.get(key) or "").strip()
-        if not candidate_raw:
-            continue
-        candidate_base = _normalize_base_url(candidate_raw)
-        if not candidate_base:
-            continue
-        if _is_meme_hub_url(candidate_base):
-            # Never append search path directly to the .meme bridge page
-            continue
-        cand_origin = _canonical_origin_key(candidate_base)
-        if not cand_origin or cand_origin in failed_origins:
-            continue
-        _emit(
-            {
-                "event": "trying",
-                "source_id": key,
-                "source_name": label,
-                "message": f"Ricerca su {label}...",
-            }
-        )
-        search_url = _build_streaming_search_url(candidate_base, query_title, path_tmpl)
-        ok_cand, c_code, cand_res, cand_body = _http_get_html_probe(search_url, timeout=timeout)
-        if ok_cand:
-            final_search_url = (
-                cand_res
-                if isinstance(cand_res, str)
-                and cand_res.startswith(("http://", "https://"))
-                and not _is_meme_hub_url(cand_res)
-                else search_url
+    # 2. Live no-cache fallback via Stream4Me channels.json (if enabled in settings)
+    if fallback_enabled:
+        active_channels_url = str(channels_url or "").strip() or STREAM4ME_CHANNELS_URL
+        try:
+            direct = _fetch_stream4me_channels_live(timeout=channels_timeout, channels_url=active_channels_url)
+        except TypeError:
+            # Backward-compatibility for unit tests mocking _fetch_stream4me_channels_live(timeout=...)
+            direct = _fetch_stream4me_channels_live(timeout=channels_timeout)
+        overrides = fallback_domains if isinstance(fallback_domains, dict) else {}
+        target_titles_fb = [t for t in (str(title_it or "").strip(), str(title_orig or "").strip()) if t]
+        for key, label, path_tmpl in STREAM4ME_FALLBACK_ORDER:
+            candidate_raw = str(overrides.get(key) or "").strip() or str(direct.get(key) or "").strip()
+            if not candidate_raw:
+                continue
+            candidate_base = _normalize_base_url(candidate_raw)
+            if not candidate_base:
+                continue
+            if _is_meme_hub_url(candidate_base):
+                # Never append search path directly to the .meme bridge page
+                continue
+            cand_origin = _canonical_origin_key(candidate_base)
+            if not cand_origin or cand_origin in failed_origins:
+                continue
+            _emit(
+                {
+                    "event": "trying",
+                    "source_id": key,
+                    "source_name": label,
+                    "message": f"Ricerca su {label}...",
+                }
             )
-            active_base = _normalize_base_url(final_search_url) or candidate_base
-            direct_url, ambiguity_notice = _resolve_direct_streaming_url(
-                cand_body, final_search_url, target_titles_fb, year=year_int
-            )
-            open_url = direct_url or final_search_url
-            match_mode = "direct" if direct_url else "search"
-            skipped = [a for a in attempts if not a.get("ok")]
-            msg = f"Aperto direttamente su {label}" if direct_url else f"Aperto su {label}"
-            return {
-                "ok": True,
-                "status": "fallback",
-                "fallback": True,
-                "source_id": key,
-                "source_name": label,
-                "base_url": active_base,
-                "search_url": final_search_url,
-                "direct_url": direct_url or "",
-                "open_url": open_url,
-                "match_mode": match_mode,
-                "ambiguity_notice": ambiguity_notice,
-                "query_used": query_title,
-                "warning": warning,
-                "message": msg,
-                "skipped": skipped,
-                "attempts": [
-                    *attempts,
-                    {
-                        "source_id": key,
-                        "source_name": label,
-                        "ok": True,
-                        "status_code": c_code,
-                        "reason": "",
-                        "url": open_url,
-                    },
-                ],
-            }
-        reason = _format_attempt_reason(c_code, cand_body, timeout)
-        _record_failure(key, label, reason, c_code, search_url)
-        failed_origins.add(cand_origin)
+            search_url = _build_streaming_search_url(candidate_base, query_title, path_tmpl)
+            ok_cand, c_code, cand_res, cand_body = _http_get_html_probe(search_url, timeout=timeout)
+            if ok_cand:
+                final_search_url = (
+                    cand_res
+                    if isinstance(cand_res, str)
+                    and cand_res.startswith(("http://", "https://"))
+                    and not _is_meme_hub_url(cand_res)
+                    else search_url
+                )
+                active_base = _normalize_base_url(final_search_url) or candidate_base
+                direct_url, ambiguity_notice = _resolve_direct_streaming_url(
+                    cand_body, final_search_url, target_titles_fb, year=year_int
+                )
+                open_url = direct_url or final_search_url
+                match_mode = "direct" if direct_url else "search"
+                skipped = [a for a in attempts if not a.get("ok")]
+                msg = f"Aperto direttamente su {label}" if direct_url else f"Aperto su {label}"
+                return {
+                    "ok": True,
+                    "status": "fallback",
+                    "fallback": True,
+                    "source_id": key,
+                    "source_name": label,
+                    "base_url": active_base,
+                    "search_url": final_search_url,
+                    "direct_url": direct_url or "",
+                    "open_url": open_url,
+                    "match_mode": match_mode,
+                    "ambiguity_notice": ambiguity_notice,
+                    "query_used": query_title,
+                    "warning": warning,
+                    "message": msg,
+                    "skipped": skipped,
+                    "attempts": [
+                        *attempts,
+                        {
+                            "source_id": key,
+                            "source_name": label,
+                            "ok": True,
+                            "status_code": c_code,
+                            "reason": "",
+                            "url": open_url,
+                        },
+                    ],
+                }
+            reason = _format_attempt_reason(c_code, cand_body, timeout)
+            _record_failure(key, label, reason, c_code, search_url)
+            failed_origins.add(cand_origin)
 
     # 3. No streaming domain reachable
     return {

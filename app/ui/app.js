@@ -14,6 +14,7 @@ const API_ENDPOINTS = Object.freeze({
   imdbSearch: '/api/imdb/search',
   streamingSources: '/api/streaming/sources',
   streamingVerify: '/api/streaming/verify',
+  streamingRefreshJson: '/api/streaming/refresh-json',
   streamingFind: '/api/streaming/find',
   streamingOpen: '/api/streaming/open',
   export: '/api/export',
@@ -3516,6 +3517,141 @@ window.startImdbSync = async function() {
   }
 };
 
+const DEFAULT_STREAMING_HUB_URL = 'https://www.streaming-community.meme/';
+const DEFAULT_STREAMING_CHANNELS_URL = 'https://raw.githubusercontent.com/Stream4me/addon/master/channels.json';
+const STREAMING_FALLBACK_KEYS = [
+  ['streamingcommunity', 'StreamingCommunity'],
+  ['cineblog001', 'Cineblog01'],
+  ['ilgeniodellostreaming_cam', 'IlGenioDelloStreaming'],
+  ['altadefinizione01', 'Altadefinizione'],
+];
+
+function renderStreamingSettingsPanelHtml() {
+  const hubUrl = String(appSettings.streaming_hub_url || DEFAULT_STREAMING_HUB_URL);
+  const channelsUrl = String(appSettings.streaming_channels_url || DEFAULT_STREAMING_CHANNELS_URL);
+  const fallbackEnabled = appSettings.streaming_fallback_enabled !== false;
+  const domains = (appSettings.streaming_fallback_domains && typeof appSettings.streaming_fallback_domains === 'object')
+    ? appSettings.streaming_fallback_domains
+    : {};
+  const domainRows = STREAMING_FALLBACK_KEYS.map(([key, label]) => `
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+      <label for="cfgStreamDom_${key}" style="min-width:170px;font-size:0.82rem;font-weight:600;color:var(--ink-teal-dark);">${escHtml(label)} <code style="font-size:0.72rem;color:#64748b;">${escHtml(key)}</code></label>
+      <input id="cfgStreamDom_${key}" type="url" value="${escHtml(domains[key] || '')}" placeholder="Letto automaticamente dal JSON remoto" style="flex:1;min-width:200px;padding:6px 10px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.82rem;background:#ffffff;color:var(--ink-teal-dark);" />
+    </div>
+  `).join('');
+
+  return `
+    <div class="sub-panel">
+      <h3>Configurazione sorgenti streaming</h3>
+      <p style="font-size:0.82rem;color:#475569;margin:0 0 10px;">
+        Tutti i parametri salvati qui vengono usati direttamente dal pulsante <strong>Vedi in streaming free</strong> (elenco e scheda dettaglio).
+      </p>
+      <div style="margin-bottom:10px;">
+        <label for="cfgStreamHubUrl" style="display:block;font-size:0.82rem;font-weight:700;color:var(--ink-teal-dark);margin-bottom:4px;">URL base StreamingCommunity</label>
+        <input id="cfgStreamHubUrl" type="url" value="${escHtml(hubUrl)}" style="width:100%;padding:7px 10px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.84rem;background:#ffffff;color:var(--ink-teal-dark);" />
+      </div>
+      <div style="margin-bottom:10px;">
+        <label for="cfgStreamChannelsUrl" style="display:block;font-size:0.82rem;font-weight:700;color:var(--ink-teal-dark);margin-bottom:4px;">URL JSON remoto domini</label>
+        <input id="cfgStreamChannelsUrl" type="url" value="${escHtml(channelsUrl)}" style="width:100%;padding:7px 10px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.84rem;background:#ffffff;color:var(--ink-teal-dark);" />
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:0.84rem;color:var(--ink-teal-dark);margin-bottom:12px;">
+        <input type="checkbox" id="cfgStreamFallbackEnabled" ${fallbackEnabled ? 'checked' : ''} />
+        Attiva fallback automatico sui domini del JSON remoto
+      </label>
+      <div style="padding:10px 12px;border-radius:10px;border:1px solid var(--border-mid);background:var(--surface-soft);margin-bottom:10px;">
+        <div style="font-size:0.82rem;font-weight:700;color:var(--ink-teal-dark);margin-bottom:8px;">Ordine / fallback domini dal JSON (<code>direct</code>)</div>
+        ${domainRows}
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+        <button type="button" class="btn-std" id="btnRefreshStreamJson" onclick="refreshStreamingJsonNow()">Aggiorna dal JSON ora</button>
+        <button type="button" class="btn-outline-cream" onclick="resetStreamingDefaults()">Ripristina predefiniti</button>
+        <button type="button" class="btn-save" style="margin-left:auto;" onclick="saveStreamingSettings()">Salva impostazioni streaming</button>
+      </div>
+      <div id="streamingSettingsMsg" style="font-size:0.82rem;margin-top:8px;color:#475569;"></div>
+    </div>
+  `;
+}
+
+window.saveStreamingSettings = async function() {
+  const msgEl = document.getElementById('streamingSettingsMsg');
+  const hubUrl = (document.getElementById('cfgStreamHubUrl')?.value || '').trim() || DEFAULT_STREAMING_HUB_URL;
+  const channelsUrl = (document.getElementById('cfgStreamChannelsUrl')?.value || '').trim() || DEFAULT_STREAMING_CHANNELS_URL;
+  const fallbackEnabled = Boolean(document.getElementById('cfgStreamFallbackEnabled')?.checked);
+  const domains = {};
+  for (const [key] of STREAMING_FALLBACK_KEYS) {
+    domains[key] = (document.getElementById(`cfgStreamDom_${key}`)?.value || '').trim();
+  }
+  const nextSettings = {
+    ...appSettings,
+    streaming_hub_url: hubUrl,
+    streaming_channels_url: channelsUrl,
+    streaming_fallback_enabled: fallbackEnabled,
+    streaming_fallback_domains: domains,
+  };
+  try {
+    const resp = await fetch(API_ENDPOINTS.settings, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(nextSettings),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) {
+      if (msgEl) { msgEl.style.color = '#991b1b'; msgEl.textContent = (data && data.error) || 'Errore nel salvataggio.'; }
+      return;
+    }
+    appSettings = data.settings || nextSettings;
+    if (msgEl) { msgEl.style.color = '#166534'; msgEl.textContent = 'Impostazioni streaming salvate.'; }
+  } catch (err) {
+    if (msgEl) { msgEl.style.color = '#991b1b'; msgEl.textContent = `Errore salvataggio: ${err.message}`; }
+  }
+};
+
+window.refreshStreamingJsonNow = async function() {
+  const msgEl = document.getElementById('streamingSettingsMsg');
+  const btn = document.getElementById('btnRefreshStreamJson');
+  const channelsUrl = (document.getElementById('cfgStreamChannelsUrl')?.value || '').trim() || DEFAULT_STREAMING_CHANNELS_URL;
+  if (btn) btn.disabled = true;
+  if (msgEl) { msgEl.style.color = '#475569'; msgEl.textContent = 'Download live del JSON in corso (no-cache)...'; }
+  try {
+    const resp = await fetch(API_ENDPOINTS.streamingRefreshJson, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ channels_url: channelsUrl }),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) {
+      if (msgEl) { msgEl.style.color = '#991b1b'; msgEl.textContent = `Errore: ${(data && data.error) || 'impossibile scaricare il JSON remoto.'}`; }
+      return;
+    }
+    if (data.settings) appSettings = data.settings;
+    const domains = data.domains || {};
+    for (const [key] of STREAMING_FALLBACK_KEYS) {
+      const inp = document.getElementById(`cfgStreamDom_${key}`);
+      if (inp) inp.value = domains[key] || '';
+    }
+    if (msgEl) { msgEl.style.color = '#166534'; msgEl.textContent = data.message || 'Domini aggiornati correttamente.'; }
+  } catch (err) {
+    if (msgEl) { msgEl.style.color = '#991b1b'; msgEl.textContent = `Errore di rete: ${err.message}`; }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+};
+
+window.resetStreamingDefaults = function() {
+  const hubEl = document.getElementById('cfgStreamHubUrl');
+  const chEl = document.getElementById('cfgStreamChannelsUrl');
+  const fbEl = document.getElementById('cfgStreamFallbackEnabled');
+  if (hubEl) hubEl.value = DEFAULT_STREAMING_HUB_URL;
+  if (chEl) chEl.value = DEFAULT_STREAMING_CHANNELS_URL;
+  if (fbEl) fbEl.checked = true;
+  for (const [key] of STREAMING_FALLBACK_KEYS) {
+    const inp = document.getElementById(`cfgStreamDom_${key}`);
+    if (inp) inp.value = '';
+  }
+  const msgEl = document.getElementById('streamingSettingsMsg');
+  if (msgEl) { msgEl.style.color = '#0f5f5a'; msgEl.textContent = 'Valori predefiniti ripristinati. Premi "Salva impostazioni streaming" per confermare.'; }
+};
+
 window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
   activeSettingsTab = tabName === 'ai' ? 'updates' : tabName;
   const updStatusText = lastUpdateCheck
@@ -3576,11 +3712,21 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
         </div>
         ` : ''}
       </div>
-      ${renderStreamingManagementHtml()}
       ${renderApiKeyCardHtml('tmdb', 'settings')}
       ${renderApiKeyCardHtml('omdb', 'settings')}
       <div class="modal-footer">
         <button type="button" class="btn-save" onclick="saveSettingsModal()">Salva impostazioni</button>
+      </div>
+    `;
+  } else if (activeSettingsTab === 'streaming') {
+    tabBody = renderStreamingSettingsPanelHtml();
+  } else if (activeSettingsTab === 'info') {
+    tabBody = `
+      <div class="sub-panel" style="background:#fdf8eb;border:1.5px solid var(--ink-teal-border);user-select:text;-webkit-user-select:text;">
+        <h3 style="color:var(--accent-primary);letter-spacing:0.04em;margin-top:0;">MESTOLO 2011</h3>
+        <p style="font-size:0.95rem;line-height:1.6;color:var(--ink-teal-dark);margin:0;">
+          Questo è un programma amatoriale per un circolo ristrettissimo di amici e appassionati. Non funziona bene, è improvvisato, il Mereghetti è quello del 2011 perchè è quello che abbiamo, ed è stata fatta una scansione e un OCR da 4 soldi. Questo è quanto.
+        </p>
       </div>
     `;
   } else if (activeSettingsTab === 'updates') {
@@ -3599,7 +3745,7 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
   } else {
     tabBody = `
       <div class="sub-panel">
-        <h3>Sistema / Disinstallazione</h3>
+        <h3>Disinstalla</h3>
         <p style="font-size:0.88rem;color:#475569;margin:0 0 10px;">
           Avvia la rimozione di <strong>Mestolo 2011</strong> dal sistema (uninstaller su Windows / spostamento nel Cestino su macOS).
         </p>
@@ -3619,7 +3765,9 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
     <div class="tabs-row">
       <button type="button" class="tab-btn ${activeSettingsTab === 'updates' ? 'active' : ''}" onclick="openAiSettings('updates')">Aggiornamenti</button>
       <button type="button" class="tab-btn ${activeSettingsTab === 'databases' ? 'active' : ''}" onclick="openAiSettings('databases')">Gestione database</button>
-      <button type="button" class="tab-btn ${activeSettingsTab === 'system' ? 'active' : ''}" onclick="openAiSettings('system')">Sistema / Disinstalla</button>
+      <button type="button" class="tab-btn ${activeSettingsTab === 'streaming' ? 'active' : ''}" onclick="openAiSettings('streaming')">Gestione streaming</button>
+      <button type="button" class="tab-btn ${activeSettingsTab === 'system' ? 'active' : ''}" onclick="openAiSettings('system')">Disinstalla</button>
+      <button type="button" class="tab-btn ${activeSettingsTab === 'info' ? 'active' : ''}" onclick="openAiSettings('info')">Info</button>
     </div>
     ${tabBody}
   `;
