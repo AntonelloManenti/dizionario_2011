@@ -11,6 +11,7 @@ from app.streaming import (
     default_streaming_sources,
     extract_hub_target_url,
     find_film_on_streaming,
+    resolve_live_streaming_search,
     upsert_streaming_source,
     validate_streaming_url,
 )
@@ -194,6 +195,54 @@ class TestStreaming(unittest.TestCase):
         self.assertEqual(res_403["status"], "blocked")
         self.assertEqual(res_403["detail"], "HTTP 403")
         self.assertIn("/it/search?q=Gran%20Torino", res_403["search_url"])
+
+    def test_resolve_live_streaming_search_primary_fallback_and_unreachable(self) -> None:
+        # 1) Primary .meme responds OK -> opens StreamingCommunity search URL immediately
+        with patch("app.streaming._probe_url_status", return_value=(True, 200, "https://www.streaming-community.meme/")) as mock_probe, \
+             patch("app.streaming._fetch_stream4me_channels_live") as mock_fetch:
+            res_ok = resolve_live_streaming_search("Inside Out", "Inside Out")
+        self.assertTrue(res_ok["ok"])
+        self.assertEqual(res_ok["status"], "ok")
+        self.assertFalse(res_ok["fallback"])
+        self.assertEqual(res_ok["search_url"], "https://www.streaming-community.meme/it/search?q=Inside%20Out")
+        mock_fetch.assert_not_called()
+        mock_probe.assert_called_once()
+
+        # 2) Primary fails -> live no-cache fallback skips duplicate/empty and picks Cineblog01
+        channels_direct = {
+            "streamingcommunity": "https://streaming-community.meme/",
+            "cineblog001": "https://cb01.example/",
+            "ilgeniodellostreaming_cam": "https://igds.example/",
+            "altadefinizione01": "https://ad01.example/",
+        }
+
+        def fake_probe_fb(url: str, timeout: float = 2.5):
+            if "cb01.example" in url:
+                return True, 200, "https://cb01.example/"
+            return False, 0, "Timeout"
+
+        with patch("app.streaming._probe_url_status", side_effect=fake_probe_fb) as mock_probe_fb, \
+             patch("app.streaming._fetch_stream4me_channels_live", return_value=channels_direct) as mock_fetch_fb:
+            res_fb = resolve_live_streaming_search("", "Taxi Driver")
+        self.assertTrue(res_fb["ok"])
+        self.assertEqual(res_fb["status"], "fallback")
+        self.assertTrue(res_fb["fallback"])
+        self.assertEqual(res_fb["source_name"], "Cineblog01")
+        self.assertEqual(res_fb["search_url"], "https://cb01.example/?s=Taxi%20Driver")
+        self.assertIn("Cineblog01", res_fb["message"])
+        mock_fetch_fb.assert_called_once()
+        # streamingcommunity duplicate of .meme must be skipped
+        probed_urls = [call.args[0] for call in mock_probe_fb.call_args_list]
+        self.assertEqual(probed_urls, ["https://www.streaming-community.meme/", "https://cb01.example/"])
+
+        # 3) All domains fail -> clear DNS guidance message
+        with patch("app.streaming._probe_url_status", return_value=(False, 0, "Timeout")), \
+             patch("app.streaming._fetch_stream4me_channels_live", return_value=channels_direct):
+            res_none = resolve_live_streaming_search("La dolce vita")
+        self.assertFalse(res_none["ok"])
+        self.assertEqual(res_none["status"], "unreachable")
+        self.assertIn("1.1.1.1", res_none["message"])
+        self.assertIn("8.8.8.8", res_none["message"])
 
 
 if __name__ == "__main__":

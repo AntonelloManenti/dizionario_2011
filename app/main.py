@@ -10,6 +10,7 @@ import shutil
 import threading
 import time
 import urllib.parse
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,7 @@ from app.streaming import (
     check_streaming_source,
     find_film_on_streaming,
     normalize_streaming_sources,
+    resolve_live_streaming_search,
     upsert_streaming_source,
 )
 from app.tmdb import get_tmdb_genres, get_tmdb_movie_detail, search_tmdb
@@ -575,6 +577,20 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     sources=settings.get("streaming_sources"),
                     force_refresh=bool(data.get("force_refresh", False)),
                 )
+                self._send_json(res)
+                return
+
+            if path == "/api/streaming/open":
+                res = resolve_live_streaming_search(
+                    str(data.get("title_it") or ""),
+                    title_orig=str(data.get("title_orig") or ""),
+                )
+                if res.get("ok") and res.get("search_url"):
+                    try:
+                        opened = bool(webbrowser.open(res["search_url"]))
+                    except Exception:
+                        opened = False
+                    res["opened_in_browser"] = opened
                 self._send_json(res)
                 return
 

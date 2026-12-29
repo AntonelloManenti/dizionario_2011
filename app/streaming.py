@@ -18,6 +18,13 @@ from typing import Any
 from app.config import get_ssl_context
 
 DEFAULT_STREAMING_HUB_URL = "https://www.streaming-community.meme/"
+STREAM4ME_CHANNELS_URL = "https://raw.githubusercontent.com/Stream4me/addon/master/channels.json"
+STREAM4ME_FALLBACK_ORDER: tuple[tuple[str, str, str], ...] = (
+    ("streamingcommunity", "StreamingCommunity", "it/search?q={q}"),
+    ("cineblog001", "Cineblog01", "?s={q}"),
+    ("ilgeniodellostreaming_cam", "IlGenioDelloStreaming", "?s={q}"),
+    ("altadefinizione01", "Altadefinizione", "?s={q}"),
+)
 _DOMAIN_CACHE: dict[str, tuple[float, str]] = {}
 _DOMAIN_CACHE_TTL_SEC = 2700.0  # 45 minutes
 _BROWSER_UA = (
@@ -638,4 +645,171 @@ def find_film_on_streaming(
         "domain": base_domain,
         "search_url": fallback_search_url,
         "message": "Questo film non è presente in streaming free al momento.",
+    }
+
+
+def _canonical_origin_key(url: str) -> str:
+    """Normalize a URL to lowercase host without leading www. for deduplication."""
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    if "://" not in raw:
+        raw = f"https://{raw}"
+    parsed = urllib.parse.urlparse(raw)
+    host = (parsed.netloc or "").strip().lower()
+    if host.startswith("www."):
+        host = host[4:]
+    return host
+
+
+def _normalize_base_url(url: str) -> str:
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    if "://" not in raw:
+        raw = f"https://{raw}"
+    parsed = urllib.parse.urlparse(raw)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return ""
+    return f"{parsed.scheme}://{parsed.netloc}/"
+
+
+def _build_streaming_search_url(base_url: str, title: str, path_template: str) -> str:
+    norm_base = _normalize_base_url(base_url)
+    if not norm_base:
+        return ""
+    q = str(title or "").strip()
+    if not q:
+        return norm_base
+    encoded = urllib.parse.quote(q, safe="")
+    return urllib.parse.urljoin(norm_base, path_template.format(q=encoded))
+
+
+def _probe_url_status(url: str, timeout: float = 2.5) -> tuple[bool, int, str]:
+    """Perform a fast live HTTP check (no cache). Returns (ok, status_code, final_url_or_err)."""
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": _BROWSER_UA,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "it-IT,it;q=0.9,en;q=0.7",
+            "Cache-Control": "no-cache",
+            "Pragma": "no-cache",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:
+            status = int(getattr(resp, "status", 200))
+            final_url = str(resp.geturl() or url)
+            if status < 400:
+                return True, status, final_url
+            return False, status, f"HTTP {status}"
+    except urllib.error.HTTPError as exc:
+        code = int(getattr(exc, "code", 0) or 0)
+        if 0 < code < 400:
+            return True, code, str(exc.geturl() or url)
+        return False, code, _classify_net_error(exc)
+    except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
+        return False, 0, _classify_net_error(exc)
+
+
+def _fetch_stream4me_channels_live(timeout: float = 4.0) -> dict[str, str]:
+    """Always download Stream4Me channels.json live with cache-busting timestamp and no-cache headers."""
+    ts = int(time.time() * 1000)
+    url = f"{STREAM4ME_CHANNELS_URL}?t={ts}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": _BROWSER_UA,
+            "Accept": "application/json,text/plain,*/*;q=0.8",
+            "Cache-Control": "no-cache",
+            "Pragma": "no-cache",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:
+            status = int(getattr(resp, "status", 200))
+            if status >= 400:
+                return {}
+            raw = resp.read(512 * 1024).decode("utf-8", errors="replace")
+            data = json.loads(raw)
+            direct = data.get("direct")
+            if isinstance(direct, dict):
+                return {str(k): str(v or "").strip() for k, v in direct.items()}
+    except (urllib.error.URLError, TimeoutError, socket.timeout, OSError, ValueError, TypeError):
+        return {}
+    return {}
+
+
+def resolve_live_streaming_search(
+    title_it: str,
+    title_orig: str = "",
+    *,
+    timeout: float = 2.5,
+    channels_timeout: float = 4.0,
+) -> dict[str, Any]:
+    """Resolve a live streaming search URL: primary .meme first, then live no-cache Stream4Me fallback."""
+    query_title = str(title_it or "").strip() or str(title_orig or "").strip()
+    primary_url = DEFAULT_STREAMING_HUB_URL
+    failed_origins: set[str] = set()
+
+    # 1. Primary immediate check: https://www.streaming-community.meme/
+    ok_primary, _code, primary_res = _probe_url_status(primary_url, timeout=timeout)
+    if ok_primary:
+        base_url = _normalize_base_url(primary_res) or _normalize_base_url(primary_url)
+        search_url = _build_streaming_search_url(base_url, query_title, "it/search?q={q}")
+        return {
+            "ok": True,
+            "status": "ok",
+            "fallback": False,
+            "source_id": "streamingcommunity",
+            "source_name": "StreamingCommunity",
+            "base_url": base_url,
+            "search_url": search_url,
+            "message": "",
+        }
+    failed_key = _canonical_origin_key(primary_url)
+    if failed_key:
+        failed_origins.add(failed_key)
+
+    # 2. Live no-cache fallback via Stream4Me channels.json
+    direct = _fetch_stream4me_channels_live(timeout=channels_timeout)
+    for key, label, path_tmpl in STREAM4ME_FALLBACK_ORDER:
+        candidate_raw = str(direct.get(key) or "").strip()
+        if not candidate_raw:
+            continue
+        candidate_base = _normalize_base_url(candidate_raw)
+        if not candidate_base:
+            continue
+        cand_origin = _canonical_origin_key(candidate_base)
+        if not cand_origin or cand_origin in failed_origins:
+            continue
+        ok_cand, _c_code, cand_res = _probe_url_status(candidate_base, timeout=timeout)
+        if ok_cand:
+            active_base = _normalize_base_url(cand_res) or candidate_base
+            search_url = _build_streaming_search_url(active_base, query_title, path_tmpl)
+            return {
+                "ok": True,
+                "status": "fallback",
+                "fallback": True,
+                "source_id": key,
+                "source_name": label,
+                "base_url": active_base,
+                "search_url": search_url,
+                "message": f"StreamingCommunity .meme non raggiungibile, apro {label}",
+            }
+        failed_origins.add(cand_origin)
+
+    # 3. No streaming domain reachable
+    return {
+        "ok": False,
+        "status": "unreachable",
+        "fallback": False,
+        "source_id": "",
+        "source_name": "",
+        "base_url": "",
+        "search_url": "",
+        "message": "Nessun sito streaming raggiungibile. Verifica la connessione o imposta i DNS 1.1.1.1 / 8.8.8.8.",
     }
