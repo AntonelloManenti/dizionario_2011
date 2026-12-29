@@ -298,6 +298,46 @@ class TestTmdbSearch(unittest.TestCase):
         self.assertEqual(seen_params[0]["sort_by"], "popularity.desc")
         self.assertEqual(res_tv["items"][0]["media_type"], "tv")
 
+    def test_search_tmdb_tv_and_detail(self) -> None:
+        from app.tmdb import get_tmdb_tv_detail, search_tmdb_tv
+
+        def fake_tmdb_get(path: str, api_key: str, extra_params: dict | None = None) -> dict:
+            if path == "/search/tv":
+                return {"results": [{"id": 1396, "name": "Breaking Bad", "first_air_date": "2008-01-20"}]}
+            if path == "/search/person":
+                return {"results": []}
+            if path == "/tv/1396":
+                return {
+                    "id": 1396,
+                    "name": "Breaking Bad",
+                    "original_name": "Breaking Bad",
+                    "first_air_date": "2008-01-20",
+                    "number_of_seasons": 5,
+                    "number_of_episodes": 62,
+                    "origin_country": ["US"],
+                    "genres": [{"id": 18, "name": "Dramma"}],
+                    "created_by": [{"name": "Vince Gilligan"}],
+                    "credits": {"cast": [{"name": "Bryan Cranston"}]},
+                    "overview": "Un professore di chimica...",
+                    "vote_average": 8.9,
+                    "vote_count": 14000,
+                }
+            return {}
+
+        with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
+            detail = get_tmdb_tv_detail(1396, "fake-key")
+            self.assertEqual(detail["media_type"], "tv")
+            self.assertEqual(detail["titolo_it"], "Breaking Bad")
+            self.assertEqual(detail["stagioni"], 5)
+            self.assertEqual(detail["episodi"], 62)
+            self.assertEqual(detail["regista"], "Vince Gilligan")
+            self.assertEqual(detail["tmdb_url"], "https://www.themoviedb.org/tv/1396")
+
+            res = search_tmdb_tv("Breaking", "fake-key", filters={"year_min": "2005", "country": "US"})
+            self.assertEqual(res["media_type"], "tv")
+            self.assertEqual(len(res["groups"]), 1)
+            self.assertEqual(res["groups"][0]["items"][0]["id"], 1396)
+
 
 if __name__ == "__main__":
     unittest.main()

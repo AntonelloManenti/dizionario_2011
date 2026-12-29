@@ -42,7 +42,14 @@ from app.streaming import (
     resolve_live_streaming_search,
     upsert_streaming_source,
 )
-from app.tmdb import discover_latest_tmdb_movies, get_tmdb_genres, get_tmdb_movie_detail, search_tmdb
+from app.tmdb import (
+    discover_latest_tmdb_movies,
+    get_tmdb_genres,
+    get_tmdb_movie_detail,
+    get_tmdb_tv_detail,
+    search_tmdb,
+    search_tmdb_tv,
+)
 from app.unified_search import (
     is_network_online,
     run_web_search_cached,
@@ -313,12 +320,14 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 qs = urllib.parse.parse_qs(parsed.query)
                 flat = {k: v[0] for k, v in qs.items() if v}
                 q = flat.get("q", "")
+                mtype = str(flat.get("media_type") or "movie").strip().lower()
                 settings = load_settings(ctx.settings_path)
-                res, web_items, web_st = _run_with_parallel_web(
-                    lambda: search_tmdb(q, settings.get("tmdb_api_key", ""), filters=flat),
-                    q,
-                    settings,
+                fn = (
+                    (lambda: search_tmdb_tv(q, settings.get("tmdb_api_key", ""), filters=flat))
+                    if mtype == "tv"
+                    else (lambda: search_tmdb(q, settings.get("tmdb_api_key", ""), filters=flat))
                 )
+                res, web_items, web_st = _run_with_parallel_web(fn, q, settings)
                 for g in (res.get("groups") or []):
                     g["items"] = enrich_films_with_imdb(g.get("items") or [])
                 res["web_results"] = web_items
@@ -379,12 +388,28 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/tmdb/genres":
+                qs = urllib.parse.parse_qs(parsed.query)
+                mtype = (qs.get("media_type") or ["movie"])[0]
                 settings = load_settings(ctx.settings_path)
                 try:
-                    genres = get_tmdb_genres(settings.get("tmdb_api_key", ""))
+                    genres = get_tmdb_genres(settings.get("tmdb_api_key", ""), media_type=mtype)
                     self._send_json({"ok": True, "genres": genres})
                 except Exception as exc:
                     self._send_json({"ok": False, "genres": [], "error": str(exc)}, 502)
+                return
+
+            if path == "/api/tmdb/tv":
+                qs = urllib.parse.parse_qs(parsed.query)
+                raw_id = (qs.get("id") or [""])[0]
+                if not raw_id.isdigit():
+                    self._send_json({"ok": False, "error": "ID serie TV TMDB non valido."}, 400)
+                    return
+                settings = load_settings(ctx.settings_path)
+                try:
+                    show = get_tmdb_tv_detail(int(raw_id), settings.get("tmdb_api_key", ""))
+                    self._send_json({"ok": True, "film": show})
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, 502)
                 return
 
             if path == "/api/tmdb/movie":

@@ -218,6 +218,12 @@ body > * {
   padding: 2px;
   gap: 2px;
 }
+.media-type-row {
+  display: flex;
+  justify-content: center;
+  margin: 8px 0 4px;
+}
+
 .source-btn {
   background: transparent;
   border: none;
