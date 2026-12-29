@@ -17,7 +17,13 @@
   <div id="hero" class="hero">
     <h1 class="brand">Mestolo 2011</h1>
     <p class="subtitle">Dizionario dei film e serie tv</p>
-    <div class="search-bar-row">
+    <div class="main-mode-row" role="tablist" aria-label="Modalità principale">
+      <div class="main-mode-toggle">
+        <button type="button" id="modeSearchBtn" class="main-mode-btn is-search active" role="tab" aria-selected="true" onclick="setAppMode('search')">Cerca nel dizionario</button>
+        <button type="button" id="modeDiscoverBtn" class="main-mode-btn is-discover" role="tab" aria-selected="false" onclick="setAppMode('discover')">Sfoglia e scopri</button>
+      </div>
+    </div>
+    <div id="searchBarRow" class="search-bar-row">
       <form id="searchForm" class="search-box" autocomplete="off">
         <input id="q" type="text" placeholder="Scrivi un titolo, un regista, un attore o una parola..." autofocus />
         <button type="submit" class="btn-primary-gold">Cerca</button>
@@ -35,14 +41,13 @@
         <button type="button" id="mediaFilmBtn" class="source-btn active" role="tab" aria-selected="true" onclick="setMediaType('movie')">Film</button>
         <button type="button" id="mediaTvBtn" class="source-btn" role="tab" aria-selected="false" onclick="setMediaType('tv')">Serie TV</button>
       </div>
-      <div class="source-toggle" role="tablist" aria-label="Fonti di ricerca">
+      <div id="searchSourcesToggle" class="source-toggle" role="tablist" aria-label="Fonti di ricerca">
         <button type="button" id="sourceAllBtn" class="source-btn active" role="tab" aria-selected="true" onclick="setSearchSource('all')">Tutte le fonti</button>
         <button type="button" id="sourceLocalBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('local')">Mereghetti 2011</button>
         <button type="button" id="sourceTmdbBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('tmdb')">TMDB</button>
         <button type="button" id="sourceOmdbBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('omdb')">OMDb</button>
       </div>
       <button type="button" id="advToggle" class="btn-link" style="display:none;">Filtri avanzati ▾</button>
-      <button type="button" id="sourceNovitaBtn" class="source-btn source-btn-novita" aria-pressed="false" onclick="toggleNovita()">Novità</button>
     </div>
 
     <div id="advPanel" class="adv-panel">

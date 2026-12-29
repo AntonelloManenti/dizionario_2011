@@ -217,6 +217,79 @@ def _tmdb_get(path: str, api_key: str, extra_params: dict[str, Any] | None = Non
     return _http_get_json(url, timeout=9.0)
 
 
+def get_tmdb_recommendations(
+    item_id: int,
+    api_key: str,
+    media_type: str = "movie",
+    limit: int = 6,
+) -> list[dict[str, Any]]:
+    """Fetch up to `limit` TMDB recommendations (integrating /similar when fewer than 4)."""
+    key = (api_key or "").strip()
+    if not key:
+        return []
+    mtype = "tv" if str(media_type or "movie").strip().lower() == "tv" else "movie"
+    is_tv = mtype == "tv"
+    rec_path = f"/{mtype}/{int(item_id)}/recommendations"
+    sim_path = f"/{mtype}/{int(item_id)}/similar"
+
+    raw_items: list[dict[str, Any]] = []
+    try:
+        rec_data = _tmdb_get(rec_path, key, {"page": 1})
+        raw_items.extend(rec_data.get("results") or [])
+    except Exception:
+        pass
+
+    if len(raw_items) < 4:
+        try:
+            sim_data = _tmdb_get(sim_path, key, {"page": 1})
+            raw_items.extend(sim_data.get("results") or [])
+        except Exception:
+            pass
+
+    seen_ids: set[int] = {int(item_id)}
+    out: list[dict[str, Any]] = []
+    for stub in raw_items:
+        if not isinstance(stub, dict):
+            continue
+        rid = stub.get("id")
+        if rid is None:
+            continue
+        try:
+            rid_int = int(rid)
+        except (ValueError, TypeError):
+            continue
+        if rid_int in seen_ids:
+            continue
+        seen_ids.add(rid_int)
+
+        title_it = str((stub.get("name") if is_tv else stub.get("title")) or (stub.get("original_name") if is_tv else stub.get("original_title")) or "").strip()
+        if not title_it:
+            continue
+        title_orig = str((stub.get("original_name") if is_tv else stub.get("original_title")) or "").strip()
+        date_val = str((stub.get("first_air_date") if is_tv else stub.get("release_date")) or "").strip()
+        vote_avg = stub.get("vote_average")
+        vote_cnt = int(stub.get("vote_count") or 0)
+        tmdb_vote = round(float(vote_avg), 1) if (vote_avg and vote_cnt > 0) else None
+        poster_path = str(stub.get("poster_path") or "").strip()
+        out.append(
+            {
+                "id": rid_int,
+                "media_type": mtype,
+                "titolo_it": title_it,
+                "titolo_orig": title_orig,
+                "anno": _extract_year(date_val),
+                "tmdb_vote": tmdb_vote,
+                "tmdb_vote_count": vote_cnt,
+                "poster_path": poster_path,
+                "poster_url": f"https://image.tmdb.org/t/p/w185{poster_path}" if poster_path else "",
+                "poster_hd_url": f"https://image.tmdb.org/t/p/original{poster_path}" if poster_path else "",
+            }
+        )
+        if len(out) >= limit:
+            break
+    return out
+
+
 def get_tmdb_movie_detail(movie_id: int, api_key: str) -> dict[str, Any]:
     """Fetch full TMDB movie details including Italian overview, runtime, credits, and best trailer."""
     key = (api_key or "").strip()

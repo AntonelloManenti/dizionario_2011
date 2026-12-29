@@ -417,6 +417,47 @@ class TestTmdbSearch(unittest.TestCase):
         self.assertEqual(tv_det["trailer"]["key"], "bb_it")
         self.assertEqual(tv_det["poster_hd_url"], "https://image.tmdb.org/t/p/original/bb.jpg")
 
+    def test_get_tmdb_recommendations_with_similar_fallback(self) -> None:
+        from app.tmdb import get_tmdb_recommendations
+
+        def fake_rec(path: str, api_key: str, extra_params: dict | None = None) -> dict:
+            if path == "/movie/550/recommendations":
+                return {
+                    "results": [
+                        {"id": 550, "title": "Fight Club", "release_date": "1999-10-15", "vote_average": 8.4, "vote_count": 1000, "poster_path": "/fc.jpg"},
+                        {"id": 807, "title": "Seven", "release_date": "1995-09-22", "vote_average": 8.3, "vote_count": 2000, "poster_path": "/seven.jpg"},
+                    ]
+                }
+            if path == "/movie/550/similar":
+                return {
+                    "results": [
+                        {"id": 807, "title": "Seven", "release_date": "1995-09-22", "vote_average": 8.3, "vote_count": 2000, "poster_path": "/seven.jpg"},
+                        {"id": 680, "title": "Pulp Fiction", "release_date": "1994-10-14", "vote_average": 8.5, "vote_count": 3000, "poster_path": "/pf.jpg"},
+                        {"id": 155, "title": "Il cavaliere oscuro", "release_date": "2008-07-18", "vote_average": 8.5, "vote_count": 4000, "poster_path": "/dk.jpg"},
+                    ]
+                }
+            if path == "/tv/1396/recommendations":
+                return {
+                    "results": [
+                        {"id": 60059, "name": "Better Call Saul", "first_air_date": "2015-02-08", "vote_average": 8.7, "vote_count": 5000, "poster_path": "/bcs.jpg"},
+                        {"id": 1399, "name": "Il Trono di Spade", "first_air_date": "2011-04-17", "vote_average": 8.4, "vote_count": 9000, "poster_path": "/got.jpg"},
+                        {"id": 1402, "name": "The Walking Dead", "first_air_date": "2010-10-31", "vote_average": 8.1, "vote_count": 8000, "poster_path": "/twd.jpg"},
+                        {"id": 66732, "name": "Stranger Things", "first_air_date": "2016-07-15", "vote_average": 8.6, "vote_count": 9500, "poster_path": "/st.jpg"},
+                    ]
+                }
+            return {"results": []}
+
+        with patch("app.tmdb._tmdb_get", side_effect=fake_rec):
+            m_recs = get_tmdb_recommendations(550, "fake-key", media_type="movie", limit=6)
+            tv_recs = get_tmdb_recommendations(1396, "fake-key", media_type="tv", limit=6)
+
+        self.assertEqual([r["id"] for r in m_recs], [807, 680, 155])
+        self.assertEqual(m_recs[0]["titolo_it"], "Seven")
+        self.assertEqual(m_recs[0]["anno"], 1995)
+        self.assertEqual([r["id"] for r in tv_recs], [60059, 1399, 1402, 66732])
+        self.assertEqual(tv_recs[0]["titolo_it"], "Better Call Saul")
+        self.assertEqual(tv_recs[0]["media_type"], "tv")
+
     def test_search_tmdb_tv_and_detail(self) -> None:
         from app.tmdb import get_tmdb_tv_detail, search_tmdb_tv
 
