@@ -5,6 +5,7 @@ const API_ENDPOINTS = Object.freeze({
   unifiedSearch: '/api/unified-search',
   wikiSearch: '/api/wiki/search',
   tmdbSearch: '/api/tmdb/search',
+  tmdbNovita: '/api/tmdb/novita',
   tmdbGenres: '/api/tmdb/genres',
   tmdbMovie: '/api/tmdb/movie',
   omdbSearch: '/api/omdb/search',
@@ -523,6 +524,13 @@ function formatFilmRating(f, detailed = false) {
 
 let searchSource = 'all';
 let tmdbGenresLoaded = false;
+let novitaGenresList = [];
+let novitaSelectedGenres = new Set();
+let novitaSelectedYears = new Set();
+let novitaVoteMin = '';
+let novitaVoteMax = '';
+let novitaSelectedCountries = new Set();
+let novitaLastItems = [];
 let isOffline = false;
 let omdbQuotaStatus = { count: 0, limit: 1000, rate_limited: false, rate_limited_until: '' };
 const OMDB_RATE_LIMIT_TOOLTIP = 'Limite giornaliero OMDb raggiunto (1.000/1.000). Si riattiva a mezzanotte UTC.';
@@ -560,12 +568,17 @@ function syncSourceButtonsAndFilters() {
   const hasImdb = Boolean(imdbStatus && imdbStatus.available);
 
   const allBtn = document.getElementById('sourceAllBtn');
+  const novitaBtn = document.getElementById('sourceNovitaBtn');
   const localBtn = document.getElementById('sourceLocalBtn');
   const tmdbBtn = document.getElementById('sourceTmdbBtn');
   const omdbBtn = document.getElementById('sourceOmdbBtn');
   const imdbBtn = document.getElementById('sourceImdbBtn');
   const wikiBtn = document.getElementById('sourceWikiBtn');
 
+  if (novitaBtn) {
+    novitaBtn.disabled = !hasTmdb || isOffline;
+    novitaBtn.title = isOffline ? OFFLINE_TOOLTIP : (hasTmdb ? 'Ultime 60 novità da TMDB' : 'Richiede chiave TMDB');
+  }
   if (tmdbBtn) {
     tmdbBtn.disabled = !hasTmdb || isOffline;
     tmdbBtn.title = isOffline ? OFFLINE_TOOLTIP : (hasTmdb ? '' : 'Richiede chiave TMDB');
@@ -585,11 +598,13 @@ function syncSourceButtonsAndFilters() {
   }
 
   // If currently on a source whose key was removed, OMDb rate-limited, or offline, fall back gracefully
+  if (searchSource === 'novita' && (!hasTmdb || isOffline)) searchSource = isOffline ? 'local' : 'all';
   if (searchSource === 'tmdb' && (!hasTmdb || isOffline)) searchSource = isOffline ? 'local' : 'all';
   if (searchSource === 'omdb' && (!hasOmdb || isOffline || (omdbQuotaStatus && omdbQuotaStatus.rate_limited))) searchSource = isOffline ? 'local' : 'all';
   if (searchSource === 'imdb' || searchSource === 'wiki') searchSource = isOffline ? 'local' : 'all';
 
   const map = [
+    [novitaBtn, 'novita'],
     [allBtn, 'all'],
     [localBtn, 'local'],
     [tmdbBtn, 'tmdb'],
@@ -649,9 +664,19 @@ function syncSourceButtonsAndFilters() {
 }
 
 window.setSearchSource = function(src) {
-  const allowed = ['all', 'local', 'tmdb', 'omdb'];
+  const allowed = ['novita', 'all', 'local', 'tmdb', 'omdb'];
   searchSource = allowed.includes(src) ? src : 'all';
   syncSourceButtonsAndFilters();
+  updateAdvToggleVisibility();
+
+  if (searchSource === 'novita') {
+    if (!(appSettings.tmdb_api_key || '').trim()) {
+      renderMissingApiKeyPrompt('tmdb');
+      return;
+    }
+    loadNovita(false);
+    return;
+  }
 
   if (searchSource === 'tmdb' || searchSource === 'all') {
     if ((appSettings.tmdb_api_key || '').trim()) {
@@ -828,6 +853,15 @@ window.quickSearch = function(mode, value) {
 };
 
 function updateAdvToggleVisibility() {
+  if (searchSource === 'novita') {
+    advToggle.style.display = 'none';
+    if (advPanel.classList.contains('open')) {
+      advPanel.classList.remove('open');
+      advToggle.classList.remove('is-active');
+      advToggle.textContent = 'Filtri avanzati ▾';
+    }
+    return;
+  }
   const hasText = input.value.trim().length > 0;
   advToggle.style.display = hasText ? '' : 'none';
   if (!hasText && advPanel.classList.contains('open')) {
@@ -837,6 +871,22 @@ function updateAdvToggleVisibility() {
   }
 }
 
+function exitNovitaToClassicSearch() {
+  if (searchSource !== 'novita') return;
+  searchSource = 'all';
+  syncSourceButtonsAndFilters();
+  updateAdvToggleVisibility();
+  if (resultsEl && !input.value.trim()) {
+    resultsEl.innerHTML = '';
+  }
+}
+
+input.addEventListener('focus', () => {
+  if (searchSource === 'novita') {
+    exitNovitaToClassicSearch();
+  }
+});
+
 advToggle.addEventListener('click', () => {
   const open = advPanel.classList.toggle('open');
   advToggle.classList.toggle('is-active', open);
@@ -844,6 +894,9 @@ advToggle.addEventListener('click', () => {
 });
 
 input.addEventListener('input', () => {
+  if (searchSource === 'novita') {
+    exitNovitaToClassicSearch();
+  }
   if (!input.value.trim()) lastQuery = '';
   updateAdvToggleVisibility();
 });
@@ -1866,8 +1919,224 @@ async function runSearch(keepScroll = false) {
   }
 }
 
+const NOVITA_COUNTRY_OPTIONS = [
+  ['IT', 'Italia'],
+  ['US', 'USA'],
+  ['FR', 'Francia'],
+  ['GB', 'Regno Unito'],
+  ['DE', 'Germania'],
+  ['ES', 'Spagna'],
+  ['JP', 'Giappone'],
+  ['KR', 'Corea del Sud'],
+  ['CA', 'Canada'],
+];
+
+function getNovitaYearOptions() {
+  const currYear = new Date().getFullYear();
+  const years = [];
+  for (let y = currYear; y >= currYear - 9; y--) years.push(String(y));
+  return years;
+}
+
+window.toggleNovitaGenre = function(idStr) {
+  const key = String(idStr);
+  if (novitaSelectedGenres.has(key)) novitaSelectedGenres.delete(key);
+  else novitaSelectedGenres.add(key);
+  loadNovita(true);
+};
+
+window.toggleNovitaYear = function(yrStr) {
+  const key = String(yrStr);
+  if (novitaSelectedYears.has(key)) novitaSelectedYears.delete(key);
+  else novitaSelectedYears.add(key);
+  loadNovita(true);
+};
+
+window.toggleNovitaCountry = function(code) {
+  const key = String(code).toUpperCase();
+  if (novitaSelectedCountries.has(key)) novitaSelectedCountries.delete(key);
+  else novitaSelectedCountries.add(key);
+  loadNovita(true);
+};
+
+window.setNovitaVoteRange = function() {
+  const minEl = document.getElementById('novitaVoteMin');
+  const maxEl = document.getElementById('novitaVoteMax');
+  novitaVoteMin = minEl ? minEl.value : '';
+  novitaVoteMax = maxEl ? maxEl.value : '';
+  loadNovita(true);
+};
+
+window.resetNovitaFilters = function() {
+  novitaSelectedGenres.clear();
+  novitaSelectedYears.clear();
+  novitaVoteMin = '';
+  novitaVoteMax = '';
+  novitaSelectedCountries.clear();
+  loadNovita(true);
+};
+
+function renderNovitaFilterBoxHtml() {
+  const genrePills = novitaGenresList.map(g => {
+    const idStr = String(g.id);
+    const active = novitaSelectedGenres.has(idStr) ? ' active' : '';
+    return `<button type="button" class="unified-cat-pill${active}" onclick="toggleNovitaGenre('${escHtml(idStr)}')">${escHtml(g.name)}</button>`;
+  }).join('');
+
+  const yearPills = getNovitaYearOptions().map(y => {
+    const active = novitaSelectedYears.has(y) ? ' active' : '';
+    return `<button type="button" class="unified-cat-pill${active}" onclick="toggleNovitaYear('${y}')">${y}</button>`;
+  }).join('');
+
+  const countryPills = NOVITA_COUNTRY_OPTIONS.map(([code, label]) => {
+    const active = novitaSelectedCountries.has(code) ? ' active' : '';
+    return `<button type="button" class="unified-cat-pill${active}" onclick="toggleNovitaCountry('${code}')">${escHtml(label)} (${code})</button>`;
+  }).join('');
+
+  const voteOpts = (selectedVal, placeholder) => {
+    let h = `<option value="">${placeholder}</option>`;
+    for (let v = 1; v <= 10; v += 0.5) {
+      const vs = v.toFixed(1);
+      h += `<option value="${vs}"${String(selectedVal) === vs ? ' selected' : ''}>${vs}</option>`;
+    }
+    return h;
+  };
+
+  const hasAny = novitaSelectedGenres.size > 0
+    || novitaSelectedYears.size > 0
+    || Boolean(novitaVoteMin)
+    || Boolean(novitaVoteMax)
+    || novitaSelectedCountries.size > 0;
+  const resetBtnHtml = hasAny
+    ? `<button type="button" class="unified-cat-pill" style="margin-left:auto;" onclick="resetNovitaFilters()">Azzera filtri</button>`
+    : '';
+
+  return `
+    <div class="unified-sources-summary">
+      <div class="unified-categories-row">
+        <strong style="color:var(--ink-teal-dark);">Genere:</strong>
+        ${genrePills || '<span style="font-size:0.78rem;color:#64748b;">Caricamento generi...</span>'}
+      </div>
+      <div class="unified-categories-row">
+        <strong style="color:var(--ink-teal-dark);">Anno:</strong>
+        ${yearPills}
+      </div>
+      <div class="unified-categories-row">
+        <strong style="color:var(--ink-teal-dark);">Valutazione:</strong>
+        <label style="font-size:0.78rem;display:inline-flex;align-items:center;gap:4px;">Da
+          <select id="novitaVoteMin" class="unified-sort-select" onchange="setNovitaVoteRange()">${voteOpts(novitaVoteMin, 'Min')}</select>
+        </label>
+        <label style="font-size:0.78rem;display:inline-flex;align-items:center;gap:4px;">a
+          <select id="novitaVoteMax" class="unified-sort-select" onchange="setNovitaVoteRange()">${voteOpts(novitaVoteMax, 'Max')}</select>
+        </label>
+        <span style="font-size:0.76rem;color:#475569;margin-left:6px;">${novitaLastItems.length} novità</span>
+        ${resetBtnHtml}
+      </div>
+      <div class="unified-categories-row">
+        <strong style="color:var(--ink-teal-dark);">Paese:</strong>
+        ${countryPills}
+      </div>
+    </div>
+  `;
+}
+
+function renderNovitaView(items) {
+  novitaLastItems = Array.isArray(items) ? items : [];
+  currentItemsMap = {};
+  let html = renderNovitaFilterBoxHtml();
+
+  if (novitaLastItems.length === 0) {
+    resultsEl.innerHTML = html + '<div class="empty-msg">Nessuna novità trovata con i filtri selezionati.</div>';
+    return;
+  }
+
+  let idx = 0;
+  for (const f of novitaLastItems) {
+    const key = 'item_' + (idx++);
+    currentItemsMap[key] = f;
+    const badges = (f.sources || ['tmdb']).map(renderSourceBadge).join('');
+    const posterHtml = f.poster_url
+      ? `<img class="unified-poster" src="${escHtml(f.poster_url)}" alt="${escHtml(f.titolo_it || '')}" loading="lazy" />`
+      : '';
+    const metaParts = [];
+    if (f.titolo_orig && f.titolo_orig !== f.titolo_it) metaParts.push(escHtml(f.titolo_orig));
+    if (f.release_date) metaParts.push(escHtml(f.release_date));
+    else if (f.anno) metaParts.push(escHtml(String(f.anno)));
+    if (f.paese) metaParts.push(escHtml(f.paese));
+    if (f.generi) metaParts.push(escHtml(f.generi));
+    const ratingsHtml = renderUnifiedRatingsHtml(f.ratings);
+    const imdbBadge = f.imdb_rating ? `<div style="margin:4px 0;">${formatImdbBadgeHtml(f, false)}</div>` : '';
+    const overviewHtml = f.recensione
+      ? `<div class="unified-reviews-list"><div class="unified-review-block"><div class="unified-review-header">${renderSourceBadge('tmdb')} <span>Sinossi TMDB</span></div><div class="unified-review-snippet">${escHtml(f.recensione)}</div></div></div>`
+      : '';
+
+    html += `
+      <article class="card unified-card" style="border-left-color:#1d4ed8;" onclick="openCardFromList('${key}')">
+        <div class="unified-card-layout">
+          ${posterHtml}
+          <div class="unified-card-main">
+            <div class="unified-badges-row" style="align-items:center;">${badges}<button type="button" class="btn-streaming btn-streaming-sm" onclick="checkFilmStreamingOnCard(event, '${key}')">Vedi in streaming free</button></div>
+            <div id="cardStream_${key}" onclick="event.stopPropagation()"></div>
+            <div class="card-top">
+              <h2 class="film-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2>
+            </div>
+            ${metaParts.length ? `<div class="meta">${metaParts.join(' &middot; ')}</div>` : ''}
+            ${ratingsHtml}
+            ${imdbBadge}
+            ${overviewHtml}
+          </div>
+        </div>
+      </article>
+    `;
+  }
+  resultsEl.innerHTML = html;
+}
+
+async function loadNovita(keepScroll = false) {
+  if (searchSource !== 'novita') return;
+  const params = new URLSearchParams();
+  if (novitaSelectedGenres.size > 0) params.set('genres', Array.from(novitaSelectedGenres).join(','));
+  if (novitaSelectedYears.size > 0) params.set('years', Array.from(novitaSelectedYears).join(','));
+  if (novitaVoteMin) params.set('vote_min', novitaVoteMin);
+  if (novitaVoteMax) params.set('vote_max', novitaVoteMax);
+  if (novitaSelectedCountries.size > 0) params.set('countries', Array.from(novitaSelectedCountries).join(','));
+
+  const boxHtml = renderNovitaFilterBoxHtml();
+  resultsEl.innerHTML = boxHtml + '<div class="empty-msg">Caricamento delle ultime 60 novità da TMDB...</div>';
+
+  try {
+    const resp = await fetch(`${API_ENDPOINTS.tmdbNovita}?${params.toString()}`);
+    const data = await resp.json();
+    if (searchSource !== 'novita') return;
+    if (!resp.ok || data.error) {
+      if (data.missing_key) {
+        renderMissingApiKeyPrompt('tmdb', data.error);
+        return;
+      }
+      resultsEl.innerHTML = renderNovitaFilterBoxHtml() + `<div class="error-msg">${escHtml(data.error || 'Errore caricamento novità')}</div>`;
+      return;
+    }
+    if (Array.isArray(data.genres) && data.genres.length > 0 && novitaGenresList.length === 0) {
+      novitaGenresList = data.genres;
+    }
+    renderNovitaView(data.items || []);
+    if (!keepScroll) window.scrollTo({ top: 0, behavior: 'smooth' });
+  } catch (err) {
+    if (searchSource !== 'novita') return;
+    resultsEl.innerHTML = renderNovitaFilterBoxHtml() + `<div class="error-msg">Errore locale: ${escHtml(err.message)}</div>`;
+  }
+}
+
 form.addEventListener('submit', (e) => {
   e.preventDefault();
+  if (searchSource === 'novita') {
+    if (input.value.trim()) {
+      exitNovitaToClassicSearch();
+    } else {
+      loadNovita(false);
+      return;
+    }
+  }
   runSearch(false);
 });
 

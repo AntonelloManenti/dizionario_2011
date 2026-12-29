@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from typing import Any
 import urllib.error
 import urllib.parse
@@ -145,13 +146,203 @@ def _safe_movie_detail(movie_stub: dict[str, Any], api_key: str) -> dict[str, An
         return _normalize_tmdb_movie(movie_stub)
 
 
+_GENRES_CACHE: dict[str, list[dict[str, Any]]] = {}
+
+
 def get_tmdb_genres(api_key: str) -> list[dict[str, Any]]:
     """Fetch official TMDB movie genres in Italian."""
     key = (api_key or "").strip()
     if not key:
         return []
+    if key in _GENRES_CACHE:
+        return _GENRES_CACHE[key]
     data = _tmdb_get("/genre/movie/list", key)
-    return data.get("genres") or []
+    genres = data.get("genres") or []
+    if genres:
+        _GENRES_CACHE[key] = genres
+    return genres
+
+
+def _format_discover_movie_as_unified(
+    movie: dict[str, Any],
+    genre_map: dict[int, str],
+) -> dict[str, Any]:
+    """Normalize a TMDB /discover/movie stub into the unified card/modal shape."""
+    mid = movie.get("id")
+    release_date = str(movie.get("release_date") or "").strip()
+    anno = _extract_year(release_date)
+    genre_ids = [int(gid) for gid in (movie.get("genre_ids") or []) if str(gid).isdigit()]
+    genre_names = [genre_map[gid] for gid in genre_ids if gid in genre_map]
+    origin_codes = [str(c).strip().upper() for c in (movie.get("origin_country") or []) if str(c).strip()]
+    vote_avg = movie.get("vote_average")
+    vote_cnt = int(movie.get("vote_count") or 0)
+    tmdb_vote = round(float(vote_avg), 1) if (vote_avg and vote_cnt > 0) else None
+    poster_path = str(movie.get("poster_path") or "").strip()
+    poster_url = f"https://image.tmdb.org/t/p/w342{poster_path}" if poster_path else ""
+    tmdb_url = f"https://www.themoviedb.org/movie/{mid}" if mid else "https://www.themoviedb.org/"
+    overview = str(movie.get("overview") or "").strip()
+
+    ratings: list[dict[str, Any]] = []
+    if tmdb_vote is not None:
+        ratings.append({
+            "source": "tmdb",
+            "label": "TMDB",
+            "value": f"{tmdb_vote:.1f}/10",
+            "votes": vote_cnt,
+        })
+    reviews: list[dict[str, Any]] = []
+    if overview:
+        reviews.append({
+            "source": "tmdb",
+            "label": "Sinossi TMDB",
+            "text": overview,
+            "url": tmdb_url,
+        })
+
+    return {
+        "id": mid,
+        "source": "unified",
+        "sources": ["tmdb"],
+        "titolo_it": str(movie.get("title") or movie.get("original_title") or "(Senza titolo)"),
+        "titolo_orig": str(movie.get("original_title") or ""),
+        "anno": anno,
+        "release_date": release_date,
+        "durata_min": None,
+        "paese": ", ".join(origin_codes),
+        "origin_country_codes": origin_codes,
+        "generi": ", ".join(genre_names),
+        "genre_ids": genre_ids,
+        "regista": "",
+        "cast": "",
+        "recensione": overview,
+        "tmdb_vote": tmdb_vote,
+        "tmdb_vote_count": vote_cnt,
+        "poster_url": poster_url,
+        "tmdb_url": tmdb_url,
+        "ratings": ratings,
+        "reviews": reviews,
+        "discrepancies": [],
+        "field_sources": {"titolo_orig": "TMDB"} if movie.get("original_title") else {},
+        "local_match_status": "none",
+        "local_film": None,
+    }
+
+
+def discover_latest_tmdb_movies(
+    api_key: str,
+    filters: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Fetch the latest 60 TMDB releases (pages 1, 2, 3) with optional multi-select filters."""
+    key = (api_key or "").strip()
+    if not key:
+        return {
+            "ok": False,
+            "missing_key": True,
+            "error": "API Key TMDB non configurata.",
+            "items": [],
+            "genres": [],
+        }
+
+    flt = filters or {}
+    today_str = datetime.now().strftime("%Y-%m-%d")
+
+    params: dict[str, Any] = {
+        "language": "it-IT",
+        "include_adult": "false",
+        "primary_release_date.lte": today_str,
+        "sort_by": "primary_release_date.desc",
+        "vote_count.gte": 5,
+    }
+
+    # Multi-select genres -> with_genres (comma-separated)
+    raw_genres = str(flt.get("genres") or "").strip()
+    genre_ids_param = [g.strip() for g in raw_genres.split(",") if g.strip().isdigit()]
+    if genre_ids_param:
+        params["with_genres"] = ",".join(dict.fromkeys(genre_ids_param))
+
+    # Multi-select years
+    raw_years = str(flt.get("years") or "").strip()
+    selected_years: list[int] = []
+    for y in raw_years.split(","):
+        ys = y.strip()
+        if len(ys) == 4 and ys.isdigit():
+            yi = int(ys)
+            if yi not in selected_years:
+                selected_years.append(yi)
+    selected_years_set = set(selected_years)
+    if len(selected_years) == 1:
+        params["primary_release_year"] = selected_years[0]
+    elif len(selected_years) > 1:
+        min_y, max_y = min(selected_years), max(selected_years)
+        params["primary_release_date.gte"] = f"{min_y}-01-01"
+        max_end = f"{max_y}-12-31"
+        params["primary_release_date.lte"] = min(today_str, max_end)
+
+    # Rating range -> vote_average.gte / vote_average.lte
+    raw_vmin = str(flt.get("vote_min") or "").strip()
+    raw_vmax = str(flt.get("vote_max") or "").strip()
+    if raw_vmin:
+        try:
+            params["vote_average.gte"] = float(raw_vmin)
+        except ValueError:
+            pass
+    if raw_vmax:
+        try:
+            params["vote_average.lte"] = float(raw_vmax)
+        except ValueError:
+            pass
+
+    # Multi-select countries -> with_origin_country (pipe-separated OR for intuitive multi-country)
+    raw_countries = str(flt.get("countries") or "").strip()
+    country_codes = [c.strip().upper() for c in raw_countries.split(",") if len(c.strip()) == 2 and c.strip().isalpha()]
+    if country_codes:
+        params["with_origin_country"] = "|".join(dict.fromkeys(country_codes))
+
+    try:
+        genres_list = get_tmdb_genres(key)
+    except Exception:
+        genres_list = []
+    genre_map = {int(g["id"]): str(g["name"]) for g in genres_list if g.get("id") and g.get("name")}
+
+    def _fetch_page(page_num: int) -> list[dict[str, Any]]:
+        data = _tmdb_get("/discover/movie", key, {**params, "page": page_num})
+        return data.get("results") or []
+
+    try:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            pages = list(pool.map(_fetch_page, (1, 2, 3)))
+    except WikiHttpError as exc:
+        if exc.status == 401:
+            return {"ok": False, "error": "API Key TMDB non valida (401).", "items": [], "genres": genres_list}
+        return {"ok": False, "error": f"Errore TMDB (HTTP {exc.status}).", "items": [], "genres": genres_list}
+    except Exception as exc:
+        return {"ok": False, "error": f"Errore connessione TMDB: {exc}", "items": [], "genres": genres_list}
+
+    seen_ids: set[int] = set()
+    items: list[dict[str, Any]] = []
+    for page_items in pages:
+        for stub in page_items:
+            mid = stub.get("id")
+            if mid in seen_ids:
+                continue
+            if mid is not None:
+                seen_ids.add(mid)
+            if selected_years_set:
+                y_val = _extract_year(stub.get("release_date"))
+                if y_val not in selected_years_set:
+                    continue
+            items.append(_format_discover_movie_as_unified(stub, genre_map))
+            if len(items) >= 60:
+                break
+        if len(items) >= 60:
+            break
+
+    return {
+        "ok": True,
+        "items": items,
+        "total": len(items),
+        "genres": genres_list,
+    }
 
 
 def _normalize_country_code(raw: str) -> str:
