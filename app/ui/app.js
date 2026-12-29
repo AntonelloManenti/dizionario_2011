@@ -414,6 +414,7 @@ window.checkFilmStreaming = async function(itemKey, forceRefresh = false) {
       }),
     });
     const res = await resp.json();
+    if (activeKey !== itemKey) return;
     if (res.status === 'found' && res.url) {
       const domTxt = res.domain ? ` <small style="color:#475569;">(${escHtml(res.domain)})</small>` : '';
       panel.innerHTML = `
@@ -1933,6 +1934,7 @@ function renderModalView(itemKey) {
         <button type="button" class="btn-streaming" onclick="checkFilmStreaming('${itemKey}')">Vedi in streaming free</button>
         ${f.local_film ? `<button type="button" class="btn-wiki" onclick="openLocalFromUnified('${itemKey}')">Apri scheda Mereghetti (Verifica / Edit)</button>` : ''}
       </div>
+      <div id="streamingPanel"></div>
       <div class="unified-badges-row">${badges}</div>
       <div class="unified-card-layout" style="margin-bottom:10px;">
         ${posterHtml}
@@ -1947,7 +1949,6 @@ function renderModalView(itemKey) {
         </div>
       </div>
       ${(reviewsHtml || webHtml) ? `<div class="unified-reviews-list">${reviewsHtml}${webHtml}</div>` : ''}
-      <div id="streamingPanel"></div>
       <div class="modal-export-bar">
         <span style="font-size:0.8rem;font-weight:600;color:#475569;margin-right:2px;">Esporta scheda:</span>
         <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'xlsx')">Excel (.xlsx)</button>
@@ -2010,6 +2011,7 @@ function renderModalView(itemKey) {
       <div class="modal-top-actions">
         <button type="button" class="btn-streaming" onclick="checkFilmStreaming('${itemKey}')">Vedi in streaming free</button>
       </div>
+      <div id="streamingPanel"></div>
       <div class="status-badges"><span class="status-pill">${sourceBadge}</span></div>
       <h2 class="modal-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
     `;
@@ -2021,7 +2023,6 @@ function renderModalView(itemKey) {
     if (f.recensione) html += `<div class="modal-review"><strong>Sinossi:</strong> ${highlight(f.recensione, q)}</div>`;
 
     html += `
-      <div id="streamingPanel"></div>
       <div class="modal-footer">
         <a class="btn-std" style="text-decoration:none;" href="${escHtml(extUrl)}" target="_blank" rel="noopener">${extLabel}</a>
         <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'xlsx')">Excel (.xlsx)</button>
@@ -2055,6 +2056,7 @@ function renderModalView(itemKey) {
     <div class="modal-top-actions">
       <button type="button" class="btn-streaming" onclick="checkFilmStreaming('${itemKey}')">Vedi in streaming free</button>
     </div>
+    <div id="streamingPanel"></div>
     <h2 class="modal-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
   `;
   if (f.stelle !== null && f.stelle !== undefined && f.stelle !== '') {
@@ -2070,7 +2072,6 @@ function renderModalView(itemKey) {
 
   html += `
     <div id="wikiPanel"></div>
-    <div id="streamingPanel"></div>
     <div class="modal-export-bar">
       <span style="font-size:0.8rem;font-weight:600;color:#475569;margin-right:2px;">Esporta scheda:</span>
       <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'xlsx')">Excel (.xlsx)</button>
