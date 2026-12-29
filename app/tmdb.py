@@ -413,6 +413,16 @@ def _format_discover_movie_as_unified(
     }
 
 
+_NOVITA_DECADE_RANGES: dict[str, tuple[str | None, str]] = {
+    "2010s": ("2010-01-01", "2019-12-31"),
+    "2000s": ("2000-01-01", "2009-12-31"),
+    "1990s": ("1990-01-01", "1999-12-31"),
+    "1980s": ("1980-01-01", "1989-12-31"),
+    "1970s": ("1970-01-01", "1979-12-31"),
+    "pre-1970": (None, "1969-12-31"),
+}
+
+
 def discover_latest_tmdb_movies(
     api_key: str,
     filters: dict[str, Any] | None = None,
@@ -461,13 +471,66 @@ def discover_latest_tmdb_movies(
                 selected_years.append(yi)
     selected_years_set = set(selected_years)
 
+    raw_decade = str(flt.get("decade") or "").strip().lower()
+    decade_bounds = _NOVITA_DECADE_RANGES.get(raw_decade)
+
+    def _parse_year_opt(val: Any) -> int | None:
+        s = str(val or "").strip()
+        if len(s) == 4 and s.isdigit():
+            yi = int(s)
+            if 1890 <= yi <= current_year + 2:
+                return yi
+        return None
+
+    year_from = _parse_year_opt(flt.get("year_from"))
+    year_to = _parse_year_opt(flt.get("year_to"))
+
     raw_vmin = str(flt.get("vote_min") or "").strip()
     raw_vmax = str(flt.get("vote_max") or "").strip()
     raw_countries = str(flt.get("countries") or "").strip()
     country_codes = list(dict.fromkeys(c.strip().upper() for c in raw_countries.split(",") if len(c.strip()) == 2 and c.strip().isalpha()))
 
-    has_filters = bool(genre_ids_param or selected_years or raw_vmin or raw_vmax or country_codes)
-    has_past_year = any(y < current_year for y in selected_years)
+    has_year_filter = bool(year_from is not None or year_to is not None or decade_bounds is not None or selected_years)
+    has_filters = bool(genre_ids_param or has_year_filter or raw_vmin or raw_vmax or country_codes)
+
+    has_past_year = False
+    year_params: dict[str, Any] = {}
+    apply_exact_years_postfilter = False
+
+    if year_from is not None or year_to is not None:
+        if year_from is not None and year_to is not None:
+            lo, hi = (year_from, year_to) if year_from <= year_to else (year_to, year_from)
+            if lo == hi:
+                year_params[year_key] = lo
+                has_past_year = lo < current_year
+            else:
+                year_params[date_gte_key] = f"{lo}-01-01"
+                year_params[date_lte_key] = min(today_str, f"{hi}-12-31")
+                has_past_year = lo < current_year or hi < current_year
+        elif year_from is not None:
+            year_params[date_gte_key] = f"{year_from}-01-01"
+            year_params[date_lte_key] = today_str
+            has_past_year = year_from < current_year
+        elif year_to is not None:
+            year_params[date_lte_key] = min(today_str, f"{year_to}-12-31")
+            has_past_year = year_to < current_year
+    elif decade_bounds is not None:
+        d_gte, d_lte = decade_bounds
+        if d_gte:
+            year_params[date_gte_key] = d_gte
+        year_params[date_lte_key] = min(today_str, d_lte)
+        has_past_year = True
+    elif len(selected_years) == 1:
+        year_params[year_key] = selected_years[0]
+        has_past_year = selected_years[0] < current_year
+        apply_exact_years_postfilter = True
+    elif len(selected_years) > 1:
+        min_y, max_y = min(selected_years), max(selected_years)
+        year_params[date_gte_key] = f"{min_y}-01-01"
+        year_params[date_lte_key] = min(today_str, f"{max_y}-12-31")
+        has_past_year = any(y < current_year for y in selected_years)
+        apply_exact_years_postfilter = True
+
     sort_by = "popularity.desc" if (has_filters and has_past_year) else default_sort
 
     params: dict[str, Any] = {
@@ -477,17 +540,10 @@ def discover_latest_tmdb_movies(
         "sort_by": sort_by,
         "vote_count.gte": 5,
     }
+    params.update(year_params)
 
     if genre_ids_param:
         params["with_genres"] = ",".join(genre_ids_param)
-
-    if len(selected_years) == 1:
-        params[year_key] = selected_years[0]
-    elif len(selected_years) > 1:
-        min_y, max_y = min(selected_years), max(selected_years)
-        params[date_gte_key] = f"{min_y}-01-01"
-        max_end = f"{max_y}-12-31"
-        params[date_lte_key] = min(today_str, max_end)
 
     if raw_vmin:
         try:
@@ -578,7 +634,7 @@ def discover_latest_tmdb_movies(
             continue
         if mid is not None:
             seen_ids_f.add(mid)
-        if selected_years_set:
+        if apply_exact_years_postfilter and selected_years_set:
             y_val = _extract_year(stub.get(date_field))
             if y_val not in selected_years_set:
                 continue

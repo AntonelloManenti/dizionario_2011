@@ -298,6 +298,41 @@ class TestTmdbSearch(unittest.TestCase):
         self.assertEqual(seen_params[0]["sort_by"], "popularity.desc")
         self.assertEqual(res_tv["items"][0]["media_type"], "tv")
 
+        # 4) Decade pill: 1990s (movie) & pre-1970 (tv)
+        seen_params.clear()
+        with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
+            discover_latest_tmdb_movies("fake-key", filters={"media_type": "movie", "decade": "1990s"})
+        self.assertEqual(seen_params[0]["primary_release_date.gte"], "1990-01-01")
+        self.assertEqual(seen_params[0]["primary_release_date.lte"], "1999-12-31")
+        self.assertEqual(seen_params[0]["sort_by"], "popularity.desc")
+
+        seen_params.clear()
+        with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
+            discover_latest_tmdb_movies("fake-key", filters={"media_type": "tv", "decade": "pre-1970"})
+        self.assertNotIn("first_air_date.gte", seen_params[0])
+        self.assertEqual(seen_params[0]["first_air_date.lte"], "1969-12-31")
+        self.assertEqual(seen_params[0]["sort_by"], "popularity.desc")
+
+        # 5) Free range Da/A: only Da, exact same year, and range on TV
+        seen_params.clear()
+        with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
+            discover_latest_tmdb_movies("fake-key", filters={"media_type": "movie", "year_from": "1954"})
+        self.assertEqual(seen_params[0]["primary_release_date.gte"], "1954-01-01")
+        self.assertEqual(seen_params[0]["sort_by"], "popularity.desc")
+
+        seen_params.clear()
+        with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
+            discover_latest_tmdb_movies("fake-key", filters={"media_type": "movie", "year_from": "1976", "year_to": "1976"})
+        self.assertEqual(seen_params[0]["primary_release_year"], 1976)
+        self.assertEqual(seen_params[0]["sort_by"], "popularity.desc")
+
+        seen_params.clear()
+        with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
+            discover_latest_tmdb_movies("fake-key", filters={"media_type": "tv", "year_from": "1985", "year_to": "1980"})
+        self.assertEqual(seen_params[0]["first_air_date.gte"], "1980-01-01")
+        self.assertEqual(seen_params[0]["first_air_date.lte"], "1985-12-31")
+        self.assertEqual(seen_params[0]["sort_by"], "popularity.desc")
+
     def test_search_tmdb_tv_and_detail(self) -> None:
         from app.tmdb import get_tmdb_tv_detail, search_tmdb_tv
 
