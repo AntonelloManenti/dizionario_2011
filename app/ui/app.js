@@ -908,7 +908,15 @@ modal.addEventListener('click', (e) => {
   if (e.target === modal && modalBackdropMouseDown) closeModal();
   modalBackdropMouseDown = false;
 });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    if (isPosterLightboxOpen()) {
+      closePosterLightbox();
+      return;
+    }
+    closeModal();
+  }
+});
 
 function hasActiveTmdbFilters() {
   const tmdbIds = ['tmdbYearMin', 'tmdbYearMax', 'tmdbGenre', 'tmdbCountry', 'tmdbVoteMin', 'tmdbPerson', 'tmdbDurMin', 'tmdbDurMax'];
@@ -2412,6 +2420,87 @@ form.addEventListener('submit', (e) => {
 });
 
 // ======================== SCHEDA FILM & WIKIPEDIA ========================
+function getHighResPosterUrl(f) {
+  if (!f) return '';
+  if (f.poster_hd_url) return String(f.poster_hd_url);
+  if (f.poster_path) return `https://image.tmdb.org/t/p/original${f.poster_path}`;
+  if (f.poster_url) return String(f.poster_url).replace(/\/t\/p\/w\d+\//, '/t/p/original/');
+  return '';
+}
+
+function renderModalPosterHtml(f) {
+  if (!f || !f.poster_url) return '';
+  const hdUrl = getHighResPosterUrl(f) || f.poster_url;
+  const titleAttr = escHtml(f.titolo_it || 'Locandina');
+  return `
+    <div class="poster-zoom-wrap" onclick="openPosterLightbox(decodeURIComponent('${encodeURIComponent(hdUrl)}'), decodeURIComponent('${encodeURIComponent(f.titolo_it || '')}'))" title="Clicca per ingrandire la locandina" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}">
+      <img class="unified-poster-modal" src="${escHtml(f.poster_url)}" alt="${titleAttr}" />
+      <span class="poster-zoom-badge" aria-hidden="true">🔍</span>
+    </div>
+  `;
+}
+
+function ensurePosterLightboxEl() {
+  let el = document.getElementById('posterLightbox');
+  if (el) return el;
+  el = document.createElement('div');
+  el.id = 'posterLightbox';
+  el.className = 'poster-lightbox';
+  el.innerHTML = `
+    <button type="button" class="poster-lightbox-close" aria-label="Chiudi locandina" onclick="closePosterLightbox()">×</button>
+    <img id="posterLightboxImg" class="poster-lightbox-img" src="" alt="" />
+  `;
+  el.addEventListener('click', (e) => {
+    if (e.target === el) closePosterLightbox();
+  });
+  document.body.appendChild(el);
+  return el;
+}
+
+function isPosterLightboxOpen() {
+  const el = document.getElementById('posterLightbox');
+  return Boolean(el && el.classList.contains('open'));
+}
+
+window.openPosterLightbox = function(imgUrl, altText = '') {
+  if (!imgUrl) return;
+  const el = ensurePosterLightboxEl();
+  const img = document.getElementById('posterLightboxImg');
+  if (img) {
+    img.src = imgUrl;
+    img.alt = altText || 'Locandina';
+  }
+  el.classList.add('open');
+};
+
+window.closePosterLightbox = function() {
+  const el = document.getElementById('posterLightbox');
+  if (!el) return;
+  el.classList.remove('open');
+  const img = document.getElementById('posterLightboxImg');
+  if (img) img.src = '';
+};
+
+function renderTrailerButtonHtml(f, detailsLoaded = false) {
+  const tr = f && f.trailer;
+  if (tr && tr.url) {
+    const lang = String(tr.lang || '').toLowerCase();
+    let label = 'Guarda trailer';
+    if (lang === 'it') {
+      label = 'Guarda trailer (ITA)';
+    } else if (lang === 'en') {
+      label = 'Guarda trailer (EN)';
+    } else if (lang) {
+      label = `Guarda trailer (Lingua orig. - ${lang.toUpperCase()})`;
+    }
+    return `<a class="btn-trailer" href="${escHtml(tr.url)}" target="_blank" rel="noopener" title="${escHtml(tr.name || label)}">▶ ${escHtml(label)}</a>`;
+  }
+  if (detailsLoaded) {
+    return '<span class="trailer-unavailable">Trailer non disponibile</span>';
+  }
+  return '';
+}
+
 function renderModalView(itemKey) {
   const f = currentItemsMap[itemKey];
   if (!f) return;
@@ -2424,9 +2513,7 @@ function renderModalView(itemKey) {
 
   if (isUnified) {
     const badges = (f.sources || []).map(renderSourceBadge).join('');
-    const posterHtml = f.poster_url
-      ? `<img class="unified-poster-modal" src="${escHtml(f.poster_url)}" alt="${escHtml(f.titolo_it || '')}" />`
-      : '';
+    const posterHtml = renderModalPosterHtml(f);
     const fs = f.field_sources || {};
     const isTvItem = f.media_type === 'tv';
     const metaLines = [];
@@ -2480,10 +2567,13 @@ function renderModalView(itemKey) {
         extLinks.push(imdbDet);
       }
     }
+    const detailsReady = Boolean(f._tvDetailsLoaded || f._movieDetailsLoaded || f.trailer);
+    const trailerBtnHtml = renderTrailerButtonHtml(f, detailsReady);
 
     modalBody.innerHTML = `
       <div class="modal-top-actions">
         <button type="button" class="btn-streaming" onclick="apriStreamingFree('${itemKey}', event, false)">Vedi in streaming free</button>
+        ${trailerBtnHtml}
         ${f.local_film ? `<button type="button" class="btn-wiki" onclick="openLocalFromUnified('${itemKey}')">Apri scheda Mereghetti (Verifica / Edit)</button>` : ''}
       </div>
       <div id="streamingPanel"></div>
@@ -2515,7 +2605,7 @@ function renderModalView(itemKey) {
     `;
     modal.classList.add('open');
     modal.scrollTop = 0;
-    // Lazy-load full TV show details (seasons, episodes, creators, cast) when opened from Novità
+    // Lazy-load full TV show details (seasons, episodes, creators, cast, trailer, HD poster)
     if (isTvItem && f.id && !f._tvDetailsLoaded) {
       f._tvDetailsLoaded = true;
       fetch(`${API_ENDPOINTS.tmdbTv}?id=${encodeURIComponent(f.id)}`)
@@ -2536,13 +2626,33 @@ function renderModalView(itemKey) {
         })
         .catch(() => {});
     }
+    // Lazy-load full movie details (trailer, HD poster) when a TMDB movie id is present
+    const tmdbMovieId = (!isTvItem && Array.isArray(f.sources) && f.sources.includes('tmdb') && f.tmdb_url)
+      ? (String(f.tmdb_url).match(/\/movie\/(\d+)/) || [])[1]
+      : '';
+    if (!isTvItem && tmdbMovieId && !f._movieDetailsLoaded && !f.trailer) {
+      f._movieDetailsLoaded = true;
+      fetch(`${API_ENDPOINTS.tmdbMovie}?id=${encodeURIComponent(tmdbMovieId)}`)
+        .then(r => r.json())
+        .then(d => {
+          if (!d || !d.ok || !d.film || activeKey !== itemKey) return;
+          const det = d.film;
+          currentItemsMap[itemKey] = {
+            ...f,
+            trailer: det.trailer || null,
+            poster_path: det.poster_path || f.poster_path || '',
+            poster_hd_url: det.poster_hd_url || f.poster_hd_url || '',
+            _movieDetailsLoaded: true,
+          };
+          renderModalView(itemKey);
+        })
+        .catch(() => {});
+    }
     return;
   }
 
   if (isWiki) {
-    const posterHtml = f.poster_url
-      ? `<img class="unified-poster-modal" src="${escHtml(f.poster_url)}" alt="${escHtml(f.titolo_it || '')}" />`
-      : '';
+    const posterHtml = renderModalPosterHtml(f);
     modalBody.innerHTML = `
       <div class="unified-badges-row">${renderSourceBadge('wikipedia')}</div>
       <div class="unified-card-layout">
@@ -2570,30 +2680,41 @@ function renderModalView(itemKey) {
   }
 
   if (isTmdb || isOmdb) {
+    const isTvTmdb = isTmdb && f.media_type === 'tv';
+    const posterHtml = renderModalPosterHtml(f);
     const metaChips = [];
     if (f.titolo_orig) metaChips.push(`<span>${highlight(f.titolo_orig, q)}</span>`);
     if (f.paese) metaChips.push(`<span>${highlight(f.paese, q)}</span>`);
     if (f.anno) metaChips.push(`<span>${highlight(String(f.anno), q)}</span>`);
     if (f.durata_min) metaChips.push(`<span>${escHtml(f.durata_min + "'")}</span>`);
+    if (f.stagioni) metaChips.push(`<span>${escHtml(f.stagioni + (f.stagioni === 1 ? ' stagione' : ' stagioni'))}</span>`);
+    if (f.episodi) metaChips.push(`<span>${escHtml(f.episodi + ' episodi')}</span>`);
 
     const ratingText = isTmdb ? formatFilmRating(f, true) : (f.tmdb_vote ? `★ ${Number(f.tmdb_vote).toFixed(1)}/10 (IMDb)` : '');
     const sourceBadge = isTmdb ? 'Fonte: TMDB (Live)' : 'Fonte: OMDb (Live)';
     const extUrl = isTmdb ? (f.tmdb_url || 'https://www.themoviedb.org/') : (f.omdb_url || 'https://www.omdbapi.com/');
     const extLabel = isTmdb ? 'Apri su TMDB' : 'Apri su IMDb';
+    const detailsReady = Boolean(f._tvDetailsLoaded || f._movieDetailsLoaded || f.trailer);
+    const trailerBtnHtml = isTmdb ? renderTrailerButtonHtml(f, detailsReady) : '';
     let html = `
       <div class="modal-top-actions">
         <button type="button" class="btn-streaming" onclick="apriStreamingFree('${itemKey}', event, false)">Vedi in streaming free</button>
+        ${trailerBtnHtml}
       </div>
       <div id="streamingPanel"></div>
       <div class="status-badges"><span class="status-pill">${sourceBadge}</span></div>
-      <h2 class="modal-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
+      <div class="unified-card-layout" style="margin-bottom:10px;">
+        ${posterHtml}
+        <div class="unified-card-main">
+          <h2 class="modal-title">${highlight(f.titolo_it || '(Senza titolo)', q)}</h2>
+          ${ratingText ? `<div class="modal-stars" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span>${escHtml(ratingText)}</span>${formatImdbBadgeHtml(f, true)}</div>` : (f.imdb_rating ? `<div class="modal-stars">${formatImdbBadgeHtml(f, true)}</div>` : '')}
+          ${metaChips.length ? `<div class="modal-meta">${metaChips.join(' &middot; ')}</div>` : ''}
+          ${f.regista ? `<div class="modal-meta"><strong>${isTvTmdb ? 'Creatori' : 'Regia'}:</strong> ${highlight(f.regista, q)}</div>` : ''}
+          ${f.cast ? `<div class="modal-meta"><strong>Cast:</strong> ${highlight(f.cast, q)}</div>` : ''}
+        </div>
+      </div>
+      ${f.recensione ? `<div class="modal-review"><strong>Sinossi:</strong> ${highlight(f.recensione, q)}</div>` : ''}
     `;
-    if (ratingText) html += `<div class="modal-stars" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span>${escHtml(ratingText)}</span>${formatImdbBadgeHtml(f, true)}</div>`;
-    else if (f.imdb_rating) html += `<div class="modal-stars">${formatImdbBadgeHtml(f, true)}</div>`;
-    if (metaChips.length) html += `<div class="modal-meta">${metaChips.join(' &middot; ')}</div>`;
-    if (f.regista) html += `<div class="modal-meta"><strong>Regia:</strong> ${highlight(f.regista, q)}</div>`;
-    if (f.cast) html += `<div class="modal-meta"><strong>Cast:</strong> ${highlight(f.cast, q)}</div>`;
-    if (f.recensione) html += `<div class="modal-review"><strong>Sinossi:</strong> ${highlight(f.recensione, q)}</div>`;
 
     html += `
       <div class="modal-footer">
@@ -2607,6 +2728,30 @@ function renderModalView(itemKey) {
     modalBody.innerHTML = html;
     modal.classList.add('open');
     modal.scrollTop = 0;
+
+    if (isTmdb && f.id && !f.trailer) {
+      if (isTvTmdb && !f._tvDetailsLoaded) {
+        f._tvDetailsLoaded = true;
+        fetch(`${API_ENDPOINTS.tmdbTv}?id=${encodeURIComponent(f.id)}`)
+          .then(r => r.json())
+          .then(d => {
+            if (!d || !d.ok || !d.film || activeKey !== itemKey) return;
+            currentItemsMap[itemKey] = { ...f, ...d.film, _tvDetailsLoaded: true };
+            renderModalView(itemKey);
+          })
+          .catch(() => {});
+      } else if (!isTvTmdb && !f._movieDetailsLoaded) {
+        f._movieDetailsLoaded = true;
+        fetch(`${API_ENDPOINTS.tmdbMovie}?id=${encodeURIComponent(f.id)}`)
+          .then(r => r.json())
+          .then(d => {
+            if (!d || !d.ok || !d.film || activeKey !== itemKey) return;
+            currentItemsMap[itemKey] = { ...f, ...d.film, _movieDetailsLoaded: true };
+            renderModalView(itemKey);
+          })
+          .catch(() => {});
+      }
+    }
     return;
   }
 

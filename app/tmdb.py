@@ -78,8 +78,90 @@ def _extract_year(release_date: str | None) -> int | None:
     return None
 
 
+def _pick_best_trailer(videos_payload: Any, original_language: str = "") -> dict[str, Any] | None:
+    """Select the best YouTube trailer/teaser prioritizing Italian, then original/English, then any language."""
+    if not isinstance(videos_payload, dict):
+        return None
+    results = videos_payload.get("results")
+    if not isinstance(results, list) or not results:
+        return None
+
+    orig_lang = str(original_language or "").strip().lower()
+    yt_videos: list[dict[str, Any]] = []
+    for v in results:
+        if not isinstance(v, dict):
+            continue
+        if str(v.get("site") or "").strip().lower() != "youtube":
+            continue
+        key = str(v.get("key") or "").strip()
+        if not key:
+            continue
+        yt_videos.append(v)
+
+    if not yt_videos:
+        return None
+
+    def _lang_rank(lang: str) -> int:
+        if lang == "it":
+            return 0
+        if orig_lang and lang == orig_lang:
+            return 1
+        if lang == "en":
+            return 2
+        return 3
+
+    def _sort_key(v: dict[str, Any]) -> tuple[int, int, int]:
+        vtype = str(v.get("type") or "").strip().lower()
+        type_rank = 0 if vtype == "trailer" else (1 if vtype == "teaser" else 2)
+        lang = str(v.get("iso_639_1") or "").strip().lower()
+        official_rank = 0 if v.get("official") else 1
+        return (type_rank, _lang_rank(lang), official_rank)
+
+    candidates = [v for v in yt_videos if str(v.get("type") or "").strip().lower() in ("trailer", "teaser")]
+    if not candidates:
+        return None
+
+    best = sorted(candidates, key=_sort_key)[0]
+    key = str(best.get("key") or "").strip()
+    lang = str(best.get("iso_639_1") or "").strip().lower()
+    vtype = str(best.get("type") or "").strip()
+    return {
+        "key": key,
+        "name": str(best.get("name") or "").strip(),
+        "type": vtype,
+        "lang": lang,
+        "official": bool(best.get("official")),
+        "url": f"https://www.youtube.com/watch?v={key}",
+        "embed_url": f"https://www.youtube.com/embed/{key}?autoplay=1",
+    }
+
+
+def _tmdb_get_all_videos(path: str, api_key: str) -> dict[str, Any]:
+    """Fetch /movie/{id}/videos or /tv/{id}/videos without a language filter."""
+    url = f"{TMDB_API_BASE}{path}?{urllib.parse.urlencode({'api_key': api_key})}"
+    return _http_get_json(url, timeout=9.0)
+
+
+def _merge_video_payloads(primary: Any, fallback: Any) -> dict[str, Any]:
+    seen: set[str] = set()
+    merged: list[dict[str, Any]] = []
+    for src in (primary, fallback):
+        if not isinstance(src, dict):
+            continue
+        for v in src.get("results") or []:
+            if not isinstance(v, dict):
+                continue
+            vid = str(v.get("id") or v.get("key") or "")
+            if vid and vid in seen:
+                continue
+            if vid:
+                seen.add(vid)
+            merged.append(v)
+    return {"results": merged}
+
+
 def _normalize_tmdb_movie(movie: dict[str, Any]) -> dict[str, Any]:
-    """Convert a TMDB movie payload (with optional credits) into the UI card/detail shape."""
+    """Convert a TMDB movie detail payload (with optional credits) into the UI card/detail shape."""
     mid = movie.get("id")
     credits = movie.get("credits") or {}
     crew = credits.get("crew") or []
@@ -87,6 +169,7 @@ def _normalize_tmdb_movie(movie: dict[str, Any]) -> dict[str, Any]:
 
     directors = [c.get("name", "").strip() for c in crew if c.get("job") == "Director" and c.get("name")]
     cast_names = [c.get("name", "").strip() for c in cast[:12] if c.get("name")]
+    countries = [c.get("name", "").strip() for c in (movie.get("production_countries") or []) if c.get("name")]
     countries = [c.get("name", "").strip() for c in (movie.get("production_countries") or []) if c.get("name")]
     country_codes = [c.get("iso_3166_1", "").strip().upper() for c in (movie.get("production_countries") or []) if c.get("iso_3166_1")]
     genres = [g.get("name", "").strip() for g in (movie.get("genres") or []) if g.get("name")]
@@ -97,12 +180,16 @@ def _normalize_tmdb_movie(movie: dict[str, Any]) -> dict[str, Any]:
     tmdb_vote = round(float(vote_avg), 1) if (vote_avg and vote_cnt > 0) else None
     poster_path = str(movie.get("poster_path") or "").strip()
     poster_url = f"https://image.tmdb.org/t/p/w342{poster_path}" if poster_path else ""
+    poster_hd_url = f"https://image.tmdb.org/t/p/original{poster_path}" if poster_path else ""
+    orig_lang = str(movie.get("original_language") or "").strip().lower()
+    trailer = _pick_best_trailer(movie.get("videos"), orig_lang)
 
     return {
         "id": mid,
         "source": "tmdb",
         "titolo_it": movie.get("title") or movie.get("original_title") or "(Senza titolo)",
         "titolo_orig": movie.get("original_title") or "",
+        "original_language": orig_lang,
         "anno": _extract_year(movie.get("release_date")),
         "durata_min": movie.get("runtime") or None,
         "paese": ", ".join(countries),
@@ -114,7 +201,10 @@ def _normalize_tmdb_movie(movie: dict[str, Any]) -> dict[str, Any]:
         "recensione": (movie.get("overview") or "").strip(),
         "tmdb_vote": tmdb_vote,
         "tmdb_vote_count": int(vote_cnt),
+        "poster_path": poster_path,
         "poster_url": poster_url,
+        "poster_hd_url": poster_hd_url,
+        "trailer": trailer,
         "tmdb_url": f"https://www.themoviedb.org/movie/{mid}" if mid else "https://www.themoviedb.org/",
     }
 
@@ -128,11 +218,23 @@ def _tmdb_get(path: str, api_key: str, extra_params: dict[str, Any] | None = Non
 
 
 def get_tmdb_movie_detail(movie_id: int, api_key: str) -> dict[str, Any]:
-    """Fetch full TMDB movie details including Italian overview, runtime, and credits."""
+    """Fetch full TMDB movie details including Italian overview, runtime, credits, and best trailer."""
     key = (api_key or "").strip()
     if not key:
         raise ValueError("API Key TMDB non configurata.")
-    data = _tmdb_get(f"/movie/{int(movie_id)}", key, {"append_to_response": "credits"})
+    data = _tmdb_get(
+        f"/movie/{int(movie_id)}",
+        key,
+        {"append_to_response": "credits,videos", "include_video_language": "it,en,null"},
+    )
+    orig_lang = str(data.get("original_language") or "").strip().lower()
+    trailer = _pick_best_trailer(data.get("videos"), orig_lang)
+    if not trailer or trailer.get("lang") != "it":
+        try:
+            all_videos = _tmdb_get_all_videos(f"/movie/{int(movie_id)}/videos", key)
+            data["videos"] = _merge_video_payloads(data.get("videos"), all_videos)
+        except Exception:
+            pass
     return _normalize_tmdb_movie(data)
 
 
@@ -163,6 +265,9 @@ def _normalize_tmdb_tv(show: dict[str, Any]) -> dict[str, Any]:
     tmdb_vote = round(float(vote_avg), 1) if (vote_avg and vote_cnt > 0) else None
     poster_path = str(show.get("poster_path") or "").strip()
     poster_url = f"https://image.tmdb.org/t/p/w342{poster_path}" if poster_path else ""
+    poster_hd_url = f"https://image.tmdb.org/t/p/original{poster_path}" if poster_path else ""
+    orig_lang = str(show.get("original_language") or "").strip().lower()
+    trailer = _pick_best_trailer(show.get("videos"), orig_lang)
     seasons = show.get("number_of_seasons")
     episodes = show.get("number_of_episodes")
 
@@ -172,6 +277,7 @@ def _normalize_tmdb_tv(show: dict[str, Any]) -> dict[str, Any]:
         "source": "tmdb",
         "titolo_it": str(show.get("name") or show.get("original_name") or "(Senza titolo)"),
         "titolo_orig": str(show.get("original_name") or ""),
+        "original_language": orig_lang,
         "anno": _extract_year(first_air),
         "release_date": first_air,
         "durata_min": None,
@@ -186,17 +292,32 @@ def _normalize_tmdb_tv(show: dict[str, Any]) -> dict[str, Any]:
         "recensione": (show.get("overview") or "").strip(),
         "tmdb_vote": tmdb_vote,
         "tmdb_vote_count": vote_cnt,
+        "poster_path": poster_path,
         "poster_url": poster_url,
+        "poster_hd_url": poster_hd_url,
+        "trailer": trailer,
         "tmdb_url": f"https://www.themoviedb.org/tv/{sid}" if sid else "https://www.themoviedb.org/",
     }
 
 
 def get_tmdb_tv_detail(tv_id: int, api_key: str) -> dict[str, Any]:
-    """Fetch full TMDB TV show details including Italian overview, seasons/episodes, and credits."""
+    """Fetch full TMDB TV show details including Italian overview, seasons/episodes, credits, and best trailer."""
     key = (api_key or "").strip()
     if not key:
         raise ValueError("API Key TMDB non configurata.")
-    data = _tmdb_get(f"/tv/{int(tv_id)}", key, {"append_to_response": "credits"})
+    data = _tmdb_get(
+        f"/tv/{int(tv_id)}",
+        key,
+        {"append_to_response": "credits,videos", "include_video_language": "it,en,null"},
+    )
+    orig_lang = str(data.get("original_language") or "").strip().lower()
+    trailer = _pick_best_trailer(data.get("videos"), orig_lang)
+    if not trailer or trailer.get("lang") != "it":
+        try:
+            all_videos = _tmdb_get_all_videos(f"/tv/{int(tv_id)}/videos", key)
+            data["videos"] = _merge_video_payloads(data.get("videos"), all_videos)
+        except Exception:
+            pass
     return _normalize_tmdb_tv(data)
 
 
