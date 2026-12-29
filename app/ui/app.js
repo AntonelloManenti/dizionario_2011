@@ -586,6 +586,9 @@ let novitaGenresByType = { movie: [], tv: [] };
 let novitaMediaType = 'movie';
 let novitaSelectedGenres = new Set();
 let novitaSelectedYears = new Set();
+let novitaSelectedDecade = '';
+let novitaYearFrom = '';
+let novitaYearTo = '';
 let novitaVoteMin = '';
 let novitaVoteMax = '';
 let novitaSelectedCountries = new Set();
@@ -2046,16 +2049,26 @@ const NOVITA_COUNTRY_OPTIONS = [
   ['CA', 'Canada'],
 ];
 
+const NOVITA_RECENT_YEARS = ['2026', '2025', '2024', '2023', '2022', '2021', '2020'];
+const NOVITA_DECADE_OPTIONS = [
+  ['2010s', '2010s'],
+  ['2000s', '2000s'],
+  ['1990s', '1990s'],
+  ['1980s', '1980s'],
+  ['1970s', '1970s'],
+  ['pre-1970', 'Pre-1970'],
+];
+
 function getNovitaYearOptions() {
-  const currYear = new Date().getFullYear();
-  const years = [];
-  for (let y = currYear; y >= currYear - 9; y--) years.push(String(y));
-  return years;
+  return NOVITA_RECENT_YEARS;
 }
 
 function hasActiveNovitaFilters() {
   return novitaSelectedGenres.size > 0
     || novitaSelectedYears.size > 0
+    || Boolean(novitaSelectedDecade)
+    || Boolean(novitaYearFrom)
+    || Boolean(novitaYearTo)
     || Boolean(novitaVoteMin)
     || Boolean(novitaVoteMax)
     || novitaSelectedCountries.size > 0;
@@ -2096,8 +2109,35 @@ window.toggleNovitaGenre = function(idStr) {
 
 window.toggleNovitaYear = function(yrStr) {
   const key = String(yrStr);
+  // Deselect conflicting decade / free range
+  novitaSelectedDecade = '';
+  novitaYearFrom = '';
+  novitaYearTo = '';
   if (novitaSelectedYears.has(key)) novitaSelectedYears.delete(key);
   else novitaSelectedYears.add(key);
+  loadNovita(true, false);
+};
+
+window.toggleNovitaDecade = function(decadeKey) {
+  const key = String(decadeKey || '').toLowerCase();
+  // Deselect conflicting single years / free range
+  novitaSelectedYears.clear();
+  novitaYearFrom = '';
+  novitaYearTo = '';
+  novitaSelectedDecade = (novitaSelectedDecade === key) ? '' : key;
+  loadNovita(true, false);
+};
+
+window.setNovitaYearRange = function() {
+  const fromEl = document.getElementById('novitaYearFrom');
+  const toEl = document.getElementById('novitaYearTo');
+  novitaYearFrom = fromEl ? fromEl.value : '';
+  novitaYearTo = toEl ? toEl.value : '';
+  if (novitaYearFrom || novitaYearTo) {
+    // Deselect conflicting year/decade pills
+    novitaSelectedYears.clear();
+    novitaSelectedDecade = '';
+  }
   loadNovita(true, false);
 };
 
@@ -2119,6 +2159,9 @@ window.setNovitaVoteRange = function() {
 window.resetNovitaFilters = function() {
   novitaSelectedGenres.clear();
   novitaSelectedYears.clear();
+  novitaSelectedDecade = '';
+  novitaYearFrom = '';
+  novitaYearTo = '';
   novitaVoteMin = '';
   novitaVoteMax = '';
   novitaSelectedCountries.clear();
@@ -2141,6 +2184,27 @@ function renderNovitaFilterBoxHtml() {
     const active = novitaSelectedYears.has(y) ? ' active' : '';
     return `<button type="button" class="unified-cat-pill${active}" onclick="toggleNovitaYear('${y}')">${y}</button>`;
   }).join('');
+
+  const decadePills = NOVITA_DECADE_OPTIONS.map(([key, label]) => {
+    const active = novitaSelectedDecade === key ? ' active' : '';
+    return `<button type="button" class="unified-cat-pill${active}" onclick="toggleNovitaDecade('${key}')">${escHtml(label)}</button>`;
+  }).join('');
+
+  const buildYearSelectOpts = (selectedVal, ascending) => {
+    let h = '<option value="">Tutti</option>';
+    if (ascending) {
+      for (let y = 1900; y <= 2026; y++) {
+        const ys = String(y);
+        h += `<option value="${ys}"${String(selectedVal) === ys ? ' selected' : ''}>${ys}</option>`;
+      }
+    } else {
+      for (let y = 2026; y >= 1900; y--) {
+        const ys = String(y);
+        h += `<option value="${ys}"${String(selectedVal) === ys ? ' selected' : ''}>${ys}</option>`;
+      }
+    }
+    return h;
+  };
 
   const countryPills = NOVITA_COUNTRY_OPTIONS.map(([code, label]) => {
     const active = novitaSelectedCountries.has(code) ? ' active' : '';
@@ -2173,6 +2237,13 @@ function renderNovitaFilterBoxHtml() {
       <div class="unified-categories-row">
         <strong style="color:var(--ink-teal-dark);">Anno:</strong>
         ${yearPills}
+        ${decadePills}
+        <label style="font-size:0.78rem;display:inline-flex;align-items:center;gap:4px;margin-left:4px;">Da:
+          <select id="novitaYearFrom" class="unified-sort-select" onchange="setNovitaYearRange()">${buildYearSelectOpts(novitaYearFrom, true)}</select>
+        </label>
+        <label style="font-size:0.78rem;display:inline-flex;align-items:center;gap:4px;">A:
+          <select id="novitaYearTo" class="unified-sort-select" onchange="setNovitaYearRange()">${buildYearSelectOpts(novitaYearTo, false)}</select>
+        </label>
       </div>
       <div class="unified-categories-row">
         <strong style="color:var(--ink-teal-dark);">Valutazione:</strong>
@@ -2261,7 +2332,12 @@ async function loadNovita(keepScroll = false, append = false) {
   params.set('media_type', novitaMediaType);
   params.set('page', String(targetPage));
   if (novitaSelectedGenres.size > 0) params.set('genres', Array.from(novitaSelectedGenres).join(','));
-  if (novitaSelectedYears.size > 0) params.set('years', Array.from(novitaSelectedYears).join(','));
+  if (novitaYearFrom) params.set('year_from', novitaYearFrom);
+  if (novitaYearTo) params.set('year_to', novitaYearTo);
+  if (!novitaYearFrom && !novitaYearTo && novitaSelectedDecade) params.set('decade', novitaSelectedDecade);
+  if (!novitaYearFrom && !novitaYearTo && !novitaSelectedDecade && novitaSelectedYears.size > 0) {
+    params.set('years', Array.from(novitaSelectedYears).join(','));
+  }
   if (novitaVoteMin) params.set('vote_min', novitaVoteMin);
   if (novitaVoteMax) params.set('vote_max', novitaVoteMax);
   if (novitaSelectedCountries.size > 0) params.set('countries', Array.from(novitaSelectedCountries).join(','));
