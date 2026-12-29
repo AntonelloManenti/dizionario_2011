@@ -36,6 +36,7 @@ from app.imdb_datasets import (
 )
 from app.omdb import get_omdb_quota_status, search_omdb
 from app.streaming import (
+    check_paid_provider_availability,
     check_streaming_source,
     fetch_stream4me_domains_report,
     find_film_on_streaming,
@@ -688,12 +689,37 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self._send_json(report, status)
                 return
 
+            if path == "/api/streaming/check-provider":
+                settings = load_settings(ctx.settings_path)
+                res = check_paid_provider_availability(
+                    str(data.get("service_key") or ""),
+                    str(data.get("title_it") or ""),
+                    title_orig=str(data.get("title_orig") or ""),
+                    year=data.get("year"),
+                    media_type=str(data.get("media_type") or "movie"),
+                    tmdb_id=data.get("tmdb_id"),
+                    api_key=str(settings.get("tmdb_api_key") or ""),
+                )
+                target_url = res.get("open_url") or res.get("search_url") or ""
+                if res.get("ok") and res.get("available") and target_url and bool(data.get("open_browser", True)):
+                    try:
+                        res["opened_in_browser"] = bool(webbrowser.open(target_url))
+                    except Exception:
+                        res["opened_in_browser"] = False
+                self._send_json(res)
+                return
+
             if path == "/api/streaming/open":
                 settings = load_settings(ctx.settings_path)
                 hub_url = str(settings.get("streaming_hub_url") or "").strip() or None
                 channels_url = str(settings.get("streaming_channels_url") or "").strip() or None
                 fallback_enabled = bool(settings.get("streaming_fallback_enabled", True))
                 fallback_domains = settings.get("streaming_fallback_domains") if isinstance(settings.get("streaming_fallback_domains"), dict) else {}
+                enabled_domains = settings.get("streaming_enabled_domains") if isinstance(settings.get("streaming_enabled_domains"), dict) else {}
+                raiplay_enabled = bool(settings.get("streaming_raiplay_enabled", True))
+                tmdb_api_key = str(settings.get("tmdb_api_key") or "").strip()
+                tmdb_id = data.get("tmdb_id")
+                media_type = str(data.get("media_type") or "movie")
                 want_stream = bool(data.get("stream", False))
                 if want_stream:
                     self.send_response(200)
@@ -719,6 +745,11 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         channels_url=channels_url,
                         fallback_enabled=fallback_enabled,
                         fallback_domains=fallback_domains,
+                        enabled_domains=enabled_domains,
+                        raiplay_enabled=raiplay_enabled,
+                        tmdb_api_key=tmdb_api_key,
+                        tmdb_id=tmdb_id,
+                        media_type=media_type,
                         progress_cb=_emit_ndjson,
                     )
                     target_open_url = res.get("open_url") or res.get("search_url")
@@ -740,6 +771,11 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     channels_url=channels_url,
                     fallback_enabled=fallback_enabled,
                     fallback_domains=fallback_domains,
+                    enabled_domains=enabled_domains,
+                    raiplay_enabled=raiplay_enabled,
+                    tmdb_api_key=tmdb_api_key,
+                    tmdb_id=tmdb_id,
+                    media_type=media_type,
                 )
                 target_open_url = res.get("open_url") or res.get("search_url")
                 if res.get("ok") and target_open_url:
