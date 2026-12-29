@@ -637,6 +637,45 @@ class TestStreaming(unittest.TestCase):
         self.assertNotIn("netflix", keys)
         self.assertNotIn("disney_plus", keys)
 
+    def test_paid_service_urls_no_broken_routes(self) -> None:
+        from app.streaming import build_paid_service_target
+
+        title = "Gran Torino"
+        self.assertEqual(
+            build_paid_service_target("netflix", title)["url"],
+            "https://www.netflix.com/search?q=Gran%20Torino",
+        )
+        self.assertEqual(
+            build_paid_service_target("prime_video", title)["url"],
+            "https://www.primevideo.com/search/ref=atv_nb_sr?phrase=Gran%20Torino",
+        )
+        dp = build_paid_service_target("disney_plus", title)
+        self.assertEqual(dp["url"], "https://www.disneyplus.com/it-it/browse/search")
+        self.assertNotIn("/search?q=", dp["url"])
+        self.assertTrue(dp["copy_title"])
+        self.assertIn("Disney+", dp["notice"])
+
+        now = build_paid_service_target("now_sky", title)
+        self.assertEqual(now["url"], "https://www.nowtv.it/")
+        self.assertTrue(now["copy_title"])
+
+        self.assertEqual(
+            build_paid_service_target("apple_tv_plus", title)["url"],
+            "https://tv.apple.com/it/search?term=Gran%20Torino",
+        )
+        pm = build_paid_service_target("paramount_plus", title)
+        self.assertEqual(pm["url"], "https://www.paramountplus.com/it/search/")
+        self.assertTrue(pm["copy_title"])
+
+        self.assertEqual(
+            build_paid_service_target("mubi", title)["url"],
+            "https://mubi.com/it/search?query=Gran%20Torino",
+        )
+        self.assertEqual(
+            build_paid_service_target("infinity_plus", title)["url"],
+            "https://mediasetinfinity.mediaset.it/ricerca?q=Gran%20Torino",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -86,14 +86,16 @@ PAID_STREAMING_SERVICES: tuple[dict[str, Any], ...] = (
         "label": "Disney+",
         "provider_ids": (337,),
         "provider_names": ("disney plus", "disney+"),
-        "search_url": "https://www.disneyplus.com/search?q={q}",
+        "search_url": "https://www.disneyplus.com/it-it/browse/search",
+        "copy_title": True,
     },
     {
         "key": "now_sky",
         "label": "NOW / Sky",
         "provider_ids": (39, 439, 29),
         "provider_names": ("now tv", "now", "sky go", "sky"),
-        "search_url": "https://www.nowtv.it/ricerca?q={q}",
+        "search_url": "https://www.nowtv.it/",
+        "copy_title": True,
     },
     {
         "key": "apple_tv_plus",
@@ -101,30 +103,53 @@ PAID_STREAMING_SERVICES: tuple[dict[str, Any], ...] = (
         "provider_ids": (350, 2),
         "provider_names": ("apple tv+", "apple tv plus"),
         "search_url": "https://tv.apple.com/it/search?term={q}",
+        "copy_title": False,
     },
     {
         "key": "paramount_plus",
         "label": "Paramount+",
         "provider_ids": (531, 1853),
         "provider_names": ("paramount+", "paramount plus"),
-        "search_url": "https://www.paramountplus.com/it/search/?q={q}",
+        "search_url": "https://www.paramountplus.com/it/search/",
+        "copy_title": True,
     },
     {
         "key": "mubi",
         "label": "MUBI",
         "provider_ids": (11,),
         "provider_names": ("mubi",),
-        "search_url": "https://mubi.com/it/search/films?query={q}",
+        "search_url": "https://mubi.com/it/search?query={q}",
+        "copy_title": False,
     },
     {
         "key": "infinity_plus",
         "label": "Infinity+",
         "provider_ids": (110, 359),
         "provider_names": ("infinity+", "infinity", "mediaset infinity"),
-        "search_url": "https://mediasetinfinity.mediaset.it/search/{q}",
+        "search_url": "https://mediasetinfinity.mediaset.it/ricerca?q={q}",
+        "copy_title": False,
     },
 )
 PAID_STREAMING_MAP: dict[str, dict[str, Any]] = {s["key"]: s for s in PAID_STREAMING_SERVICES}
+
+
+def build_paid_service_target(service_key: str, title: str) -> dict[str, Any]:
+    """Single source of truth for building safe paid service URLs (and clipboard hints)."""
+    svc = PAID_STREAMING_MAP.get(str(service_key or "").strip().lower())
+    if not svc:
+        return {"url": "", "copy_title": False, "notice": ""}
+    q = str(title or "").strip()
+    encoded = urllib.parse.quote(q, safe="")
+    tmpl = str(svc.get("search_url") or "")
+    url = tmpl.format(q=encoded) if "{q}" in tmpl else tmpl
+    copy_title = bool(svc.get("copy_title", False))
+    notice = f"Titolo copiato: incollalo nella ricerca di {svc['label']}" if copy_title else ""
+    return {
+        "url": url,
+        "copy_title": copy_title,
+        "notice": notice,
+        "label": svc["label"],
+    }
 _DOMAIN_CACHE: dict[str, tuple[float, str]] = {}
 _DOMAIN_CACHE_TTL_SEC = 2700.0  # 45 minutes
 _BROWSER_UA = (
@@ -1455,13 +1480,17 @@ def check_enabled_services_for_title(
                 if pname and any(tok in pname for tok in svc["provider_names"]):
                     matched = True
                     break
-            if matched and encoded:
+            if matched and q:
+                target = build_paid_service_target(svc["key"], q)
                 available_badges.append(
                     {
                         "key": svc["key"],
                         "label": svc["label"],
                         "short": "Prime Video" if svc["key"] == "prime_video" else svc["label"],
-                        "url": svc["search_url"].format(q=encoded),
+                        "url": target["url"],
+                        "copy_title": target["copy_title"],
+                        "notice": target["notice"],
+                        "title_to_copy": q,
                     }
                 )
 
@@ -1547,8 +1576,8 @@ def check_paid_provider_availability(
         }
 
     q = str(title_it or title_orig or "").strip()
-    encoded = urllib.parse.quote(q, safe="")
-    search_url = svc["search_url"].format(q=encoded)
+    target = build_paid_service_target(svc["key"], q)
+    search_url = target["url"]
     return {
         "ok": True,
         "available": True,
@@ -1558,7 +1587,9 @@ def check_paid_provider_availability(
         "tmdb_id": resolved_id,
         "search_url": search_url,
         "open_url": search_url,
-        "message": f"Disponibile su {label} in Italia — apro la ricerca.",
+        "copy_title": target["copy_title"],
+        "notice": target["notice"],
+        "message": target["notice"] or f"Disponibile su {label} in Italia — apro la ricerca.",
     }
 
 
