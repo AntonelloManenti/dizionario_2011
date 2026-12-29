@@ -530,18 +530,64 @@ function updateBadgeSlotsForKeys(keys, badges) {
     const elKeys = attr.split('||');
     if (elKeys.some(k => keySet.has(k))) {
       const isCardSlot = el.getAttribute('data-badge-card') === '1';
-      el.innerHTML = renderAutoBadgeLinksHtml(badges, isCardSlot);
+      const slotItemKey = el.getAttribute('data-badge-item-key') || '';
+      el.innerHTML = renderAutoBadgeLinksHtml(badges, isCardSlot, slotItemKey);
     }
   });
 }
 
-function renderAutoBadgeLinksHtml(badges, isCard = false) {
+function copyTitleToClipboardSilent(text) {
+  const val = String(text || '').trim();
+  if (!val) return;
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    navigator.clipboard.writeText(val).catch(() => {});
+    return;
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = val;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+  } catch {
+    // ignore
+  }
+}
+
+window.handleAutoServiceBadgeClick = function(ev, itemKey, copyTitle, titleEnc, noticeEnc, isCard) {
+  if (ev) ev.stopPropagation();
+  if (copyTitle) {
+    const titleText = decodeURIComponent(titleEnc || '');
+    copyTitleToClipboardSilent(titleText);
+    const noticeText = decodeURIComponent(noticeEnc || '') || 'Titolo copiato: incollalo nella ricerca del servizio';
+    const slot = isCard
+      ? document.getElementById(`cardStream_${itemKey}`)
+      : document.getElementById('streamingPanel');
+    if (slot && slot.isConnected) {
+      const compactStyle = isCard
+        ? ' style="margin:6px 0 0;padding:6px 10px;font-size:0.78rem;flex-wrap:wrap;"'
+        : ' style="flex-wrap:wrap;"';
+      slot.innerHTML = `<div class="streaming-status-box is-found"${compactStyle}><span>${escHtml(noticeText)}</span></div>`;
+    }
+  }
+};
+
+function renderAutoBadgeLinksHtml(badges, isCard = false, itemKey = '') {
   const list = Array.isArray(badges) ? badges : [];
   if (!list.length) return '';
   const cls = isCard ? 'btn-streaming-paid btn-streaming-sm' : 'btn-streaming-paid';
-  return list
-    .map(b => `<a class="${cls}" href="${escHtml(b.url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${escHtml(b.short || b.label || b.key)}</a>`)
-    .join('');
+  return list.map(b => {
+    const copyFlag = b.copy_title ? 'true' : 'false';
+    const titleEnc = encodeURIComponent(String(b.title_to_copy || ''));
+    const noticeEnc = encodeURIComponent(String(b.notice || ''));
+    const safeKey = escHtml(itemKey || '');
+    const hintTitle = b.notice ? ` title="${escHtml(b.notice)}"` : '';
+    return `<a class="${cls}" href="${escHtml(b.url)}" target="_blank" rel="noopener noreferrer"${hintTitle} onclick="handleAutoServiceBadgeClick(event, '${safeKey}', ${copyFlag}, '${titleEnc}', '${noticeEnc}', ${isCard ? 'true' : 'false'})">${escHtml(b.short || b.label || b.key)}</a>`;
+  }).join('');
 }
 
 function scheduleAutoBadgesCheck(itemKey, isCard = false) {
@@ -604,12 +650,12 @@ function renderStreamingActionButtonsHtml(itemKey, isCard = false) {
     keysAttr = keys.join('||');
     const cached = getCachedStreamingBadges(norm, sig);
     if (cached.hit) {
-      cachedHtml = renderAutoBadgeLinksHtml(cached.badges, isCard);
+      cachedHtml = renderAutoBadgeLinksHtml(cached.badges, isCard, itemKey);
     } else {
       scheduleAutoBadgesCheck(itemKey, isCard);
     }
   }
-  return `<span class="streaming-actions-inline"${isCard ? ' style="margin-left:auto;"' : ''}><button type="button" class="${cls}"${isCard ? ' style="margin-left:0;"' : ''} onclick="apriStreamingFree('${itemKey}', event, ${isCard ? 'true' : 'false'})">Vedi in streaming free</button><span class="streaming-auto-badges" id="${slotId}" data-badge-keys="${escHtml(keysAttr)}" data-badge-card="${isCard ? '1' : '0'}">${cachedHtml}</span></span>`;
+  return `<span class="streaming-actions-inline"${isCard ? ' style="margin-left:auto;"' : ''}><button type="button" class="${cls}"${isCard ? ' style="margin-left:0;"' : ''} onclick="apriStreamingFree('${itemKey}', event, ${isCard ? 'true' : 'false'})">Vedi in streaming free</button><span class="streaming-auto-badges" id="${slotId}" data-badge-keys="${escHtml(keysAttr)}" data-badge-card="${isCard ? '1' : '0'}" data-badge-item-key="${escHtml(itemKey)}">${cachedHtml}</span></span>`;
 }
 
 function normalizzaDatiStreaming(item, explicitMediaType = '') {
