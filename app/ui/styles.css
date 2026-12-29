@@ -219,11 +219,34 @@ body > * {
   gap: 2px;
 }
 .source-btn-novita {
-  border: 1px solid var(--ink-teal-border);
-  background: #ffffff;
+  border-radius: 999px;
+  padding: 5px 14px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  background: #eceff1;
+  border: 1.5px solid #cfd8dc;
+  color: #607d8b;
+  transition: all 0.2s ease;
+}
+.source-btn-novita:hover:not(:disabled) {
+  background: #e2e7ea;
+  border-color: #b8c4ca;
+  color: #455a64;
 }
 .source-btn-novita.active {
-  border-color: var(--accent-primary);
+  background: #0f5f5a;
+  border-color: #0b4a46;
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(15, 95, 90, 0.25);
+}
+.source-btn-novita.active:hover:not(:disabled) {
+  background: #0b4a46;
+  border-color: #083936;
+  color: #ffffff;
+}
+.source-btn-novita:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .source-btn {
@@ -1252,10 +1275,32 @@ mark.search-highlight {
   border-color: #bbf7d0;
   color: #166534;
 }
+.streaming-status-box.is-loading {
+  background: #f0f9ff;
+  border-color: #bae6fd;
+  color: #0c4a6e;
+}
 .streaming-status-box.is-offline {
   background: #fef2f2;
   border-color: #fecaca;
   color: #991b1b;
+}
+.streaming-attempts-box {
+  margin-top: 5px;
+  font-size: 0.76rem;
+  line-height: 1.38;
+  opacity: 0.9;
+}
+.streaming-attempts-title {
+  font-weight: 700;
+  margin-bottom: 2px;
+}
+.streaming-attempts-list {
+  margin: 0;
+  padding-left: 16px;
+}
+.streaming-attempts-list li {
+  margin: 1px 0;
 }
 
 .src-badge {

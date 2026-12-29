@@ -623,6 +623,38 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/streaming/open":
+                want_stream = bool(data.get("stream", False))
+                if want_stream:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Accel-Buffering", "no")
+                    self.end_headers()
+
+                    def _emit_ndjson(ev: dict[str, Any]) -> None:
+                        try:
+                            line = (json.dumps(ev, ensure_ascii=False) + "\n").encode("utf-8")
+                            self.wfile.write(line)
+                            self.wfile.flush()
+                        except OSError:
+                            pass
+
+                    res = resolve_live_streaming_search(
+                        str(data.get("title_it") or ""),
+                        title_orig=str(data.get("title_orig") or ""),
+                        year=data.get("year"),
+                        duration_min=data.get("duration_min"),
+                        progress_cb=_emit_ndjson,
+                    )
+                    if res.get("ok") and res.get("search_url"):
+                        try:
+                            opened = bool(webbrowser.open(res["search_url"]))
+                        except Exception:
+                            opened = False
+                        res["opened_in_browser"] = opened
+                    _emit_ndjson({"event": "done", "result": res})
+                    return
+
                 res = resolve_live_streaming_search(
                     str(data.get("title_it") or ""),
                     title_orig=str(data.get("title_orig") or ""),

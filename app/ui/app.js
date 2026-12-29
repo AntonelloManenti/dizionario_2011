@@ -377,6 +377,20 @@ function normalizzaDatiStreaming(item) {
   };
 }
 
+function renderStreamingAttemptsHtml(items, heading = 'Siti saltati') {
+  const list = Array.isArray(items) ? items.filter((a) => a && !a.ok && a.source_name) : [];
+  if (!list.length) return '';
+  const rows = list
+    .map((a) => `<li><strong>${escHtml(a.source_name)}</strong>: ${escHtml(a.reason || 'errore di rete')}</li>`)
+    .join('');
+  return `
+    <div class="streaming-attempts-box">
+      <div class="streaming-attempts-title">${escHtml(heading)}:</div>
+      <ul class="streaming-attempts-list">${rows}</ul>
+    </div>
+  `;
+}
+
 window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
   if (ev) ev.stopPropagation();
   const f = currentItemsMap[itemKey];
@@ -392,41 +406,98 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
     ? ' style="margin:6px 0 0;padding:6px 10px;font-size:0.78rem;flex-wrap:wrap;"'
     : ' style="flex-wrap:wrap;"';
   const origLabel = btn ? btn.textContent : 'Vedi in streaming free';
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = 'Verifica fonti in corso...';
-    btn.title = 'Verifica fonti in corso...';
-  }
-  slot.innerHTML = `<div class="streaming-status-box"${compactStyle}><span>Verifica fonti in corso...</span></div>`;
+  const setSearching = (msg) => {
+    const label = msg || 'Ricerca su StreamingCommunity...';
+    if (btn && btn.isConnected) {
+      btn.disabled = true;
+      btn.textContent = label;
+      btn.title = label;
+    }
+    if (slot.isConnected) {
+      slot.innerHTML = `<div class="streaming-status-box is-loading"${compactStyle}><span>${escHtml(label)}</span></div>`;
+    }
+  };
+  setSearching('Ricerca su StreamingCommunity...');
 
   try {
     const resp = await fetch(API_ENDPOINTS.streamingOpen || '/api/streaming/open', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(normalizzaDatiStreaming(f)),
+      body: JSON.stringify({ ...normalizzaDatiStreaming(f), stream: true }),
     });
-    const res = await resp.json();
+    const contentType = String(resp.headers.get('content-type') || '').toLowerCase();
+    let res = null;
+
+    if (contentType.includes('ndjson') && resp.body && typeof resp.body.getReader === 'function') {
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          try {
+            const payload = JSON.parse(trimmed);
+            if (!isCard && activeKey !== itemKey) return;
+            if (!slot.isConnected) return;
+            if (payload.event === 'trying') {
+              setSearching(payload.message || `Ricerca su ${payload.source_name || 'streaming'}...`);
+            } else if (payload.event === 'done' && payload.result) {
+              res = payload.result;
+            }
+          } catch {
+            // ignore malformed line
+          }
+        }
+      }
+      const tail = buffer.trim();
+      if (!res && tail) {
+        try {
+          const payload = JSON.parse(tail);
+          if (payload.event === 'done' && payload.result) res = payload.result;
+        } catch {
+          // ignore
+        }
+      }
+    } else {
+      res = await resp.json();
+    }
+
     if (!isCard && activeKey !== itemKey) return;
     if (!slot.isConnected) return;
+    if (!res) {
+      throw new Error('Risposta vuota dal server');
+    }
     const warnHtml = res.warning
       ? `<div style="font-size:0.78rem;color:#92400e;margin-top:4px;" title="${escHtml(res.warning)}">ⓘ ${escHtml(res.warning)}</div>`
       : '';
     if (res.ok && res.search_url) {
-      const msg = res.fallback && res.message
-        ? res.message
-        : `Ricerca aperta su ${res.source_name || 'StreamingCommunity'}.`;
+      const msg = res.fallback
+        ? (res.message || `Aperto su ${res.source_name || 'streaming'}`)
+        : (res.message || `Ricerca aperta su ${res.source_name || 'StreamingCommunity'}`);
+      const skippedHtml = renderStreamingAttemptsHtml(res.skipped, 'Siti scartati');
       const btnCls = isCard ? 'btn-streaming btn-streaming-sm' : 'btn-streaming';
       slot.innerHTML = `
         <div class="streaming-status-box is-found"${compactStyle}>
-          <div style="flex:1;min-width:180px;"><strong>${escHtml(msg)}</strong>${warnHtml}</div>
+          <div style="flex:1;min-width:180px;"><strong>${escHtml(msg)}</strong>${skippedHtml}${warnHtml}</div>
           <a class="${btnCls}" href="${escHtml(res.search_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Apri streaming</a>
         </div>
       `;
       return;
     }
+    const attemptsHtml = renderStreamingAttemptsHtml(res.attempts || res.skipped, 'Siti provati');
     slot.innerHTML = `
       <div class="streaming-status-box is-offline"${compactStyle}>
-        <div style="flex:1;min-width:180px;"><span>${escHtml(res.message || 'Nessun sito streaming raggiungibile. Verifica la connessione o imposta i DNS 1.1.1.1 / 8.8.8.8.')}</span>${warnHtml}</div>
+        <div style="flex:1;min-width:180px;">
+          <strong>${escHtml(res.message || 'Nessun sito streaming raggiungibile. Verifica la connessione o imposta i DNS 1.1.1.1 / 8.8.8.8.')}</strong>
+          ${attemptsHtml}
+          ${warnHtml}
+        </div>
       </div>
     `;
   } catch {
@@ -642,7 +713,11 @@ function syncSourceButtonsAndFilters() {
     if (!btn) continue;
     const isActive = (searchSource === key);
     btn.classList.toggle('active', isActive);
-    btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+    if (btn === novitaBtn) {
+      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    } else {
+      btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+    }
   }
 
   const allFilters = document.getElementById('advAllFilters');
@@ -689,9 +764,20 @@ function syncSourceButtonsAndFilters() {
   });
 }
 
+window.toggleNovita = function() {
+  if (searchSource === 'novita') {
+    exitNovitaToClassicSearch();
+    return;
+  }
+  window.setSearchSource('novita');
+};
+
 window.setSearchSource = function(src) {
   const allowed = ['novita', 'all', 'local', 'tmdb', 'omdb'];
   searchSource = allowed.includes(src) ? src : 'all';
+  if (searchSource === 'novita') {
+    novitaMediaType = mediaType === 'tv' ? 'tv' : 'movie';
+  }
   syncSourceButtonsAndFilters();
   updateAdvToggleVisibility();
 
@@ -902,7 +988,9 @@ function exitNovitaToClassicSearch() {
   searchSource = 'all';
   syncSourceButtonsAndFilters();
   updateAdvToggleVisibility();
-  if (resultsEl && !input.value.trim()) {
+  if (input.value.trim()) {
+    runSearch(false);
+  } else if (resultsEl) {
     resultsEl.innerHTML = '';
   }
 }
