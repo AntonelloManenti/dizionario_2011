@@ -1,33 +1,55 @@
-# Protocollo di rilascio e commit (`committa`) — `Mestolo-2011`
+# Regola permanente di commit (`committa`) — MESTOLO 2011
 
-Quando l'utente digita **`committa`**, **NON eseguire subito `git commit` né `git push`**.
-Mostra prima il selettore interattivo con **esattamente queste 3 opzioni** (senza aggiungere una 4ª voce di input libero, poiché l'interfaccia la include già automaticamente):
+Ogni volta che l'utente scrive la parola **`committa`** (anche dentro una frase come "ok committa"), esegui in sequenza questi **3 passaggi senza chiedere conferma**:
 
-1. **Solo Beta**
-   - Aggiorna `README.md` (e `CHANGELOG.md` se presente).
-   - Incrementa la versione beta (`-beta.N`) nei file di versione dell'app.
-   - Verifica con `git status` / `git diff` che `data/db/mereghetti_full.db` **non** sia stato modificato né ri-aggiunto (unica eccezione: il primissimo commit iniziale del repository).
-   - Committa su `dev` e pusha su `origin/dev`.
+1. **Analizza lo stato attuale del codice** del repository e crea (o sovrascrivi) il file **`STATO_PROGETTO.md`** nella root del progetto.
+   - Basati **esclusivamente** su ciò che è effettivamente implementato nei file del progetto (non inventare funzioni non ancora scritte o solo discusse).
+   - Usa esattamente questa struttura compatta:
 
-2. **Allinea Main + Rilascia solo Stabile**
-   - Aggiorna `README.md` (e `CHANGELOG.md` se presente).
-   - Allinea il branch locale `main` a `dev`.
-   - Incrementa la versione stabile su `main`.
-   - Verifica che `data/db/mereghetti_full.db` **non** venga modificato né ripushato dopo il primo commit iniziale.
-   - Committa su `main`, pusha su `origin/main` (e crea/pusha il tag `v*` se previsto).
-   - Riporta il working tree locale sul branch `dev`.
+```markdown
+# STATO PROGETTO: MESTOLO 2011
+Ultimo aggiornamento: [DATA E ORA]
 
-3. **Allinea Main + Rilascia sia Beta che Stabile**
-   - Aggiorna `README.md` (e `CHANGELOG.md` se presente).
-   - Allinea il branch locale `main` a `dev`.
-   - Incrementa le rispettive versioni (`-beta.N` su `dev`, stabile su `main`).
-   - Verifica che `data/db/mereghetti_full.db` **non** venga modificato né ripushato dopo il primo commit iniziale.
-   - Committa e pusha sia `origin/dev` sia `origin/main` (e tag `v*` se previsto).
-   - Riporta il working tree locale sul branch `dev`.
+## 0. Regola di priorità
+Questo documento riflette lo stato reale del codice e ha priorità assoluta su tutte le vecchie conversazioni o appunti precedenti in caso di contrasto.
 
-## Comportamento dopo il push (GitHub Actions)
-- **Annullamento automatico dei run precedenti in coda:** il workflow `.github/workflows/build.yml` usa `concurrency` (`group: build-desktop-release`, `cancel-in-progress: true`) per annullare automaticamente eventuali build precedenti ancora in coda o in corso quando viene pushato un nuovo tag/rilascio. Se necessario e `gh` è disponibile, verifica/annulla eventuali run precedenti rimasti in `queued` prima di lasciare in esecuzione solo l'ultimo push attuale.
-- **Nessun polling automatico:** dopo il `push` su GitHub, **non** rimanere in attesa attiva né eseguire polling sullo stato delle build di GitHub Actions.
-- Fornisci subito all'utente il link diretto alla pagina dei workflow GitHub Actions per eventuale *Cancel* o *Re-run*:
-  - `https://github.com/AntonelloManenti/dizionario_2011/actions`
-- Resta in attesa: intervieni con un fix solo se l'utente segnala un errore di build.
+## 1. Struttura file e architettura
+- Stack tecnico (linguaggi, framework, librerie principali)
+- Elenco compatto dei file/cartelle principali e relativo ruolo
+
+## 2. Interfaccia e UX attuale
+- Palette colori, intestazione (titolo "MESTOLO 2011", sottotitolo "FILM E SERIE TV") e layout generale
+- Tab principali (`CERCA NEL DIZIONARIO` e `SFOGLIA E SCOPRI`) e controlli effettivamente visibili in ciascuna
+- Comportamento della scheda dettaglio (locandina, trailer, evidenziazione con ereditarietà font, titoli correlati/consigliati cliccabili, barra esportazione, voto IMDb/OMDb, selezione testo)
+- Struttura attuale delle Impostazioni
+
+## 3. Database, API e Fonti configurate
+- Schema sintetico del database locale SQLite (Mereghetti / IMDb se presente)
+- Fonti attive per Film e per Serie TV
+- API esterne integrate (TMDB, OMDb, IMDb, YouTube, Internet Archive, ARTE.tv, AI/web search) e gestione chiavi
+
+## 4. Logica Streaming e Provider (regole effettive nel codice)
+- Sezione A (Streaming free non ufficiali): ordine, gestione StreamingCommunity (.meme), JSON Stream4Me, filtri anti-domini scaduti, esclusione RaiPlay e feedback di stato/errori
+- Sezione B/C (Piattaforme gratuite ufficiali e abbonamenti): quali sono incluse, verifica TMDB (`/watch/providers` `flatrate` vs `free`/`ads`), cache condivisa tra elenco e scheda dettaglio, link/comportamento per singolo servizio (incluso copia titolo per Disney+, NOW/Sky, Paramount+, Infinity+, RaiPlay)
+
+## 5. Funzionalità completate vs Bug aperti / TODO
+- **Funzionanti / Completate:** elenco sintetico
+- **Bug aperti / TODO / In sospeso:** eventuali problemi noti o commenti `TODO`/`FIXME` presenti nel codice
+```
+
+2. **Stage e commit** (includendo sempre `STATO_PROGETTO.md`, e verificando che `data/db/mereghetti_full.db` non sia stato modificato dopo il primo commit iniziale):
+   ```powershell
+   git add -A
+   git commit -m "<messaggio sintetico che riassume le modifiche reali>"
+   ```
+
+3. **Push su GitHub:**
+   ```powershell
+   git push
+   ```
+
+## Risposta finale dopo `committa`
+- Rispondi **solo** con un riepilogo di 2 righe:
+  - Commit creato (con breve descrizione) e conferma che `STATO_PROGETTO.md` è stato aggiornato e pushato su GitHub.
+  - Se non è ancora configurato un remote GitHub, avvisa l'utente indicando che deve collegare il repository remoto una volta sola.
+- Nessun polling automatico delle build di GitHub Actions dopo il push.
