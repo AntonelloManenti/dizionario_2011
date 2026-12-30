@@ -21,8 +21,11 @@
 - `requirements.txt` — dipendenze runtime (`pywebview`, `certifi`, `openpyxl`, `fpdf2`, `python-docx`).
 - `data/db/mereghetti_full.db` — DB SQLite finale (`films` + `films_fts`), committato **solo al primo push**, mai sovrascritto lato utente.
 - `scripts/mereghetti_viewer.py.py` — prototipo web Python di riferimento.
-- `docs/skills/release_protocol.md` — protocollo di rilascio e commit (`committa`).
-- `.antigravityrules`, `AGENTS.md`, `PROJECT_MAP.md`, `.gitignore`, `README.md`.
+- `scripts/generate_snapshot.py` — aggiorna lo snapshot Git in `docs/PROJECT_SNAPSHOT.md`.
+- `.agents/skills/git-release-workflow/SKILL.md` — workflow Git/release e shortcut `committa` (Single Source of Truth).
+- `docs/CONSISTENCY_GUARD.md`, `docs/EXCEPTIONS.md`, `docs/DESIGN.md`, `docs/PROJECT_SNAPSHOT.md` — governance, eccezioni, asset protetti e snapshot.
+- `docs/skills/release_protocol.md`, `REGOLA_OPERATIVA_ANTIGRAVITY.md`, `.antigravityrules` — puntatori brevi alla governance canonica.
+- `AGENTS.md`, `PROJECT_MAP.md`, `STATO_PROGETTO.md`, `.gitignore`, `README.md`.
 
 ## Schema Database (`data/db/mereghetti_full.db`)
 - **Tabella `films`:** `id`, `titolo_it`, `stelle`, `titolo_orig`, `paese`, `anno`, `colore`, `durata_min`, `regista`, `cast`, `recensione`, `editato` (`INTEGER DEFAULT 0`), `verificato` (`INTEGER DEFAULT 0`), `verificato_fonte` (`TEXT`).
