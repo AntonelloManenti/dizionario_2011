@@ -1628,6 +1628,133 @@ let lastSearchParamsStr = '';
 let lastSearchGroups = [];
 let lastSearchSource = 'local';
 
+const tmdbTvDetailsCache = new Map();
+const tmdbTvDetailsInflight = new Map();
+const tmdbTvHydrateQueue = [];
+let tmdbTvHydrateActive = 0;
+const TMDB_TV_HYDRATE_MAX_CONCURRENCY = 5;
+
+function formatSeasonsCountLabel(count) {
+  const n = Number(count);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  const intN = Math.floor(n);
+  if (intN <= 0) return '';
+  return intN === 1 ? '1 stagione' : `${intN} stagioni`;
+}
+
+function getNumericTvId(f) {
+  if (!f) return '';
+  const isTv = f.media_type === 'tv' || (typeof mediaType === 'string' && mediaType === 'tv');
+  if (!isTv) return '';
+  if (f.tmdb_id && /^\d+$/.test(String(f.tmdb_id))) return String(f.tmdb_id);
+  if (f.id && /^\d+$/.test(String(f.id))) return String(f.id);
+  if (typeof f.tmdb_url === 'string') {
+    const m = f.tmdb_url.match(/\/tv\/(\d+)/);
+    if (m) return m[1];
+  }
+  return '';
+}
+
+function updateTvSeasonsBadges(tvId, stagioni) {
+  const lbl = formatSeasonsCountLabel(stagioni);
+  if (!lbl) return;
+  document.querySelectorAll(`.tv-seasons-pill[data-tv-id="${tvId}"]`).forEach(el => {
+    el.textContent = lbl;
+  });
+}
+
+function pumpTvHydrateQueue() {
+  while (tmdbTvHydrateActive < TMDB_TV_HYDRATE_MAX_CONCURRENCY && tmdbTvHydrateQueue.length > 0) {
+    const tvId = tmdbTvHydrateQueue.shift();
+    if (!tvId || tmdbTvDetailsCache.has(tvId) || tmdbTvDetailsInflight.has(tvId)) continue;
+    tmdbTvHydrateActive++;
+    const p = fetch(`${API_ENDPOINTS.tmdbTv}?id=${encodeURIComponent(tvId)}`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => {
+        if (!d || !d.ok || !d.film) return null;
+        tmdbTvDetailsCache.set(tvId, d.film);
+        if (d.film.stagioni) updateTvSeasonsBadges(tvId, d.film.stagioni);
+        return d.film;
+      })
+      .catch(() => null)
+      .finally(() => {
+        tmdbTvDetailsInflight.delete(tvId);
+        tmdbTvHydrateActive = Math.max(0, tmdbTvHydrateActive - 1);
+        pumpTvHydrateQueue();
+      });
+    tmdbTvDetailsInflight.set(tvId, p);
+  }
+}
+
+function scheduleTvSeasonsHydration(tvId) {
+  if (!tvId) return;
+  if (tmdbTvDetailsCache.has(tvId)) {
+    const cached = tmdbTvDetailsCache.get(tvId);
+    if (cached && cached.stagioni) {
+      setTimeout(() => updateTvSeasonsBadges(tvId, cached.stagioni), 0);
+    }
+    return;
+  }
+  if (tmdbTvDetailsInflight.has(tvId) || tmdbTvHydrateQueue.includes(tvId)) return;
+  tmdbTvHydrateQueue.push(tvId);
+  pumpTvHydrateQueue();
+}
+
+function renderCardSeasonsBadgeHtml(f) {
+  const tvId = getNumericTvId(f);
+  if (!tvId) return '';
+  let count = f.stagioni;
+  if ((!count || Number(count) <= 0) && tmdbTvDetailsCache.has(tvId)) {
+    const cached = tmdbTvDetailsCache.get(tvId);
+    if (cached && cached.stagioni) count = cached.stagioni;
+  }
+  const lbl = formatSeasonsCountLabel(count);
+  if (lbl) {
+    return `<span class="tv-seasons-pill" data-tv-id="${escHtml(tvId)}">${escHtml(lbl)}</span>`;
+  }
+  scheduleTvSeasonsHydration(tvId);
+  return `<span class="tv-seasons-pill" data-tv-id="${escHtml(tvId)}"></span>`;
+}
+
+function renderTvSeasonsBoxHtml(f) {
+  if (!f || f.media_type !== 'tv') return '';
+  const tvId = getNumericTvId(f);
+  let seasons = Array.isArray(f.seasons) ? f.seasons : [];
+  if (!seasons.length && tvId && tmdbTvDetailsCache.has(tvId)) {
+    const cached = tmdbTvDetailsCache.get(tvId);
+    if (cached && Array.isArray(cached.seasons)) seasons = cached.seasons;
+  }
+  if (!seasons.length) return '';
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const cleaned = seasons
+    .filter(s => {
+      if (!s) return false;
+      const num = Number(s.season_number);
+      const eps = Number(s.episode_count);
+      if (!Number.isFinite(num) || num <= 0) return false;
+      if (!Number.isFinite(eps) || eps <= 0) return false;
+      const ad = String(s.air_date || '').trim();
+      if (ad && ad > todayIso) return false;
+      return true;
+    })
+    .sort((a, b) => Number(a.season_number) - Number(b.season_number));
+  if (!cleaned.length) return '';
+  const rowsHtml = cleaned.map(s => {
+    const num = Math.floor(Number(s.season_number));
+    const eps = Math.floor(Number(s.episode_count));
+    const ad = String(s.air_date || '').trim();
+    const yr = s.year || (ad.length >= 4 && /^\d{4}/.test(ad) ? ad.slice(0, 4) : '');
+    const yearLabel = yr ? `anno ${yr}` : 'anno n.d.';
+    return `<li>Stagione ${num}, episodi ${eps}, ${yearLabel}</li>`;
+  }).join('');
+  return `
+    <div class="tv-seasons-box">
+      <div class="tv-seasons-box-title">Stagioni uscite</div>
+      <ul class="tv-seasons-list">${rowsHtml}</ul>
+    </div>
+  `;
+}
+
 function renderGroupCardsHtml(g, itemCounterObj) {
   let cardsHtml = '';
   for (const f of (g.items || [])) {
@@ -1643,7 +1770,11 @@ function renderGroupCardsHtml(g, itemCounterObj) {
     const imdbBadge = formatImdbBadgeHtml(f, false);
     cardsHtml += `<article class="card" onclick="openCardFromList('${key}')">`;
     cardsHtml += `<div class="card-top"><h2 class="film-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2><div class="stars" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">${formatFilmRating(f)}${imdbBadge}${renderStreamingActionButtonsHtml(key, true)}</div></div>`;
-    if (metaParts.length) cardsHtml += `<div class="meta">${metaParts.join(' &middot; ')}</div>`;
+    if (metaParts.length) cardsHtml += `<div class="meta">${metaParts.join(' &middot; ')}${renderCardSeasonsBadgeHtml(f)}</div>`;
+    else {
+      const sb = renderCardSeasonsBadgeHtml(f);
+      if (sb) cardsHtml += `<div class="meta">${sb}</div>`;
+    }
     if (f.regista) cardsHtml += `<div class="meta"><strong>Regia:</strong> ${escHtml(f.regista)}</div>`;
     cardsHtml += `<div id="cardStream_${key}" onclick="event.stopPropagation()"></div>`;
     cardsHtml += `</article>`;
@@ -2218,8 +2349,8 @@ function renderUnifiedResults(data, q, resetCategory = true) {
             <div class="card-top">
               <h2 class="film-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2>
             </div>
-            ${metaParts.length ? `<div class="meta">${metaParts.join(' &middot; ')}</div>` : ''}
-            ${f.regista ? `<div class="meta"><strong>Regia:</strong> ${escHtml(f.regista)}</div>` : ''}
+            ${metaParts.length ? `<div class="meta">${metaParts.join(' &middot; ')}${renderCardSeasonsBadgeHtml(f)}</div>` : (renderCardSeasonsBadgeHtml(f) ? `<div class="meta">${renderCardSeasonsBadgeHtml(f)}</div>` : '')}
+            ${f.regista ? `<div class="meta"><strong>${f.media_type === 'tv' ? 'Creatori' : 'Regia'}:</strong> ${escHtml(f.regista)}</div>` : ''}
             ${alertHtml}
             ${discHtml}
             ${ratingsHtml}
@@ -2932,10 +3063,16 @@ function renderNovitaView(items) {
       : '';
     const metaParts = [];
     if (f.titolo_orig && f.titolo_orig !== f.titolo_it) metaParts.push(escHtml(f.titolo_orig));
-    if (f.release_date) metaParts.push(escHtml(f.release_date));
-    else if (f.anno) metaParts.push(escHtml(String(f.anno)));
+    if (f.media_type === 'tv' && f.last_episode_air_date) {
+      metaParts.push(escHtml(`Ultimo ep. ${f.last_episode_air_date}`));
+    } else if (f.release_date) {
+      metaParts.push(escHtml(f.release_date));
+    } else if (f.anno) {
+      metaParts.push(escHtml(String(f.anno)));
+    }
     if (f.paese) metaParts.push(escHtml(f.paese));
     if (f.generi) metaParts.push(escHtml(f.generi));
+    const seasonsBadgeNovita = renderCardSeasonsBadgeHtml(f);
     const ratingsHtml = renderUnifiedRatingsHtml(f.ratings);
     const imdbBadge = f.imdb_rating ? `<div style="margin:4px 0;">${formatImdbBadgeHtml(f, false)}</div>` : '';
     const overviewHtml = f.recensione
@@ -2952,7 +3089,7 @@ function renderNovitaView(items) {
             <div class="card-top">
               <h2 class="film-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2>
             </div>
-            ${metaParts.length ? `<div class="meta">${metaParts.join(' &middot; ')}</div>` : ''}
+            ${metaParts.length || seasonsBadgeNovita ? `<div class="meta">${metaParts.join(' &middot; ')}${seasonsBadgeNovita}</div>` : ''}
             ${ratingsHtml}
             ${imdbBadge}
             ${overviewHtml}
@@ -3361,6 +3498,7 @@ function renderModalView(itemKey) {
           ${alertHtml}
           ${renderDiscrepanciesHtml(f.discrepancies)}
           ${renderUnifiedRatingsHtml(f.ratings)}
+          ${renderTvSeasonsBoxHtml(f)}
         </div>
       </div>
       ${(reviewsHtml || webHtml) ? `<div class="unified-reviews-list">${reviewsHtml}${webHtml}</div>` : ''}
@@ -3383,23 +3521,34 @@ function renderModalView(itemKey) {
     // Lazy-load full TV show details (seasons, episodes, creators, cast, trailer, HD poster)
     if (isTvItem && f.id && !f._tvDetailsLoaded) {
       f._tvDetailsLoaded = true;
-      fetch(`${API_ENDPOINTS.tmdbTv}?id=${encodeURIComponent(f.id)}`)
-        .then(r => r.json())
-        .then(d => {
-          if (!d || !d.ok || !d.film || activeKey !== itemKey) return;
-          const det = d.film;
-          currentItemsMap[itemKey] = {
-            ...f,
-            ...det,
-            source: f.source,
-            sources: f.sources,
-            ratings: f.ratings,
-            reviews: f.reviews,
-            _tvDetailsLoaded: true,
-          };
-          renderModalView(itemKey);
-        })
-        .catch(() => {});
+      const tvIdStr = String(f.id);
+      const cachedTv = tmdbTvDetailsCache.get(tvIdStr);
+      const applyTvDetail = (det) => {
+        if (!det || activeKey !== itemKey) return;
+        currentItemsMap[itemKey] = {
+          ...f,
+          ...det,
+          source: f.source,
+          sources: f.sources,
+          ratings: f.ratings,
+          reviews: f.reviews,
+          _tvDetailsLoaded: true,
+        };
+        renderModalView(itemKey);
+      };
+      if (cachedTv && cachedTv.trailer !== undefined && Array.isArray(cachedTv.seasons) && cachedTv.cast) {
+        applyTvDetail(cachedTv);
+      } else {
+        fetch(`${API_ENDPOINTS.tmdbTv}?id=${encodeURIComponent(tvIdStr)}`)
+          .then(r => r.json())
+          .then(d => {
+            if (!d || !d.ok || !d.film) return;
+            tmdbTvDetailsCache.set(tvIdStr, d.film);
+            if (d.film.stagioni) updateTvSeasonsBadges(tvIdStr, d.film.stagioni);
+            applyTvDetail(d.film);
+          })
+          .catch(() => {});
+      }
     }
     // Lazy-load full movie details (trailer, HD poster) when a TMDB movie id is present
     const tmdbMovieId = (!isTvItem && Array.isArray(f.sources) && f.sources.includes('tmdb') && f.tmdb_url)
@@ -3490,6 +3639,7 @@ function renderModalView(itemKey) {
           ${metaChips.length ? `<div class="modal-meta">${metaChips.join(' &middot; ')}</div>` : ''}
           ${f.regista ? `<div class="modal-meta"><strong>${isTvTmdb ? 'Creatori' : 'Regia'}:</strong> ${escHtml(f.regista)}</div>` : ''}
           ${f.cast ? `<div class="modal-meta"><strong>Cast:</strong> ${escHtml(f.cast)}</div>` : ''}
+          ${renderTvSeasonsBoxHtml(f)}
         </div>
       </div>
       ${f.recensione ? `<div class="modal-review"><strong>Sinossi:</strong> ${highlight(f.recensione, q)}</div>` : ''}
@@ -3513,10 +3663,14 @@ function renderModalView(itemKey) {
     if (isTmdb && f.id && !f.trailer) {
       if (isTvTmdb && !f._tvDetailsLoaded) {
         f._tvDetailsLoaded = true;
-        fetch(`${API_ENDPOINTS.tmdbTv}?id=${encodeURIComponent(f.id)}`)
+        const tvIdStr = String(f.id);
+        fetch(`${API_ENDPOINTS.tmdbTv}?id=${encodeURIComponent(tvIdStr)}`)
           .then(r => r.json())
           .then(d => {
-            if (!d || !d.ok || !d.film || activeKey !== itemKey) return;
+            if (!d || !d.ok || !d.film) return;
+            tmdbTvDetailsCache.set(tvIdStr, d.film);
+            if (d.film.stagioni) updateTvSeasonsBadges(tvIdStr, d.film.stagioni);
+            if (activeKey !== itemKey) return;
             currentItemsMap[itemKey] = { ...f, ...d.film, _tvDetailsLoaded: true };
             renderModalView(itemKey);
           })

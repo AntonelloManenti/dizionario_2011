@@ -60,6 +60,8 @@ class TestTmdbSearch(unittest.TestCase):
                 }
             return {}
 
+        from app.tmdb import _TV_DETAIL_CACHE, get_tmdb_tv_detail
+        _TV_DETAIL_CACHE.clear()
         with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
             res = search_tmdb("Scorsese", "fake-key")
 
@@ -115,6 +117,8 @@ class TestTmdbSearch(unittest.TestCase):
                 }
             return {}
 
+        from app.tmdb import _TV_DETAIL_CACHE, get_tmdb_tv_detail
+        _TV_DETAIL_CACHE.clear()
         with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
             res = search_tmdb(
                 "",
@@ -143,6 +147,8 @@ class TestTmdbSearch(unittest.TestCase):
                 return {"id": 2, "title": "Woody Low Vote", "vote_average": 3.5, "vote_count": 10, "release_date": "2015-01-01", "credits": {"crew": [], "cast": []}}
             return {}
 
+        from app.tmdb import _TV_DETAIL_CACHE, get_tmdb_tv_detail
+        _TV_DETAIL_CACHE.clear()
         with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
             res = search_tmdb("Woody", "fake-key", filters={"vote_min": "5"})
 
@@ -200,6 +206,8 @@ class TestTmdbSearch(unittest.TestCase):
                 }
             return {}
 
+        from app.tmdb import _TV_DETAIL_CACHE, get_tmdb_tv_detail
+        _TV_DETAIL_CACHE.clear()
         with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
             res_regista = search_tmdb("Scorsese", "fake-key", filters={"fields": "regista"})
             regista_ids = [it["id"] for g in res_regista["groups"] for it in g["items"]]
@@ -256,6 +264,8 @@ class TestTmdbSearch(unittest.TestCase):
             return {}
 
         # 1) Initial unfiltered view -> pages 1,2,3 -> exactly 60 titles
+        from app.tmdb import _TV_DETAIL_CACHE, get_tmdb_tv_detail
+        _TV_DETAIL_CACHE.clear()
         with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
             res_init = discover_latest_tmdb_movies("fake-key", filters={})
         self.assertTrue(res_init["ok"])
@@ -268,6 +278,8 @@ class TestTmdbSearch(unittest.TestCase):
         # 2) Filtered view with past year -> popularity.desc, pagination, total_results
         seen_pages.clear()
         seen_params.clear()
+        from app.tmdb import _TV_DETAIL_CACHE, get_tmdb_tv_detail
+        _TV_DETAIL_CACHE.clear()
         with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
             res_flt = discover_latest_tmdb_movies(
                 "fake-key",
@@ -290,6 +302,8 @@ class TestTmdbSearch(unittest.TestCase):
         # 3) TV filtered view uses /discover/tv and first_air_date_year
         seen_paths.clear()
         seen_params.clear()
+        from app.tmdb import _TV_DETAIL_CACHE, get_tmdb_tv_detail
+        _TV_DETAIL_CACHE.clear()
         with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
             res_tv = discover_latest_tmdb_movies("fake-key", filters={"media_type": "tv", "years": "2024", "page": "1"})
         self.assertTrue(res_tv["ok"])
@@ -300,6 +314,8 @@ class TestTmdbSearch(unittest.TestCase):
 
         # 4) Decade pill: 1990s (movie) & pre-1970 (tv)
         seen_params.clear()
+        from app.tmdb import _TV_DETAIL_CACHE, get_tmdb_tv_detail
+        _TV_DETAIL_CACHE.clear()
         with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
             discover_latest_tmdb_movies("fake-key", filters={"media_type": "movie", "decade": "1990s"})
         self.assertEqual(seen_params[0]["primary_release_date.gte"], "1990-01-01")
@@ -307,6 +323,8 @@ class TestTmdbSearch(unittest.TestCase):
         self.assertEqual(seen_params[0]["sort_by"], "popularity.desc")
 
         seen_params.clear()
+        from app.tmdb import _TV_DETAIL_CACHE, get_tmdb_tv_detail
+        _TV_DETAIL_CACHE.clear()
         with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
             discover_latest_tmdb_movies("fake-key", filters={"media_type": "tv", "decade": "pre-1970"})
         self.assertNotIn("first_air_date.gte", seen_params[0])
@@ -315,18 +333,24 @@ class TestTmdbSearch(unittest.TestCase):
 
         # 5) Free range Da/A: only Da, exact same year, and range on TV
         seen_params.clear()
+        from app.tmdb import _TV_DETAIL_CACHE, get_tmdb_tv_detail
+        _TV_DETAIL_CACHE.clear()
         with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
             discover_latest_tmdb_movies("fake-key", filters={"media_type": "movie", "year_from": "1954"})
         self.assertEqual(seen_params[0]["primary_release_date.gte"], "1954-01-01")
         self.assertEqual(seen_params[0]["sort_by"], "popularity.desc")
 
         seen_params.clear()
+        from app.tmdb import _TV_DETAIL_CACHE, get_tmdb_tv_detail
+        _TV_DETAIL_CACHE.clear()
         with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
             discover_latest_tmdb_movies("fake-key", filters={"media_type": "movie", "year_from": "1976", "year_to": "1976"})
         self.assertEqual(seen_params[0]["primary_release_year"], 1976)
         self.assertEqual(seen_params[0]["sort_by"], "popularity.desc")
 
         seen_params.clear()
+        from app.tmdb import _TV_DETAIL_CACHE, get_tmdb_tv_detail
+        _TV_DETAIL_CACHE.clear()
         with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
             discover_latest_tmdb_movies("fake-key", filters={"media_type": "tv", "year_from": "1985", "year_to": "1980"})
         self.assertEqual(seen_params[0]["first_air_date.gte"], "1980-01-01")
@@ -484,6 +508,8 @@ class TestTmdbSearch(unittest.TestCase):
                 }
             return {}
 
+        from app.tmdb import _TV_DETAIL_CACHE, get_tmdb_tv_detail
+        _TV_DETAIL_CACHE.clear()
         with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
             detail = get_tmdb_tv_detail(1396, "fake-key")
             self.assertEqual(detail["media_type"], "tv")
@@ -497,6 +523,75 @@ class TestTmdbSearch(unittest.TestCase):
             self.assertEqual(res["media_type"], "tv")
             self.assertEqual(len(res["groups"]), 1)
             self.assertEqual(res["groups"][0]["items"][0]["id"], 1396)
+
+    def test_tv_seasons_extraction_and_unfiltered_last_episode_sort(self) -> None:
+        from datetime import datetime, timedelta
+        from app.tmdb import _TV_DETAIL_CACHE, _extract_released_seasons, discover_latest_tmdb_movies
+
+        _TV_DETAIL_CACHE.clear()
+        today = datetime.now()
+        today_str = today.strftime("%Y-%m-%d")
+        yesterday_str = (today - timedelta(days=1)).strftime("%Y-%m-%d")
+        five_days_ago_str = (today - timedelta(days=5)).strftime("%Y-%m-%d")
+        tomorrow_str = (today + timedelta(days=1)).strftime("%Y-%m-%d")
+
+        # 1) _extract_released_seasons filters Specials, 0 episodes, future air_date, and sorts asc
+        seasons = _extract_released_seasons(
+            [
+                {"season_number": 0, "episode_count": 5, "air_date": "2012-01-01", "name": "Speciali"},
+                {"season_number": 3, "episode_count": 0, "air_date": "2025-01-01", "name": "Annunciata"},
+                {"season_number": 4, "episode_count": 10, "air_date": tomorrow_str, "name": "Futura"},
+                {"season_number": 2, "episode_count": 12, "air_date": "2014-05-01", "name": "Stagione 2"},
+                {"season_number": 1, "episode_count": 10, "air_date": "", "name": "Stagione 1"},
+            ],
+            today_str=today_str,
+        )
+        self.assertEqual([s["season_number"] for s in seasons], [1, 2])
+        self.assertIsNone(seasons[0]["year"])
+        self.assertEqual(seasons[1]["year"], 2014)
+
+        # 2) Unfiltered TV discover uses air_date window + without_genres + last_episode_to_air desc sort
+        captured_discover_params: list[dict] = []
+
+        def fake_tv_discover(path: str, api_key: str, extra_params: dict | None = None) -> dict:
+            if path == "/genre/tv/list":
+                return {"genres": [{"id": 18, "name": "Dramma"}]}
+            if path == "/discover/tv":
+                p = dict(extra_params or {})
+                captured_discover_params.append(p)
+                if p.get("page") == 1:
+                    return {
+                        "results": [
+                            {"id": 1, "name": "Vecchia Alta Pop", "first_air_date": "2021-01-01", "popularity": 90.0, "vote_count": 50, "genre_ids": [18]},
+                            {"id": 2, "name": "Nuova Bassa Pop", "first_air_date": "2022-01-01", "popularity": 20.0, "vote_count": 50, "genre_ids": [18]},
+                            {"id": 3, "name": "Nuova Alta Pop", "first_air_date": "2020-01-01", "popularity": 80.0, "vote_count": 50, "genre_ids": [18]},
+                            {"id": 4, "name": "Futura Esclusa", "first_air_date": "2024-01-01", "popularity": 99.0, "vote_count": 50, "genre_ids": [18]},
+                        ]
+                    }
+                return {"results": []}
+            if path == "/tv/1":
+                return {"id": 1, "name": "Vecchia Alta Pop", "popularity": 90.0, "number_of_seasons": 4, "last_episode_to_air": {"air_date": five_days_ago_str}, "seasons": [{"season_number": 1, "episode_count": 8, "air_date": "2021-01-01"}]}
+            if path == "/tv/2":
+                return {"id": 2, "name": "Nuova Bassa Pop", "popularity": 20.0, "number_of_seasons": 2, "last_episode_to_air": {"air_date": yesterday_str}, "seasons": []}
+            if path == "/tv/3":
+                return {"id": 3, "name": "Nuova Alta Pop", "popularity": 80.0, "number_of_seasons": 3, "last_episode_to_air": {"air_date": yesterday_str}, "seasons": []}
+            if path == "/tv/4":
+                return {"id": 4, "name": "Futura Esclusa", "popularity": 99.0, "number_of_seasons": 1, "last_episode_to_air": {"air_date": tomorrow_str}, "seasons": []}
+            return {}
+
+        with patch("app.tmdb._tmdb_get", side_effect=fake_tv_discover):
+            res = discover_latest_tmdb_movies("fake-tv-key", filters={"media_type": "tv"})
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["sort_by"], "last_episode_air_date.desc")
+        self.assertEqual([it["id"] for it in res["items"]], [3, 2, 1])
+        self.assertEqual(res["items"][0]["stagioni"], 3)
+        self.assertEqual(res["items"][2]["seasons"][0]["episode_count"], 8)
+        p0 = captured_discover_params[0]
+        self.assertIn("air_date.gte", p0)
+        self.assertEqual(p0["air_date.lte"], today_str)
+        self.assertEqual(p0["vote_count.gte"], 5)
+        self.assertEqual(p0["without_genres"], "10763,10764,10766,10767")
 
 
 if __name__ == "__main__":
