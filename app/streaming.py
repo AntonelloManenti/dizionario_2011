@@ -1152,25 +1152,24 @@ def _format_attempt_reason(status_code: int, raw_err: str, timeout_sec: float = 
     """Format a clear Italian reason string for a failed streaming attempt."""
     low = str(raw_err or "").strip().lower()
     if status_code == 404:
-        return "errore 404 (pagina ricerca non trovata)"
+        return "errore 404 (pagina non trovata)"
     if status_code in (403, 429):
-        return f"errore {status_code} (accesso bloccato / Cloudflare)"
+        return f"bloccato (errore {status_code} / Cloudflare)"
     if status_code >= 500:
         return f"errore {status_code} (errore server)"
     if status_code >= 400:
         return f"errore HTTP {status_code}"
     if "timeout" in low or "timed out" in low:
-        secs = max(1, int(round(timeout_sec)))
-        return f"timeout (nessuna risposta entro {secs}s)"
+        return "timeout (nessuna risposta)"
     if "dns" in low or "getaddrinfo" in low or "nodename" in low:
-        return "errore di rete / possibile blocco DNS dell'operatore"
+        return "errore di rete / possibile blocco DNS"
     if "dominio scaduto o parcheggiato" in low or "dominio scaduto o non valido" in low:
         return "dominio scaduto o parcheggiato"
     if "link non estratto" in low:
-        return "errore 404 / link non estratto"
+        return "link non estratto da .meme"
     if raw_err:
         return f"errore di rete ({raw_err})"
-    return "errore di rete / possibile blocco DNS dell'operatore"
+    return "errore di rete / possibile blocco DNS"
 
 
 _PARKED_HOST_MARKERS: tuple[str, ...] = (
@@ -2089,7 +2088,7 @@ def resolve_live_streaming_search(
             "event": "trying",
             "source_id": "streamingcommunity",
             "source_name": "StreamingCommunity",
-            "message": "Ricerca su StreamingCommunity...",
+            "message": "Controllo StreamingCommunity...",
         }
     )
     ok_hub, hub_code, hub_final, hub_body = _http_get_html_probe(primary_url, timeout=hub_timeout)
@@ -2268,7 +2267,7 @@ def resolve_live_streaming_search(
                     "event": "trying",
                     "source_id": batch[0]["key"],
                     "source_name": batch[0]["label"],
-                    "message": f"Verifica in parallelo: {names_msg}..." if len(batch) > 1 else f"Ricerca su {names_msg}...",
+                    "message": f"Controllo {names_msg}...",
                 }
             )
             with ThreadPoolExecutor(max_workers=len(batch)) as pool:
