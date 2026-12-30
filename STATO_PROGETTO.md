@@ -1,5 +1,5 @@
 # STATO PROGETTO: MESTOLO 2011
-Ultimo aggiornamento: 30/12/2026 11:28
+Ultimo aggiornamento: 30/12/2026 14:42
 
 ## 0. Regola di priorità
 Questo documento riflette lo stato reale del codice e ha priorità assoluta su tutte le vecchie conversazioni o appunti precedenti in caso di contrasto.

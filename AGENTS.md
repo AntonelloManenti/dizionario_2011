@@ -1,5 +1,7 @@
 # AGENTS.md — Istruzioni operative (`dizionario_2011`)
 
+- **Revisione critica obbligatoria pre-esecuzione:** prima di modificare qualsiasi file o eseguire comandi che alterino il progetto in risposta a un prompt operativo, leggi e applica rigorosamente `REGOLA_OPERATIVA_ANTIGRAVITY.md`. Non eseguire mai modifiche finché l'utente non scrive esplicitamente `procedi` o `esegui`.
+
 Repository GitHub: **`dizionario_2011`** (non usare "Mereghetti" nel nome del repository né nei titoli pubblici).
 
 ## Regole chiave
