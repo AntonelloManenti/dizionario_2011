@@ -4,18 +4,25 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+import json
+import os
 import threading
 import time
 from typing import Any
 import urllib.error
 import urllib.parse
 
+from app.config import get_user_data_dir
 from app.wiki import WikiHttpError, _http_get_json
 
 TMDB_API_BASE = "https://api.themoviedb.org/3"
 _TV_DETAIL_CACHE_TTL_SEC = 1800.0
 _TV_DETAIL_CACHE: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 _TV_DETAIL_CACHE_LOCK = threading.Lock()
+_TV_SUMMARY_CACHE_TTL_SEC = 12 * 3600.0
+_TV_SUMMARY_CACHE: dict[str, dict[str, Any]] = {}
+_TV_SUMMARY_CACHE_LOADED = False
+_TV_SUMMARY_CACHE_LOCK = threading.Lock()
 VALID_TMDB_SEARCH_FIELDS = {
     "titolo_it",
     "titolo_orig",
@@ -466,21 +473,199 @@ def get_tmdb_tv_detail(tv_id: int, api_key: str) -> dict[str, Any]:
     return norm
 
 
-def _get_tmdb_tv_summary_cached(tv_id: int, api_key: str) -> dict[str, Any] | None:
-    """Lightweight /tv/{id}?language=it-IT fetch reusing the shared TV detail cache."""
+def _get_tv_summary_cache_path():
+    return get_user_data_dir() / "cache" / "tv_summary.json"
+
+
+def _load_tv_summary_cache_locked() -> None:
+    global _TV_SUMMARY_CACHE_LOADED
+    if _TV_SUMMARY_CACHE_LOADED:
+        return
+    _TV_SUMMARY_CACHE_LOADED = True
+    path = _get_tv_summary_cache_path()
+    if not path.is_file():
+        return
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(raw, dict):
+        return
+    now = time.time()
+    for k, v in raw.items():
+        if not isinstance(v, dict):
+            continue
+        try:
+            updated_at = float(v.get("updated_at") or 0.0)
+        except (ValueError, TypeError):
+            continue
+        if (now - updated_at) < _TV_SUMMARY_CACHE_TTL_SEC:
+            _TV_SUMMARY_CACHE[str(k)] = {
+                "stagioni": v.get("stagioni"),
+                "episodi": v.get("episodi"),
+                "seasons": v.get("seasons") if isinstance(v.get("seasons"), list) else [],
+                "last_episode_air_date": str(v.get("last_episode_air_date") or "").strip(),
+                "popularity": float(v.get("popularity") or 0.0),
+                "updated_at": updated_at,
+            }
+
+
+def _save_tv_summary_cache_locked() -> None:
+    path = _get_tv_summary_cache_path()
+    now = time.time()
+    payload: dict[str, dict[str, Any]] = {}
+    for k, v in list(_TV_SUMMARY_CACHE.items()):
+        try:
+            updated_at = float(v.get("updated_at") or 0.0)
+        except (ValueError, TypeError):
+            del _TV_SUMMARY_CACHE[k]
+            continue
+        if (now - updated_at) < _TV_SUMMARY_CACHE_TTL_SEC:
+            payload[str(k)] = {
+                "stagioni": v.get("stagioni"),
+                "episodi": v.get("episodi"),
+                "seasons": v.get("seasons") if isinstance(v.get("seasons"), list) else [],
+                "last_episode_air_date": str(v.get("last_episode_air_date") or "").strip(),
+                "popularity": float(v.get("popularity") or 0.0),
+                "updated_at": updated_at,
+            }
+        else:
+            del _TV_SUMMARY_CACHE[k]
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp_path, path)
+    except OSError:
+        pass
+
+
+def _get_cached_tv_summary(tv_id: int) -> dict[str, Any] | None:
+    sid = str(int(tv_id))
+    now = time.time()
+    with _TV_SUMMARY_CACHE_LOCK:
+        _load_tv_summary_cache_locked()
+        entry = _TV_SUMMARY_CACHE.get(sid)
+        if not entry:
+            return None
+        if (now - float(entry.get("updated_at") or 0.0)) < _TV_SUMMARY_CACHE_TTL_SEC:
+            return dict(entry)
+        _TV_SUMMARY_CACHE.pop(sid, None)
+        return None
+
+
+def _extract_tv_summary_fields(data: dict[str, Any], today_str: str | None = None) -> dict[str, Any]:
+    seasons_count = data.get("number_of_seasons")
+    episodes = data.get("number_of_episodes")
+    last_ep = data.get("last_episode_to_air")
+    last_ep_air_date = str(last_ep.get("air_date") or "").strip() if isinstance(last_ep, dict) else ""
+    cutoff = today_str or datetime.now().strftime("%Y-%m-%d")
+    released_seasons = _extract_released_seasons(data.get("seasons"), today_str=cutoff)
+    return {
+        "stagioni": int(seasons_count) if isinstance(seasons_count, int) and seasons_count > 0 else None,
+        "episodi": int(episodes) if isinstance(episodes, int) and episodes > 0 else None,
+        "seasons": released_seasons,
+        "last_episode_air_date": last_ep_air_date,
+        "popularity": float(data.get("popularity") or 0.0),
+        "updated_at": time.time(),
+    }
+
+
+def _set_cached_tv_summary(tv_id: int, summary: dict[str, Any], persist: bool = True) -> None:
+    sid = str(int(tv_id))
+    minimal = {
+        "stagioni": summary.get("stagioni"),
+        "episodi": summary.get("episodi"),
+        "seasons": summary.get("seasons") if isinstance(summary.get("seasons"), list) else [],
+        "last_episode_air_date": str(summary.get("last_episode_air_date") or "").strip(),
+        "popularity": float(summary.get("popularity") or 0.0),
+        "updated_at": float(summary.get("updated_at") or time.time()),
+    }
+    with _TV_SUMMARY_CACHE_LOCK:
+        _load_tv_summary_cache_locked()
+        _TV_SUMMARY_CACHE[sid] = minimal
+        if persist:
+            _save_tv_summary_cache_locked()
+
+
+def _get_tmdb_tv_summary_cached(tv_id: int, api_key: str, persist: bool = True) -> dict[str, Any] | None:
+    """Lightweight /tv/{id}?language=it-IT fetch using dedicated disk-backed summary cache."""
     key = (api_key or "").strip()
     if not key:
         return None
-    cached = _get_cached_tv_detail(int(tv_id), key)
+    cached = _get_cached_tv_summary(int(tv_id))
     if cached is not None:
         return cached
     try:
         data = _tmdb_get(f"/tv/{int(tv_id)}", key)
     except Exception:
         return None
-    norm = _normalize_tmdb_tv(data)
-    _set_cached_tv_detail(int(tv_id), key, norm)
-    return norm
+    if not isinstance(data, dict):
+        return None
+    summary = _extract_tv_summary_fields(data)
+    _set_cached_tv_summary(int(tv_id), summary, persist=persist)
+    return summary
+
+
+def fetch_tmdb_tv_summaries_batch(ids: list[int], api_key: str) -> dict[str, Any]:
+    """Return minimal TV summaries for given IDs, fetching only cache misses and persisting once."""
+    key = (api_key or "").strip()
+    if not key:
+        return {"ok": False, "missing_key": True, "error": "API Key TMDB non configurata.", "summaries": {}}
+
+    clean_ids: list[int] = []
+    seen: set[int] = set()
+    for raw in ids:
+        try:
+            iid = int(raw)
+        except (ValueError, TypeError):
+            continue
+        if iid <= 0 or iid in seen:
+            continue
+        seen.add(iid)
+        clean_ids.append(iid)
+        if len(clean_ids) >= 60:
+            break
+
+    summaries: dict[str, dict[str, Any]] = {}
+    missing: list[int] = []
+    for sid in clean_ids:
+        cached = _get_cached_tv_summary(sid)
+        if cached is not None:
+            summaries[str(sid)] = cached
+        else:
+            missing.append(sid)
+
+    cached_count = len(summaries)
+    fetched_count = 0
+    if missing:
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futs = {sid: pool.submit(_tmdb_get, f"/tv/{sid}", key) for sid in missing}
+            new_entries: dict[int, dict[str, Any]] = {}
+            today_str = datetime.now().strftime("%Y-%m-%d")
+            for sid, fut in futs.items():
+                try:
+                    data = fut.result()
+                except Exception:
+                    continue
+                if isinstance(data, dict):
+                    summary = _extract_tv_summary_fields(data, today_str=today_str)
+                    new_entries[sid] = summary
+                    summaries[str(sid)] = summary
+            if new_entries:
+                fetched_count = len(new_entries)
+                with _TV_SUMMARY_CACHE_LOCK:
+                    _load_tv_summary_cache_locked()
+                    for sid, summary in new_entries.items():
+                        _TV_SUMMARY_CACHE[str(sid)] = summary
+                    _save_tv_summary_cache_locked()
+
+    return {
+        "ok": True,
+        "summaries": summaries,
+        "cached": cached_count,
+        "fetched": fetched_count,
+    }
 
 
 def _safe_tv_detail(show_stub: dict[str, Any], api_key: str) -> dict[str, Any]:
@@ -856,6 +1041,7 @@ def discover_latest_tmdb_movies(
     genre_map = {int(g["id"]): str(g["name"]) for g in genres_list if g.get("id") and g.get("name")}
 
     # Unfiltered initial view -> pages 1, 2, 3 -> up to 60 titles
+    fast_mode = str(flt.get("fast") or "").strip().lower() in ("1", "true", "yes")
     if not has_filters:
         if is_tv:
             thirty_days_ago_str = (now_dt - timedelta(days=30)).strftime("%Y-%m-%d")
@@ -868,6 +1054,73 @@ def discover_latest_tmdb_movies(
                 "without_genres": "10763,10764,10766,10767",
                 "sort_by": "popularity.desc",
             }
+
+            if fast_mode:
+                try:
+                    data = _tmdb_get(discover_path, key, {**tv_init_params, "page": req_page})
+                except WikiHttpError as exc:
+                    if exc.status == 401:
+                        return {"ok": False, "error": "API Key TMDB non valida (401).", "items": [], "genres": genres_list}
+                    return {"ok": False, "error": f"Errore TMDB (HTTP {exc.status}).", "items": [], "genres": genres_list}
+                except Exception as exc:
+                    return {"ok": False, "error": f"Errore connessione TMDB: {exc}", "items": [], "genres": genres_list}
+
+                raw_results = data.get("results") or []
+                total_pages_api = max(1, min(3, int(data.get("total_pages") or 1)))
+                seen_tv_ids_fast: set[int] = set()
+                tv_items_fast: list[dict[str, Any]] = []
+                missing_summary_ids: list[int] = []
+                for stub in raw_results:
+                    sid = stub.get("id")
+                    if sid is None:
+                        continue
+                    sid_int = int(sid)
+                    if sid_int in seen_tv_ids_fast:
+                        continue
+                    seen_tv_ids_fast.add(sid_int)
+                    base_item = _format_discover_movie_as_unified(stub, genre_map, media_type="tv")
+                    cached = _get_cached_tv_summary(sid_int)
+                    if cached is not None:
+                        last_air = str(cached.get("last_episode_air_date") or "").strip()
+                        if not last_air or last_air > today_str:
+                            continue
+                        base_item["stagioni"] = cached.get("stagioni")
+                        base_item["episodi"] = cached.get("episodi")
+                        base_item["seasons"] = cached.get("seasons") or []
+                        base_item["last_episode_air_date"] = last_air
+                        base_item["popularity"] = float(cached.get("popularity") or stub.get("popularity") or 0.0)
+                        base_item["summary_cached"] = True
+                    else:
+                        base_item["popularity"] = float(stub.get("popularity") or 0.0)
+                        base_item["summary_cached"] = False
+                        missing_summary_ids.append(sid_int)
+                    tv_items_fast.append(base_item)
+                    if len(tv_items_fast) >= 20:
+                        break
+
+                if not missing_summary_ids:
+                    tv_items_fast.sort(
+                        key=lambda it: (
+                            str(it.get("last_episode_air_date") or ""),
+                            float(it.get("popularity") or 0.0),
+                        ),
+                        reverse=True,
+                    )
+
+                return {
+                    "ok": True,
+                    "mode": "latest60_fast",
+                    "media_type": media_type,
+                    "sort_by": "last_episode_air_date.desc" if not missing_summary_ids else "popularity.desc",
+                    "page": req_page,
+                    "total_pages": total_pages_api,
+                    "total_results": len(tv_items_fast),
+                    "has_more": req_page < total_pages_api,
+                    "missing_summary_ids": missing_summary_ids,
+                    "items": tv_items_fast,
+                    "total": len(tv_items_fast),
+                    "genres": genres_list,
+                }
 
             def _fetch_tv_init_page(page_num: int) -> list[dict[str, Any]]:
                 data = _tmdb_get(discover_path, key, {**tv_init_params, "page": page_num})
@@ -897,11 +1150,21 @@ def discover_latest_tmdb_movies(
                 if len(tv_stubs) >= 60:
                     break
 
+            any_new_summary = False
+
             def _enrich_tv_stub(stub: dict[str, Any]) -> dict[str, Any] | None:
+                nonlocal any_new_summary
                 sid = stub.get("id")
                 if sid is None:
                     return None
-                det = _get_tmdb_tv_summary_cached(int(sid), key)
+                sid_int = int(sid)
+                cached = _get_cached_tv_summary(sid_int)
+                if cached is not None:
+                    det = cached
+                else:
+                    det = _get_tmdb_tv_summary_cached(sid_int, key, persist=False)
+                    if det is not None:
+                        any_new_summary = True
                 if not det:
                     return None
                 last_air = str(det.get("last_episode_air_date") or "").strip()
@@ -913,12 +1176,6 @@ def discover_latest_tmdb_movies(
                 base_item["seasons"] = det.get("seasons") or []
                 base_item["last_episode_air_date"] = last_air
                 base_item["popularity"] = float(det.get("popularity") or stub.get("popularity") or 0.0)
-                if det.get("regista"):
-                    base_item["regista"] = det["regista"]
-                if det.get("cast"):
-                    base_item["cast"] = det["cast"]
-                if det.get("paese"):
-                    base_item["paese"] = det["paese"]
                 return base_item
 
             tv_items: list[dict[str, Any]] = []
@@ -926,6 +1183,11 @@ def discover_latest_tmdb_movies(
                 for enriched in pool.map(_enrich_tv_stub, tv_stubs):
                     if enriched is not None:
                         tv_items.append(enriched)
+
+            if any_new_summary:
+                with _TV_SUMMARY_CACHE_LOCK:
+                    _load_tv_summary_cache_locked()
+                    _save_tv_summary_cache_locked()
 
             tv_items.sort(
                 key=lambda it: (
