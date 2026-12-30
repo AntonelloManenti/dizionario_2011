@@ -1,5 +1,7 @@
 # Regole tassative di progetto — dizionario_2011
 
+- **Revisione critica obbligatoria pre-esecuzione:** prima di modificare qualsiasi file o eseguire comandi che alterino il progetto in risposta a un prompt operativo, leggi e applica rigorosamente `REGOLA_OPERATIVA_ANTIGRAVITY.md`. Non eseguire mai modifiche finché l'utente non scrive esplicitamente `procedi` o `esegui`.
+
 ## 1. Identità e target di piattaforma
 - Repository e nome pubblico del progetto: `dizionario_2011` (non usare "Mereghetti" nel nome del repository né nei titoli pubblici).
 - Target esclusivo: app desktop per **Windows (x64)** e **macOS Apple Silicon (M4 / arm64)**.

@@ -593,6 +593,112 @@ class TestTmdbSearch(unittest.TestCase):
         self.assertEqual(p0["vote_count.gte"], 5)
         self.assertEqual(p0["without_genres"], "10763,10764,10766,10767")
 
+    def test_tv_summary_disk_cache_fast_mode_and_detail_isolation(self) -> None:
+        from datetime import datetime, timedelta
+        import json
+        import tempfile
+        from pathlib import Path
+        import app.tmdb as tmdb_mod
+
+        today = datetime.now()
+        yesterday_str = (today - timedelta(days=1)).strftime("%Y-%m-%d")
+        three_days_ago_str = (today - timedelta(days=3)).strftime("%Y-%m-%d")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            cache_file = tmp_path / "cache" / "tv_summary.json"
+            with patch.object(tmdb_mod, "_get_tv_summary_cache_path", return_value=cache_file):
+                # Reset module caches
+                tmdb_mod._TV_DETAIL_CACHE.clear()
+                tmdb_mod._TV_SUMMARY_CACHE.clear()
+                tmdb_mod._TV_SUMMARY_CACHE_LOADED = False
+
+                api_calls: list[tuple[str, dict | None]] = []
+
+                def fake_tmdb(path: str, api_key: str, extra_params: dict | None = None) -> dict:
+                    api_calls.append((path, dict(extra_params or {})))
+                    if path == "/genre/tv/list":
+                        return {"genres": [{"id": 18, "name": "Dramma"}]}
+                    if path == "/discover/tv":
+                        return {
+                            "total_pages": 3,
+                            "results": [
+                                {"id": 101, "name": "Show A", "first_air_date": "2020-01-01", "popularity": 90.0, "vote_count": 10, "genre_ids": [18]},
+                                {"id": 102, "name": "Show B", "first_air_date": "2021-01-01", "popularity": 50.0, "vote_count": 10, "genre_ids": [18]},
+                            ],
+                        }
+                    if path == "/tv/101":
+                        if "credits" in (extra_params or {}).get("append_to_response", ""):
+                            return {
+                                "id": 101,
+                                "name": "Show A",
+                                "number_of_seasons": 4,
+                                "credits": {"cast": [{"name": "Attore Completo"}]},
+                                "videos": {"results": [{"site": "YouTube", "type": "Trailer", "iso_639_1": "it", "official": True, "key": "tr_101"}]},
+                            }
+                        return {
+                            "id": 101,
+                            "name": "Show A",
+                            "popularity": 90.0,
+                            "number_of_seasons": 4,
+                            "number_of_episodes": 40,
+                            "last_episode_to_air": {"air_date": three_days_ago_str},
+                            "seasons": [{"season_number": 1, "episode_count": 10, "air_date": "2020-01-01"}],
+                        }
+                    if path == "/tv/102":
+                        return {
+                            "id": 102,
+                            "name": "Show B",
+                            "popularity": 50.0,
+                            "number_of_seasons": 2,
+                            "number_of_episodes": 16,
+                            "last_episode_to_air": {"air_date": yesterday_str},
+                            "seasons": [{"season_number": 1, "episode_count": 8, "air_date": "2021-01-01"}],
+                        }
+                    return {}
+
+                with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb):
+                    # 1) Fast mode cold cache -> returns immediately with only /discover/tv page 1
+                    res_fast = tmdb_mod.discover_latest_tmdb_movies("secret-api-key", filters={"media_type": "tv", "fast": "1", "page": "1"})
+                    self.assertTrue(res_fast["ok"])
+                    self.assertEqual(res_fast["mode"], "latest60_fast")
+                    self.assertTrue(res_fast["has_more"])
+                    self.assertEqual(res_fast["total_pages"], 3)
+                    self.assertEqual(res_fast["missing_summary_ids"], [101, 102])
+                    self.assertFalse(any(p.startswith("/tv/") for p, _ in api_calls))
+
+                    # 2) Batch summary fetch populates disk JSON without storing api_key
+                    batch_res = tmdb_mod.fetch_tmdb_tv_summaries_batch([101, 102], "secret-api-key")
+                    self.assertTrue(batch_res["ok"])
+                    self.assertEqual(batch_res["fetched"], 2)
+                    self.assertEqual(batch_res["cached"], 0)
+                    self.assertTrue(cache_file.is_file())
+                    raw_text = cache_file.read_text(encoding="utf-8")
+                    self.assertNotIn("secret-api-key", raw_text)
+                    parsed = json.loads(raw_text)
+                    self.assertEqual(set(parsed.keys()), {"101", "102"})
+                    self.assertEqual(
+                        set(parsed["101"].keys()),
+                        {"stagioni", "episodi", "seasons", "last_episode_air_date", "popularity", "updated_at"},
+                    )
+
+                    # 3) Simulate restart: clear in-memory summary cache and reload from disk
+                    tmdb_mod._TV_SUMMARY_CACHE.clear()
+                    tmdb_mod._TV_SUMMARY_CACHE_LOADED = False
+                    api_calls.clear()
+                    res_warm = tmdb_mod.discover_latest_tmdb_movies("secret-api-key", filters={"media_type": "tv", "fast": "1", "page": "1"})
+                    self.assertTrue(res_warm["ok"])
+                    self.assertEqual(res_warm["missing_summary_ids"], [])
+                    self.assertEqual(res_warm["sort_by"], "last_episode_air_date.desc")
+                    self.assertEqual([it["id"] for it in res_warm["items"]], [102, 101])
+                    self.assertEqual(res_warm["items"][0]["stagioni"], 2)
+                    self.assertFalse(any(p.startswith("/tv/") for p, _ in api_calls))
+
+                    # 4) Detail fetch is NOT poisoned by summary cache -> still fetches credits + videos
+                    det = tmdb_mod.get_tmdb_tv_detail(101, "secret-api-key")
+                    self.assertEqual(det["cast"], "Attore Completo")
+                    self.assertEqual(det["trailer"]["key"], "tr_101")
+
 
 if __name__ == "__main__":
     unittest.main()

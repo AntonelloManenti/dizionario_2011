@@ -48,6 +48,7 @@ from app.streaming import (
 )
 from app.tmdb import (
     discover_latest_tmdb_movies,
+    fetch_tmdb_tv_summaries_batch,
     get_tmdb_genres,
     get_tmdb_movie_detail,
     get_tmdb_recommendations,
@@ -618,6 +619,17 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self._send_json(res)
                 if res.get("exit_app"):
                     threading.Timer(0.4, lambda: os._exit(0)).start()
+                return
+
+            if path == "/api/tmdb/tv-summaries":
+                raw_ids = data.get("ids")
+                if not isinstance(raw_ids, list):
+                    self._send_json({"ok": False, "error": "Parametro ids non valido.", "summaries": {}}, 400)
+                    return
+                settings = load_settings(ctx.settings_path)
+                res = fetch_tmdb_tv_summaries_batch(raw_ids, settings.get("tmdb_api_key", ""))
+                status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
+                self._send_json(res, status)
                 return
 
             if path == "/api/settings":
