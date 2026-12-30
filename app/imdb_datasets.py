@@ -121,22 +121,74 @@ def _create_indexes(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_imdb_votes ON imdb_titles (num_votes)")
 
 
+def _fetch_remote_headers(url: str, timeout: float = 15.0) -> dict[str, str]:
+    """Send an HTTP HEAD request to inspect ETag, Last-Modified, and Content-Length."""
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "dizionario_2011/1.0"},
+        method="HEAD",
+    )
+    with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:
+        return {
+            "etag": str(resp.headers.get("ETag") or "").strip(),
+            "last_modified": str(resp.headers.get("Last-Modified") or "").strip(),
+            "content_length": str(resp.headers.get("Content-Length") or "").strip(),
+        }
+
+
+def _headers_match(remote: dict[str, str], saved: dict[str, str] | None) -> bool:
+    """Return True if remote HTTP HEAD metadata matches the locally saved snapshot."""
+    if not isinstance(remote, dict) or not isinstance(saved, dict):
+        return False
+    r_etag = str(remote.get("etag") or "").strip()
+    s_etag = str(saved.get("etag") or "").strip()
+    r_lm = str(remote.get("last_modified") or "").strip()
+    s_lm = str(saved.get("last_modified") or "").strip()
+    r_len = str(remote.get("content_length") or "").strip()
+    s_len = str(saved.get("content_length") or "").strip()
+
+    if not any((r_etag, r_lm, r_len)):
+        return False
+    if r_etag and s_etag:
+        if r_etag != s_etag:
+            return False
+    elif r_etag or s_etag:
+        return False
+    if r_lm and s_lm:
+        if r_lm != s_lm:
+            return False
+    elif r_lm or s_lm:
+        return False
+    if r_len and s_len:
+        if r_len != s_len:
+            return False
+    elif r_len or s_len:
+        return False
+    return True
+
+
 def get_imdb_status(
     db_path: Path | None = None,
     cache_dir: Path | None = None,
     *,
     stale_days: int = 30,
 ) -> dict[str, Any]:
-    """Return local IMDb dataset availability, title count, last sync timestamp, and 30-day staleness."""
+    """Return local IMDb dataset availability, title count, last sync timestamp, summary, and staleness."""
     target_db = db_path if db_path is not None else get_imdb_db_path()
     meta_path = get_imdb_meta_path(cache_dir)
     last_updated = ""
     count = 0
+    last_summary: dict[str, Any] = {}
+    remote_headers: dict[str, Any] = {}
     if meta_path.is_file():
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
             last_updated = str(meta.get("last_updated") or "")
             count = int(meta.get("count") or 0)
+            if isinstance(meta.get("last_summary"), dict):
+                last_summary = dict(meta["last_summary"])
+            if isinstance(meta.get("remote_headers"), dict):
+                remote_headers = dict(meta["remote_headers"])
         except (OSError, json.JSONDecodeError, ValueError):
             pass
 
@@ -176,6 +228,8 @@ def get_imdb_status(
         "db_path": str(target_db),
         "count": count,
         "last_updated": last_updated,
+        "last_summary": last_summary,
+        "remote_headers": remote_headers,
         "age_days": age_days,
         "stale": is_stale,
         "stale_threshold_days": int(stale_days),
@@ -229,6 +283,101 @@ def _download_file(
         raise
 
 
+def _iter_imdb_basics_rows(
+    basics_path: Path,
+    ratings_map: dict[str, tuple[float | None, int | None]],
+    cancel_event: threading.Event | None = None,
+):
+    """Yield normalized IMDb movie/tvMovie row tuples from title.basics.tsv.gz."""
+    with gzip.open(basics_path, "rt", encoding="utf-8", errors="replace", newline="") as fh:
+        reader = csv.DictReader(fh, delimiter="\t")
+        for idx, row in enumerate(reader):
+            if cancel_event is not None and (idx & 0x3FFF) == 0 and cancel_event.is_set():
+                raise ImdbSyncCancelledError("Importazione IMDb interrotta dall'utente.")
+            ttype = (row.get("titleType") or "").strip()
+            if ttype not in _ALLOWED_TYPES:
+                continue
+            tc = (row.get("tconst") or "").strip()
+            if not tc:
+                continue
+            p_title = (row.get("primaryTitle") or "").strip()
+            o_title = (row.get("originalTitle") or "").strip()
+            if p_title == r"\N":
+                p_title = ""
+            if o_title == r"\N":
+                o_title = ""
+            year = _parse_int(row.get("startYear"))
+            runtime = _parse_int(row.get("runtimeMinutes"))
+            genres = (row.get("genres") or "").strip()
+            if genres == r"\N":
+                genres = ""
+            avg_r, votes = ratings_map.get(tc, (None, None))
+            yield (
+                tc,
+                ttype,
+                p_title,
+                o_title,
+                _norm_title(p_title),
+                _norm_title(o_title),
+                year,
+                runtime,
+                genres,
+                avg_r,
+                votes,
+            )
+
+
+def _flush_incremental_batch(
+    conn: sqlite3.Connection,
+    batch: list[tuple[Any, ...]],
+) -> tuple[int, int, int]:
+    """Compare a batch of <=900 rows against existing SQLite rows; insert new, update changed, skip identical."""
+    if not batch:
+        return 0, 0, 0
+    ids = [r[0] for r in batch]
+    placeholders = ",".join("?" for _ in ids)
+    existing_rows = conn.execute(
+        "SELECT tconst, title_type, primary_title, original_title, norm_primary, norm_original, "
+        "start_year, runtime_min, genres, average_rating, num_votes "
+        f"FROM imdb_titles WHERE tconst IN ({placeholders})",
+        ids,
+    ).fetchall()
+    existing_map: dict[str, tuple[Any, ...]] = {row[0]: tuple(row) for row in existing_rows}
+
+    to_insert: list[tuple[Any, ...]] = []
+    to_update: list[tuple[Any, ...]] = []
+    unchanged = 0
+    for rec in batch:
+        tc = rec[0]
+        old = existing_map.get(tc)
+        if old is None:
+            to_insert.append(rec)
+        elif old != rec:
+            to_update.append((*rec[1:], tc))
+        else:
+            unchanged += 1
+
+    if to_insert:
+        conn.executemany(
+            "INSERT INTO imdb_titles "
+            "(tconst, title_type, primary_title, original_title, norm_primary, norm_original, "
+            "start_year, runtime_min, genres, average_rating, num_votes) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            to_insert,
+        )
+    if to_update:
+        conn.executemany(
+            "UPDATE imdb_titles SET "
+            "title_type = ?, primary_title = ?, original_title = ?, norm_primary = ?, norm_original = ?, "
+            "start_year = ?, runtime_min = ?, genres = ?, average_rating = ?, num_votes = ? "
+            "WHERE tconst = ?",
+            to_update,
+        )
+    if to_insert or to_update:
+        conn.commit()
+    return len(to_insert), len(to_update), unchanged
+
+
 def import_imdb_tsv_gz(
     basics_path: Path,
     ratings_path: Path,
@@ -237,15 +386,9 @@ def import_imdb_tsv_gz(
     progress_cb: Any = None,
     cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
-    """Stream-import IMDb title.basics.tsv.gz and title.ratings.tsv.gz into a standalone SQLite DB."""
+    """Import IMDb datasets: initial bulk build if DB is absent, or incremental diff (insert/update/skip) if DB exists."""
     target_db = db_path if db_path is not None else get_imdb_db_path()
     target_db.parent.mkdir(parents=True, exist_ok=True)
-    tmp_db = target_db.with_suffix(".db.tmp")
-    if tmp_db.exists():
-        try:
-            tmp_db.unlink()
-        except OSError:
-            pass
 
     if progress_cb is not None:
         progress_cb("Lettura voti IMDb (title.ratings.tsv.gz)...", 55)
@@ -261,8 +404,64 @@ def import_imdb_tsv_gz(
                 continue
             ratings_map[tc] = (_parse_float(row.get("averageRating")), _parse_int(row.get("numVotes")))
 
+    # Incremental diff update when the DB already exists (never wipe/rewrite unchanged rows)
+    if target_db.is_file():
+        if progress_cb is not None:
+            progress_cb("Confronto incrementale con imdb_titles.db...", 65)
+        conn = sqlite3.connect(str(target_db))
+        inserted = 0
+        updated = 0
+        unchanged = 0
+        processed = 0
+        try:
+            _create_schema(conn)
+            _create_indexes(conn)
+            batch: list[tuple[Any, ...]] = []
+            for rec in _iter_imdb_basics_rows(basics_path, ratings_map, cancel_event=cancel_event):
+                batch.append(rec)
+                if len(batch) >= 900:
+                    ins, upd, unc = _flush_incremental_batch(conn, batch)
+                    inserted += ins
+                    updated += upd
+                    unchanged += unc
+                    processed += len(batch)
+                    batch.clear()
+                    if progress_cb is not None and (processed % 45000) == 0:
+                        msg = (
+                            f"Analizzati {processed:,} film IMDb "
+                            f"({inserted:,} nuovi, {updated:,} aggiornati, {unchanged:,} invariati)..."
+                        ).replace(",", ".")
+                        progress_cb(msg, 78)
+            if batch:
+                ins, upd, unc = _flush_incremental_batch(conn, batch)
+                inserted += ins
+                updated += upd
+                unchanged += unc
+                processed += len(batch)
+            row = conn.execute("SELECT COUNT(*) FROM imdb_titles").fetchone()
+            total_count = int(row[0]) if row else (inserted + unchanged + updated)
+        finally:
+            conn.close()
+        return {
+            "ok": True,
+            "up_to_date": False,
+            "count": total_count,
+            "inserted": inserted,
+            "updated": updated,
+            "unchanged": unchanged,
+            "db_path": str(target_db),
+        }
+
+    # First-time initial creation into a temp DB then atomic rename
+    tmp_db = target_db.with_suffix(".db.tmp")
+    if tmp_db.exists():
+        try:
+            tmp_db.unlink()
+        except OSError:
+            pass
+
     if progress_cb is not None:
-        progress_cb("Importazione film in imdb_titles.db...", 65)
+        progress_cb("Creazione iniziale imdb_titles.db...", 65)
 
     conn = sqlite3.connect(str(tmp_db))
     inserted = 0
@@ -270,60 +469,24 @@ def import_imdb_tsv_gz(
         conn.execute("PRAGMA journal_mode = OFF")
         conn.execute("PRAGMA synchronous = OFF")
         _create_schema(conn)
-        batch: list[tuple[Any, ...]] = []
+        batch_init: list[tuple[Any, ...]] = []
         sql = (
-            "INSERT OR REPLACE INTO imdb_titles "
+            "INSERT INTO imdb_titles "
             "(tconst, title_type, primary_title, original_title, norm_primary, norm_original, "
             "start_year, runtime_min, genres, average_rating, num_votes) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         )
-        with gzip.open(basics_path, "rt", encoding="utf-8", errors="replace", newline="") as fh:
-            reader = csv.DictReader(fh, delimiter="\t")
-            for idx, row in enumerate(reader):
-                if cancel_event is not None and (idx & 0x3FFF) == 0 and cancel_event.is_set():
-                    raise ImdbSyncCancelledError("Importazione IMDb interrotta dall'utente.")
-                ttype = (row.get("titleType") or "").strip()
-                if ttype not in _ALLOWED_TYPES:
-                    continue
-                tc = (row.get("tconst") or "").strip()
-                if not tc:
-                    continue
-                p_title = (row.get("primaryTitle") or "").strip()
-                o_title = (row.get("originalTitle") or "").strip()
-                if p_title == r"\N":
-                    p_title = ""
-                if o_title == r"\N":
-                    o_title = ""
-                year = _parse_int(row.get("startYear"))
-                runtime = _parse_int(row.get("runtimeMinutes"))
-                genres = (row.get("genres") or "").strip()
-                if genres == r"\N":
-                    genres = ""
-                avg_r, votes = ratings_map.get(tc, (None, None))
-                batch.append(
-                    (
-                        tc,
-                        ttype,
-                        p_title,
-                        o_title,
-                        _norm_title(p_title),
-                        _norm_title(o_title),
-                        year,
-                        runtime,
-                        genres,
-                        avg_r,
-                        votes,
-                    )
-                )
-                if len(batch) >= 5000:
-                    conn.executemany(sql, batch)
-                    inserted += len(batch)
-                    batch.clear()
-                    if progress_cb is not None and (inserted % 50000) == 0:
-                        progress_cb(f"Importati {inserted:,} film IMDb...".replace(",", "."), 75)
-        if batch:
-            conn.executemany(sql, batch)
-            inserted += len(batch)
+        for rec in _iter_imdb_basics_rows(basics_path, ratings_map, cancel_event=cancel_event):
+            batch_init.append(rec)
+            if len(batch_init) >= 5000:
+                conn.executemany(sql, batch_init)
+                inserted += len(batch_init)
+                batch_init.clear()
+                if progress_cb is not None and (inserted % 50000) == 0:
+                    progress_cb(f"Importati {inserted:,} film IMDb...".replace(",", "."), 75)
+        if batch_init:
+            conn.executemany(sql, batch_init)
+            inserted += len(batch_init)
         conn.commit()
         if progress_cb is not None:
             progress_cb("Creazione indici SQLite IMDb...", 90)
@@ -339,7 +502,15 @@ def import_imdb_tsv_gz(
         raise
     conn.close()
     tmp_db.replace(target_db)
-    return {"ok": True, "count": inserted, "db_path": str(target_db)}
+    return {
+        "ok": True,
+        "up_to_date": False,
+        "count": inserted,
+        "inserted": inserted,
+        "updated": 0,
+        "unchanged": 0,
+        "db_path": str(target_db),
+    }
 
 
 def sync_imdb_datasets(
@@ -348,12 +519,68 @@ def sync_imdb_datasets(
     cache_dir: Path | None = None,
     progress_cb: Any = None,
     cancel_event: threading.Event | None = None,
+    force: bool = False,
 ) -> dict[str, Any]:
-    """Download official IMDb non-commercial datasets and rebuild local imdb_titles.db."""
+    """Check remote IMDb headers via HEAD first; download and apply incremental diff only when updated."""
+    target_db = db_path if db_path is not None else get_imdb_db_path()
     c_dir = cache_dir if cache_dir is not None else get_imdb_cache_dir()
     c_dir.mkdir(parents=True, exist_ok=True)
+    meta_path = get_imdb_meta_path(c_dir)
     ratings_gz = c_dir / "title.ratings.tsv.gz"
     basics_gz = c_dir / "title.basics.tsv.gz"
+
+    saved_meta: dict[str, Any] = {}
+    if meta_path.is_file():
+        try:
+            loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                saved_meta = loaded
+        except (OSError, json.JSONDecodeError, ValueError):
+            saved_meta = {}
+
+    if progress_cb is not None:
+        progress_cb("Controllo versione remota IMDb (HEAD)...", 5)
+
+    remote_headers: dict[str, dict[str, str]] = {}
+    try:
+        remote_headers["ratings"] = _fetch_remote_headers(IMDB_RATINGS_URL)
+        remote_headers["basics"] = _fetch_remote_headers(IMDB_BASICS_URL)
+    except Exception:
+        remote_headers = {}
+
+    saved_headers = saved_meta.get("remote_headers") if isinstance(saved_meta.get("remote_headers"), dict) else {}
+    if (
+        not force
+        and target_db.is_file()
+        and remote_headers
+        and _headers_match(remote_headers.get("ratings", {}), saved_headers.get("ratings"))
+        and _headers_match(remote_headers.get("basics", {}), saved_headers.get("basics"))
+    ):
+        existing_count = int(saved_meta.get("count") or 0)
+        if existing_count == 0:
+            try:
+                conn = sqlite3.connect(f"file:{target_db.as_posix()}?mode=ro", uri=True)
+                row = conn.execute("SELECT COUNT(*) FROM imdb_titles").fetchone()
+                existing_count = int(row[0]) if row else 0
+                conn.close()
+            except sqlite3.Error:
+                existing_count = 0
+        msg = "Database IMDb già aggiornato alla versione più recente"
+        if progress_cb is not None:
+            progress_cb(msg, 100)
+        return {
+            "ok": True,
+            "up_to_date": True,
+            "message": msg,
+            "count": existing_count,
+            "inserted": 0,
+            "updated": 0,
+            "unchanged": existing_count,
+            "db_path": str(target_db),
+            "last_updated": str(saved_meta.get("last_updated") or ""),
+            "last_summary": saved_meta.get("last_summary") if isinstance(saved_meta.get("last_summary"), dict) else {},
+            "attribution": IMDB_ATTRIBUTION,
+        }
 
     _download_file(
         IMDB_RATINGS_URL,
@@ -372,14 +599,31 @@ def sync_imdb_datasets(
     res = import_imdb_tsv_gz(
         basics_gz,
         ratings_gz,
-        db_path=db_path,
+        db_path=target_db,
         progress_cb=progress_cb,
         cancel_event=cancel_event,
     )
     now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    meta = {"last_updated": now_iso, "count": int(res["count"])}
-    get_imdb_meta_path(c_dir).write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-    return {**res, "last_updated": now_iso, "attribution": IMDB_ATTRIBUTION}
+    summary = {
+        "inserted": int(res.get("inserted") or 0),
+        "updated": int(res.get("updated") or 0),
+        "unchanged": int(res.get("unchanged") or 0),
+        "up_to_date": False,
+    }
+    meta = {
+        "last_updated": now_iso,
+        "count": int(res["count"]),
+        "last_summary": summary,
+        "remote_headers": remote_headers or saved_headers,
+    }
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {
+        **res,
+        "last_updated": now_iso,
+        "last_summary": summary,
+        "remote_headers": meta["remote_headers"],
+        "attribution": IMDB_ATTRIBUTION,
+    }
 
 
 def _match_single_film(conn: sqlite3.Connection, film: dict[str, Any]) -> dict[str, Any] | None:

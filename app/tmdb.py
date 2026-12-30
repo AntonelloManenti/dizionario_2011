@@ -1274,18 +1274,18 @@ def get_tmdb_watch_providers_it(
     media_type: str = "movie",
     api_key: str = "",
 ) -> dict[str, Any]:
-    """Fetch TMDB watch/providers for Italy (results.IT)."""
+    """Fetch TMDB watch/providers for Italy (results.IT) plus full results dict for foreign fallback."""
     key = (api_key or "").strip()
     if not key:
-        return {"ok": False, "error": "API Key TMDB non configurata.", "it": {}}
+        return {"ok": False, "error": "API Key TMDB non configurata.", "it": {}, "results": {}}
     mtype = "tv" if str(media_type or "movie").strip().lower() == "tv" else "movie"
     url = f"{TMDB_API_BASE}/{mtype}/{int(tmdb_id)}/watch/providers?{urllib.parse.urlencode({'api_key': key})}"
     try:
         data = _http_get_json(url, timeout=6.0)
-        results = data.get("results") if isinstance(data, dict) else {}
-        it_data = results.get("IT") if isinstance(results, dict) and isinstance(results.get("IT"), dict) else {}
-        return {"ok": True, "tmdb_id": int(tmdb_id), "media_type": mtype, "it": it_data}
+        results = data.get("results") if isinstance(data, dict) and isinstance(data.get("results"), dict) else {}
+        it_data = results.get("IT") if isinstance(results.get("IT"), dict) else {}
+        return {"ok": True, "tmdb_id": int(tmdb_id), "media_type": mtype, "it": it_data, "results": results}
     except WikiHttpError as exc:
-        return {"ok": False, "error": f"Errore TMDB (HTTP {exc.status}).", "it": {}}
+        return {"ok": False, "error": f"Errore TMDB (HTTP {exc.status}).", "it": {}, "results": {}}
     except Exception as exc:
-        return {"ok": False, "error": str(exc), "it": {}}
+        return {"ok": False, "error": str(exc), "it": {}, "results": {}}

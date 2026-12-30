@@ -116,6 +116,14 @@ PAID_STREAMING_SERVICES: tuple[dict[str, Any], ...] = (
         "copy_title": True,
     },
     {
+        "key": "crunchyroll",
+        "label": "Crunchyroll",
+        "provider_ids": (283,),
+        "provider_names": ("crunchyroll",),
+        "search_url": "https://www.crunchyroll.com/it/search?q={q}",
+        "copy_title": False,
+    },
+    {
         "key": "mubi",
         "label": "MUBI",
         "provider_ids": (11,),
@@ -134,10 +142,329 @@ PAID_STREAMING_SERVICES: tuple[dict[str, Any], ...] = (
 )
 PAID_STREAMING_MAP: dict[str, dict[str, Any]] = {s["key"]: s for s in PAID_STREAMING_SERVICES}
 
+OFFICIAL_FREE_PLATFORMS: tuple[dict[str, Any], ...] = (
+    {
+        "key": "raiplay",
+        "label": "RaiPlay",
+        "short": "RaiPlay",
+        "provider_ids": (222,),
+        "provider_names": ("rai play", "raiplay"),
+        "search_url": "https://www.raiplay.it/ricerca?q={q}",
+        "copy_title": False,
+    },
+    {
+        "key": "mediaset_infinity",
+        "label": "Mediaset Infinity",
+        "short": "Mediaset Infinity",
+        "provider_ids": (359,),
+        "provider_names": ("mediaset infinity",),
+        "search_url": "https://mediasetinfinity.mediaset.it/",
+        "copy_title": True,
+    },
+    {
+        "key": "pluto_tv",
+        "label": "Pluto TV",
+        "short": "Pluto TV",
+        "provider_ids": (300,),
+        "provider_names": ("pluto tv",),
+        "search_url": "https://pluto.tv/it/on-demand",
+        "copy_title": True,
+    },
+    {
+        "key": "rakuten_tv",
+        "label": "Rakuten TV",
+        "short": "Rakuten TV",
+        "provider_ids": (35,),
+        "provider_names": ("rakuten tv",),
+        "search_url": "https://www.rakuten.tv/it/search?q={q}",
+        "copy_title": False,
+    },
+    {
+        "key": "chili",
+        "label": "CHILI",
+        "short": "CHILI",
+        "provider_ids": (40,),
+        "provider_names": ("chili",),
+        "search_url": "https://it.chili.com/search?q={q}",
+        "copy_title": False,
+    },
+    {
+        "key": "plex",
+        "label": "Plex",
+        "short": "Plex",
+        "provider_ids": (538,),
+        "provider_names": ("plex", "plex channel"),
+        "search_url": "https://watch.plex.tv/search?query={q}",
+        "copy_title": False,
+    },
+)
+OFFICIAL_FREE_MAP: dict[str, dict[str, Any]] = {s["key"]: s for s in OFFICIAL_FREE_PLATFORMS}
+
+_EXCLUDED_FREE_JSON_TOKENS: tuple[str, ...] = (
+    "streamingcommunity",
+    "raiplay",
+    "youtube",
+    "arte",
+    "mediaset",
+    "pluto",
+    "rakuten",
+    "chili",
+    "plex",
+    "archive",
+    "netflix",
+    "prime",
+    "disney",
+    "appletv",
+    "apple_tv",
+    "paramount",
+    "crunchyroll",
+    "mubi",
+    "infinity",
+    "nowtv",
+    "now_tv",
+    "skygo",
+    "sky_go",
+)
+
+_COUNTRY_NAMES_IT: dict[str, str] = {
+    "IT": "Italia",
+    "US": "Stati Uniti",
+    "GB": "Regno Unito",
+    "FR": "Francia",
+    "DE": "Germania",
+    "ES": "Spagna",
+    "PT": "Portogallo",
+    "CH": "Svizzera",
+    "AT": "Austria",
+    "NL": "Paesi Bassi",
+    "BE": "Belgio",
+    "SE": "Svezia",
+    "NO": "Norvegia",
+    "DK": "Danimarca",
+    "FI": "Finlandia",
+    "IE": "Irlanda",
+    "PL": "Polonia",
+    "CA": "Canada",
+    "AU": "Australia",
+    "NZ": "Nuova Zelanda",
+    "JP": "Giappone",
+    "KR": "Corea del Sud",
+    "BR": "Brasile",
+    "MX": "Messico",
+    "AR": "Argentina",
+    "IN": "India",
+}
+
 
 def _is_excluded_free_json_key(key: str) -> bool:
     low = str(key or "").strip().lower()
-    return not low or low == "streamingcommunity" or "raiplay" in low
+    if not low:
+        return True
+    return any(tok in low for tok in _EXCLUDED_FREE_JSON_TOKENS)
+
+
+def _extract_foreign_availability(all_results: Any, max_countries: int = 12) -> list[dict[str, Any]]:
+    """Extract non-IT countries & platform names from TMDB watch/providers results dict."""
+    if not isinstance(all_results, dict):
+        return []
+    out: list[dict[str, Any]] = []
+    # Prioritize major markets first, then alphabetical
+    priority = ("US", "GB", "FR", "DE", "ES", "CH", "CA", "AU", "JP", "PT", "NL", "BE")
+    ordered_codes = [c for c in priority if c in all_results and c != "IT"]
+    for c in sorted(all_results.keys()):
+        if c != "IT" and c not in ordered_codes:
+            ordered_codes.append(c)
+
+    for code in ordered_codes:
+        entry = all_results.get(code)
+        if not isinstance(entry, dict):
+            continue
+        providers: list[str] = []
+        seen_names: set[str] = set()
+        for bucket in ("flatrate", "free", "ads"):
+            items = entry.get(bucket)
+            if not isinstance(items, list):
+                continue
+            for p in items:
+                if not isinstance(p, dict):
+                    continue
+                pname = str(p.get("provider_name") or "").strip()
+                if pname and pname.lower() not in seen_names:
+                    seen_names.add(pname.lower())
+                    providers.append(pname)
+        if not providers:
+            continue
+        out.append(
+            {
+                "country_code": str(code).upper(),
+                "country_name": _COUNTRY_NAMES_IT.get(str(code).upper(), str(code).upper()),
+                "providers": providers[:6],
+                "link": str(entry.get("link") or "").strip(),
+            }
+        )
+        if len(out) >= max_countries:
+            break
+    return out
+
+
+def search_youtube_free_video(
+    title: str,
+    year: int | str | None = None,
+    api_key: str = "",
+    timeout: float = 4.0,
+) -> dict[str, Any] | None:
+    """Search YouTube Data API v3 for a likely full movie/video when api_key is configured."""
+    key = str(api_key or "").strip()
+    q_title = str(title or "").strip()
+    if not key or not q_title:
+        return None
+    yr_str = str(year or "").strip()[:4]
+    query = f"{q_title} {yr_str} film completo".strip()
+    params = urllib.parse.urlencode(
+        {
+            "part": "snippet",
+            "type": "video",
+            "videoDuration": "long",
+            "maxResults": 3,
+            "q": query,
+            "key": key,
+        }
+    )
+    url = f"https://www.googleapis.com/youtube/v3/search?{params}"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": _BROWSER_UA, "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:
+            if int(getattr(resp, "status", 200)) >= 400:
+                return None
+            data = json.loads(resp.read(256 * 1024).decode("utf-8", errors="replace"))
+    except Exception:
+        return None
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list) or not items:
+        return None
+    norm_t = _norm_stream_title(q_title)
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        vid = str(((item.get("id") or {}).get("videoId")) or "").strip()
+        snippet = item.get("snippet") if isinstance(item.get("snippet"), dict) else {}
+        vtitle = html.unescape(str(snippet.get("title") or "").strip())
+        if not vid or not vtitle:
+            continue
+        if norm_t and norm_t not in _norm_stream_title(vtitle):
+            continue
+        return {
+            "key": "youtube",
+            "label": "YouTube",
+            "short": "YouTube",
+            "category": "free_official",
+            "url": f"https://www.youtube.com/watch?v={vid}",
+            "copy_title": False,
+            "notice": "",
+            "title_to_copy": q_title,
+        }
+    return None
+
+
+def search_internet_archive(
+    title: str,
+    year: int | str | None = None,
+    timeout: float = 4.0,
+) -> dict[str, Any] | None:
+    """Search Internet Archive (no API key) for mediatype:movies sorted by downloads desc."""
+    q_title = str(title or "").strip()
+    if not q_title:
+        return None
+    safe_title = re.sub(r'["\\]', "", q_title)
+    q_parts = [f'title:("{safe_title}")', "mediatype:movies"]
+    yr_str = str(year or "").strip()[:4]
+    if yr_str.isdigit() and len(yr_str) == 4:
+        q_parts.append(f"year:{yr_str}")
+    params = urllib.parse.urlencode(
+        {
+            "q": " AND ".join(q_parts),
+            "fl[]": ["identifier", "title", "year", "downloads"],
+            "sort[]": "downloads desc",
+            "rows": 3,
+            "output": "json",
+        },
+        doseq=True,
+    )
+    url = f"https://archive.org/advancedsearch.php?{params}"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": _BROWSER_UA, "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:
+            if int(getattr(resp, "status", 200)) >= 400:
+                return None
+            data = json.loads(resp.read(256 * 1024).decode("utf-8", errors="replace"))
+    except Exception:
+        return None
+    docs = (((data.get("response") or {}).get("docs")) if isinstance(data, dict) else None)
+    if not isinstance(docs, list) or not docs:
+        return None
+    first = docs[0]
+    ident = str(first.get("identifier") or "").strip() if isinstance(first, dict) else ""
+    if not ident:
+        return None
+    return {
+        "key": "internet_archive",
+        "label": "Internet Archive",
+        "short": "Archive.org",
+        "category": "free_official",
+        "url": f"https://archive.org/details/{urllib.parse.quote(ident, safe='')}",
+        "copy_title": False,
+        "notice": "",
+        "title_to_copy": q_title,
+    }
+
+
+def search_arte_tv(
+    title: str,
+    timeout: float = 4.0,
+) -> dict[str, Any] | None:
+    """Search ARTE.tv public API (no API key) for matching IT titles."""
+    q_title = str(title or "").strip()
+    if not q_title:
+        return None
+    params = urllib.parse.urlencode({"query": q_title, "page": 1, "limit": 5})
+    url = f"https://api.arte.tv/api/emac/v4/it/web/zones/listing_SEARCH?{params}"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": _BROWSER_UA, "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:
+            if int(getattr(resp, "status", 200)) >= 400:
+                return None
+            data = json.loads(resp.read(256 * 1024).decode("utf-8", errors="replace"))
+    except Exception:
+        return None
+    items = (data.get("value") or {}).get("data") if isinstance(data, dict) else None
+    if not isinstance(items, list) or not items:
+        return None
+    norm_t = _norm_stream_title(q_title)
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        it_title = str(item.get("title") or "").strip()
+        if not it_title:
+            continue
+        if norm_t and norm_t not in _norm_stream_title(it_title) and _norm_stream_title(it_title) not in norm_t:
+            continue
+        rel_url = str(item.get("url") or "").strip()
+        full_url = (
+            urllib.parse.urljoin("https://www.arte.tv", rel_url)
+            if rel_url
+            else f"https://www.arte.tv/it/search/?q={urllib.parse.quote(q_title, safe='')}"
+        )
+        return {
+            "key": "arte_tv",
+            "label": "ARTE.tv",
+            "short": "ARTE.tv",
+            "category": "free_official",
+            "url": full_url,
+            "copy_title": False,
+            "notice": "",
+            "title_to_copy": q_title,
+        }
+    return None
 
 
 def build_paid_service_target(service_key: str, title: str) -> dict[str, Any]:
@@ -1415,25 +1742,48 @@ def check_enabled_services_for_title(
     media_type: str = "movie",
     tmdb_id: int | str | None = None,
     *,
-    raiplay_enabled: bool = False,
+    raiplay_enabled: bool = True,
     paid_subscriptions: dict[str, bool] | None = None,
+    free_official_enabled: dict[str, bool] | None = None,
+    youtube_api_key: str = "",
+    archive_enabled: bool = True,
+    arte_enabled: bool = True,
+    include_all_supported: bool = False,
     api_key: str = "",
 ) -> dict[str, Any]:
-    """Check enabled paid services + RaiPlay in Italy and return ONLY available badges."""
+    """Check whitelisted official free platforms, paid services (IT), dedicated APIs, and foreign TMDB fallback."""
     subs = paid_subscriptions if isinstance(paid_subscriptions, dict) else {}
-    enabled_paid = [svc for svc in PAID_STREAMING_SERVICES if bool(subs.get(svc["key"]))]
-    if not raiplay_enabled and not enabled_paid:
-        return {"ok": True, "available": []}
+    free_map = free_official_enabled if isinstance(free_official_enabled, dict) else {}
+
+    if include_all_supported:
+        target_paid = list(PAID_STREAMING_SERVICES)
+        target_free_official = list(OFFICIAL_FREE_PLATFORMS)
+    else:
+        target_paid = [svc for svc in PAID_STREAMING_SERVICES if bool(subs.get(svc["key"]))]
+        target_free_official = [
+            svc
+            for svc in OFFICIAL_FREE_PLATFORMS
+            if (raiplay_enabled if svc["key"] == "raiplay" else bool(free_map.get(svc["key"], True)))
+        ]
+
+    yt_key = str(youtube_api_key or "").strip()
+    check_archive = bool(archive_enabled) or include_all_supported
+    check_arte = bool(arte_enabled) or include_all_supported
+    check_yt = bool(yt_key)
+
+    if not target_paid and not target_free_official and not check_archive and not check_arte and not check_yt:
+        return {"ok": True, "available": [], "foreign_availability": [], "tmdb_id": None}
 
     q = str(title_it or title_orig or "").strip()
     encoded = urllib.parse.quote(q, safe="")
     key = (api_key or "").strip()
-    available_badges: list[dict[str, str]] = []
+    available_badges: list[dict[str, Any]] = []
 
-    # Resolve TMDB watch/providers IT once (shared by RaiPlay secondary check and all paid services)
+    # Resolve TMDB watch/providers once (IT + full results dict for foreign fallback)
     it_data: dict[str, Any] = {}
+    all_results: dict[str, Any] = {}
     resolved_id: int | None = None
-    if key and (enabled_paid or raiplay_enabled):
+    if key and (target_paid or target_free_official):
         from app.tmdb import find_tmdb_id_for_title, get_tmdb_watch_providers_it
 
         if tmdb_id not in (None, ""):
@@ -1451,52 +1801,80 @@ def check_enabled_services_for_title(
         if resolved_id is not None:
             try:
                 prov = get_tmdb_watch_providers_it(resolved_id, media_type=media_type, api_key=key)
-                if prov.get("ok") and isinstance(prov.get("it"), dict):
-                    it_data = prov["it"]
+                if prov.get("ok"):
+                    if isinstance(prov.get("it"), dict):
+                        it_data = prov["it"]
+                    if isinstance(prov.get("results"), dict):
+                        all_results = prov["results"]
             except Exception:
                 it_data = {}
+                all_results = {}
 
-    # 1. RaiPlay (direct slug first, then TMDB IT free/ads/flatrate)
-    if raiplay_enabled and q:
-        rp_url = ""
-        rp_copy = False
-        rp_notice = ""
-        slug = _raiplay_slug(q)
-        if slug:
-            direct_url = f"https://www.raiplay.it/programmi/{slug}"
-            ok_rp, rp_code, rp_final, rp_body = _http_get_html_probe(direct_url, timeout=2.5)
-            if ok_rp and rp_code == 200 and not _is_parked_or_expired_html(rp_body, direct_url, rp_final):
-                rp_url = rp_final or direct_url
-        if not rp_url and it_data and _match_tmdb_provider_entry(it_data, (222,), ("rai play", "raiplay"), buckets=("free", "ads", "flatrate")):
-            rp_url = f"https://www.raiplay.it/ricerca.html?q={encoded}"
-            rp_copy = True
-            rp_notice = "Titolo copiato per RaiPlay"
-        if rp_url:
-            available_badges.append(
-                {
-                    "key": "raiplay",
-                    "label": "RaiPlay",
-                    "short": "RaiPlay",
-                    "url": rp_url,
-                    "copy_title": rp_copy,
-                    "notice": rp_notice,
-                    "title_to_copy": q,
-                }
-            )
+    # 1. Category B: Official free platforms in Italy (TMDB free/ads + RaiPlay direct slug check)
+    if target_free_official and q:
+        for svc in target_free_official:
+            skey = svc["key"]
+            if skey == "raiplay":
+                rp_url = ""
+                rp_copy = False
+                rp_notice = ""
+                slug = _raiplay_slug(q)
+                if slug:
+                    direct_url = f"https://www.raiplay.it/programmi/{slug}"
+                    ok_rp, rp_code, rp_final, rp_body = _http_get_html_probe(direct_url, timeout=2.5)
+                    if ok_rp and rp_code == 200 and not _is_parked_or_expired_html(rp_body, direct_url, rp_final):
+                        rp_url = rp_final or direct_url
+                if not rp_url and it_data and _match_tmdb_provider_entry(it_data, (222,), ("rai play", "raiplay"), buckets=("free", "ads", "flatrate")):
+                    rp_url = f"https://www.raiplay.it/ricerca.html?q={encoded}"
+                    rp_copy = True
+                    rp_notice = "Titolo copiato per RaiPlay"
+                if rp_url:
+                    available_badges.append(
+                        {
+                            "key": "raiplay",
+                            "label": "RaiPlay",
+                            "short": "RaiPlay",
+                            "category": "free_official",
+                            "url": rp_url,
+                            "copy_title": rp_copy,
+                            "notice": rp_notice,
+                            "title_to_copy": q,
+                        }
+                    )
+            else:
+                if it_data and _match_tmdb_provider_entry(
+                    it_data, svc["provider_ids"], svc["provider_names"], buckets=("free", "ads")
+                ):
+                    tmpl = str(svc.get("search_url") or "")
+                    url = tmpl.format(q=encoded) if "{q}" in tmpl else tmpl
+                    copy_title = bool(svc.get("copy_title", False))
+                    available_badges.append(
+                        {
+                            "key": skey,
+                            "label": svc["label"],
+                            "short": svc.get("short") or svc["label"],
+                            "category": "free_official",
+                            "url": url,
+                            "copy_title": copy_title,
+                            "notice": f"Titolo copiato per {svc['label']}" if copy_title else "",
+                            "title_to_copy": q,
+                        }
+                    )
 
-    # 2. Paid subscriptions (strictly flatrate in Italy via TMDB IT; ignores rent/buy/ads)
-    if enabled_paid and it_data:
-        for svc in enabled_paid:
+    # 2. Category C: Paid subscriptions (strictly flatrate in Italy via TMDB IT)
+    if target_paid and it_data and q:
+        for svc in target_paid:
             matched = _match_tmdb_provider_entry(
                 it_data, svc["provider_ids"], svc["provider_names"], buckets=("flatrate",)
             )
-            if matched and q:
+            if matched:
                 target = build_paid_service_target(svc["key"], q)
                 available_badges.append(
                     {
                         "key": svc["key"],
                         "label": svc["label"],
                         "short": "Prime Video" if svc["key"] == "prime_video" else svc["label"],
+                        "category": "paid",
                         "url": target["url"],
                         "copy_title": target["copy_title"],
                         "notice": target["notice"],
@@ -1504,7 +1882,31 @@ def check_enabled_services_for_title(
                     }
                 )
 
-    return {"ok": True, "available": available_badges, "tmdb_id": resolved_id}
+    # 3. Dedicated free official APIs (run in parallel when enabled)
+    if q and (check_yt or check_archive or check_arte):
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            futs = []
+            if check_yt:
+                futs.append(pool.submit(search_youtube_free_video, q, year, yt_key, 3.5))
+            if check_archive:
+                futs.append(pool.submit(search_internet_archive, title_orig or q, year, 3.5))
+            if check_arte:
+                futs.append(pool.submit(search_arte_tv, q, 3.5))
+            for fut in futs:
+                try:
+                    hit = fut.result()
+                except Exception:
+                    hit = None
+                if hit:
+                    available_badges.append(hit)
+
+    foreign_availability = _extract_foreign_availability(all_results) if all_results else []
+    return {
+        "ok": True,
+        "available": available_badges,
+        "foreign_availability": foreign_availability,
+        "tmdb_id": resolved_id,
+    }
 
 
 def check_paid_provider_availability(
