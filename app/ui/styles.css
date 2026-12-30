@@ -1986,6 +1986,51 @@ body.mode-discover .source-toggle {
   line-height: 1.45;
 }
 
+.tv-seasons-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--ink-teal-dark);
+  background: var(--ink-teal-soft);
+  border: 1px solid var(--ink-teal-border);
+  white-space: nowrap;
+}
+.tv-seasons-pill:empty {
+  display: none;
+}
+.tv-seasons-box {
+  margin: 10px 0 6px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: #fdf8eb;
+  border: 1.5px solid var(--border-mid);
+  color: var(--ink-teal-dark);
+  font-size: 0.85rem;
+}
+.tv-seasons-box-title {
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--accent-primary);
+  margin-bottom: 5px;
+}
+.tv-seasons-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.45;
+}
+.tv-seasons-list li {
+  color: var(--ink-teal-dark);
+}
+
 .unified-ratings-row {
   display: flex;
   flex-wrap: wrap;
