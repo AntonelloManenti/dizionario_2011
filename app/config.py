@@ -9,7 +9,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
-APP_NAME = "dizionario_2011"
+from app import __version__
+
+IS_BETA = "-beta" in __version__.lower()
+APP_CHANNEL = "beta" if IS_BETA else "stable"
+APP_DISPLAY_NAME = "Mestolo 2011 Beta" if IS_BETA else "Mestolo 2011"
+APP_NAME = "dizionario_2011_beta" if IS_BETA else "dizionario_2011"
 DB_FILENAME = "mereghetti_full.db"
 
 

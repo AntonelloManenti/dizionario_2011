@@ -49,6 +49,8 @@ let currentItemsMap = {};
 let activeKey = null;
 let lastQuery = '';
 let currentAppVersion = '0.1.0';
+let isBetaApp = false;
+let currentAppDisplayName = 'Mestolo 2011';
 let lastUpdateCheck = null;
 let activeSettingsTab = 'updates';
 let ignoreBackdropClickUntil = 0;
@@ -4893,7 +4895,7 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
   } else if (activeSettingsTab === 'info') {
     tabBody = `
       <div class="sub-panel" style="background:#fdf8eb;border:1.5px solid var(--ink-teal-border);user-select:text;-webkit-user-select:text;">
-        <h3 style="color:var(--accent-primary);letter-spacing:0.04em;margin-top:0;">MESTOLO 2011</h3>
+        <h3 style="color:var(--accent-primary);letter-spacing:0.04em;margin-top:0;">${escHtml(currentAppDisplayName.toUpperCase())}${isBetaApp ? ' <span class="beta-badge" style="font-size:0.72rem;transform:none;vertical-align:middle;">β BETA</span>' : ''}</h3>
         <p style="font-size:0.95rem;line-height:1.6;color:var(--ink-teal-dark);margin:0;">
           Questo è un programma amatoriale per un circolo ristrettissimo di amici e appassionati. Non funziona bene, è improvvisato, il Mereghetti è quello del 2011 perchè è quello che abbiamo, ed è stata fatta una scansione e un OCR da 4 soldi. Questo è quanto.
         </p>
@@ -4902,9 +4904,9 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
   } else if (activeSettingsTab === 'updates') {
     tabBody = `
       <div class="sub-panel">
-        <h3>Aggiornamenti Mestolo 2011 (v${escHtml(currentAppVersion)})</h3>
+        <h3>Aggiornamenti ${escHtml(currentAppDisplayName)} (v${escHtml(currentAppVersion)})</h3>
         <p style="font-size:0.86rem;color:#475569;margin:0 0 10px;">
-          Controllo automatico all'avvio tramite GitHub Releases (aggiorna solo i binari, preservando <code>mereghetti_full.db</code>).
+          Controllo automatico all'avvio tramite GitHub Releases${isBetaApp ? ' (canale <strong>Beta</strong> indipendente dalla stabile)' : ''} (aggiorna solo i binari, preservando <code>mereghetti_full.db</code>).
         </p>
         <p style="font-size:0.9rem;margin:0 0 10px;"><strong>Ultimo stato:</strong> <span id="updateCheckStatus">${updStatusText}</span></p>
         ${sslDiagText}
@@ -4917,14 +4919,14 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
       <div class="sub-panel">
         <h3>Disinstalla</h3>
         <p style="font-size:0.88rem;color:#475569;margin:0 0 10px;">
-          Avvia la rimozione di <strong>Mestolo 2011</strong> dal sistema (uninstaller su Windows / spostamento nel Cestino su macOS).
+          Avvia la rimozione di <strong>${escHtml(currentAppDisplayName)}</strong> dal sistema (uninstaller su Windows / spostamento nel Cestino su macOS).
         </p>
         <label style="display:flex;gap:8px;align-items:center;margin-bottom:12px;font-size:0.92rem;">
           <input type="checkbox" id="uninstallKeepDb" />
           Mantieni il database locale modificato (<code>mereghetti_full.db</code>)
         </label>
         <div id="uninstallConfirmBox">
-          <button type="button" class="btn-danger" onclick="promptUninstallConfirm()">Disinstalla Mestolo 2011</button>
+          <button type="button" class="btn-danger" onclick="promptUninstallConfirm()">Disinstalla ${escHtml(currentAppDisplayName)}</button>
         </div>
       </div>
     `;
@@ -5188,6 +5190,14 @@ startupReadyPromise = (async function initApp() {
     const resp = await fetch('/api/startup');
     const data = await resp.json();
     currentAppVersion = data.app_version || currentAppVersion;
+    isBetaApp = Boolean(data.is_beta);
+    currentAppDisplayName = data.app_display_name || (isBetaApp ? 'Mestolo 2011 Beta' : 'Mestolo 2011');
+    if (isBetaApp) {
+      document.body.classList.add('is-beta');
+      document.title = `${currentAppDisplayName} (v${currentAppVersion})`;
+      const badgeEl = document.getElementById('betaBadge');
+      if (badgeEl) badgeEl.style.display = 'inline-block';
+    }
     appSettings = { ...appSettings, ...(data.settings || {}) };
     if (typeof data.offline === 'boolean') isOffline = data.offline;
     if (data.omdb_quota) omdbQuotaStatus = { ...omdbQuotaStatus, ...data.omdb_quota };

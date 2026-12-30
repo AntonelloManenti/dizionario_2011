@@ -64,6 +64,45 @@ class TestUpdater(unittest.TestCase):
         self.assertEqual(res["latest_version"], "0.2.0")
         self.assertTrue(res["download_url"].startswith("https://example.com/"))
 
+    def test_check_for_updates_beta_channel_reads_prerelease_manifest(self) -> None:
+        releases_payload = [
+            {
+                "prerelease": False,
+                "draft": False,
+                "assets": [
+                    {"name": "latest.json", "browser_download_url": "https://example.com/latest.json"},
+                ],
+            },
+            {
+                "prerelease": True,
+                "draft": False,
+                "assets": [
+                    {"name": "latest-beta.json", "browser_download_url": "https://example.com/latest-beta.json"},
+                ],
+            },
+        ]
+        beta_manifest = {
+            "version": "1.0.37-beta.2",
+            "channel": "beta",
+            "notes": "Beta fix",
+            "platforms": {
+                "windows-x86_64": {"url": "https://example.com/beta-setup.exe", "sha256": "xyz"},
+            },
+        }
+
+        def _fake_urlopen(req, timeout=6.0, context=None):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if "api.github.com" in url:
+                return _FakeResp(json.dumps(releases_payload).encode("utf-8"))
+            return _FakeResp(json.dumps(beta_manifest).encode("utf-8"))
+
+        with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            res = check_for_updates(repo="user/dizionario_2011", current_version="1.0.37-beta.1", is_beta=True)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["update_available"])
+        self.assertEqual(res["channel"], "beta")
+        self.assertEqual(res["latest_version"], "1.0.37-beta.2")
+
     def test_download_and_verify_sha256(self) -> None:
         payload = b"binary-installer-content"
         expected = hashlib.sha256(payload).hexdigest()

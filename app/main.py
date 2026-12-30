@@ -16,7 +16,17 @@ from pathlib import Path
 from typing import Any
 
 from app import __version__
-from app.config import DEFAULT_SETTINGS, configure_ssl_environment, get_resource_root, get_user_data_dir, load_settings, save_settings
+from app.config import (
+    APP_CHANNEL,
+    APP_DISPLAY_NAME,
+    DEFAULT_SETTINGS,
+    IS_BETA,
+    configure_ssl_environment,
+    get_resource_root,
+    get_user_data_dir,
+    load_settings,
+    save_settings,
+)
 from app.db import (
     ensure_local_db,
     get_film_by_id,
@@ -221,7 +231,10 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
             path = parsed.path.rstrip("/") or "/"
 
             if path == "/icon.png":
-                icon_path = _get_assets_dir() / "icon.png"
+                icon_name = "icon-beta.png" if IS_BETA else "icon.png"
+                icon_path = _get_assets_dir() / icon_name
+                if not icon_path.is_file():
+                    icon_path = _get_assets_dir() / "icon.png"
                 if not icon_path.is_file():
                     self._send_json({"error": "Icona non trovata"}, 404)
                     return
@@ -244,6 +257,9 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self._send_json(
                     {
                         "app_version": __version__,
+                        "is_beta": IS_BETA,
+                        "app_channel": APP_CHANNEL,
+                        "app_display_name": APP_DISPLAY_NAME,
                         "settings": settings,
                         "omdb_quota": get_omdb_quota_status(),
                         "imdb_status": get_imdb_status(),
@@ -951,17 +967,18 @@ def start_server(port: int = 0) -> tuple[ThreadingHTTPServer, int]:
 
 def main() -> None:
     configure_ssl_environment()
-    parser = argparse.ArgumentParser(description="Mestolo 2011 desktop app")
+    parser = argparse.ArgumentParser(description=f"{APP_DISPLAY_NAME} desktop app")
     parser.add_argument("--headless", action="store_true", help="Avvia solo server locale senza finestra")
     parser.add_argument("--port", type=int, default=0, help="Porta locale")
     args = parser.parse_args()
 
-    threading.Thread(target=cleanup_legacy_installations, daemon=True).start()
+    if not IS_BETA:
+        threading.Thread(target=cleanup_legacy_installations, daemon=True).start()
     server, port = start_server(port=args.port)
     url = f"http://127.0.0.1:{port}"
 
     if args.headless:
-        print(f"Mestolo 2011 attivo su {url}")
+        print(f"{APP_DISPLAY_NAME} attivo su {url}")
         try:
             threading.Event().wait()
         except KeyboardInterrupt:
@@ -971,7 +988,7 @@ def main() -> None:
     import webview
 
     win = webview.create_window(
-        "Mestolo 2011",
+        APP_DISPLAY_NAME,
         url,
         width=1160,
         height=820,
