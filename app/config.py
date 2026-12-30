@@ -58,6 +58,7 @@ def get_settings_path() -> Path:
 DEFAULT_SETTINGS: dict[str, Any] = {
     "tmdb_api_key": "",
     "omdb_api_key": "",
+    "youtube_api_key": "",
     "allow_ai_web_search": False,
     "imdb_last_updated": "",
     "imdb_stale_dismissed_until": "",
@@ -65,18 +66,29 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "streaming_channels_url": "https://raw.githubusercontent.com/Stream4me/addon/master/channels.json",
     "streaming_fallback_enabled": True,
     "streaming_raiplay_enabled": True,
+    "streaming_archive_enabled": True,
+    "streaming_arte_enabled": True,
+    "streaming_free_official": {
+        "raiplay": True,
+        "mediaset_infinity": True,
+        "pluto_tv": True,
+        "rakuten_tv": True,
+        "chili": True,
+        "plex": True,
+    },
     "streaming_fallback_domains": {},
     "streaming_domain_order": [],
     "streaming_enabled_domains": {},
     "streaming_paid_subscriptions": {
-        "netflix": False,
-        "prime_video": False,
-        "disney_plus": False,
-        "now_sky": False,
-        "apple_tv_plus": False,
-        "paramount_plus": False,
-        "mubi": False,
-        "infinity_plus": False,
+        "netflix": True,
+        "prime_video": True,
+        "disney_plus": True,
+        "now_sky": True,
+        "apple_tv_plus": True,
+        "paramount_plus": True,
+        "crunchyroll": True,
+        "mubi": True,
+        "infinity_plus": True,
     },
     "streaming_sources": [
         {
@@ -106,7 +118,11 @@ def load_settings(settings_path: Path | None = None) -> dict[str, Any]:
 
     merged = json.loads(json.dumps(DEFAULT_SETTINGS))
     if isinstance(data, dict):
-        merged.update(data)
+        for k, v in data.items():
+            if k in ("streaming_paid_subscriptions", "streaming_free_official") and isinstance(v, dict) and isinstance(merged.get(k), dict):
+                merged[k].update(v)
+            else:
+                merged[k] = v
     return merged
 
 

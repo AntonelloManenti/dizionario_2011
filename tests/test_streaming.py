@@ -726,6 +726,72 @@ class TestStreaming(unittest.TestCase):
         self.assertTrue(report["ok"])
         self.assertEqual(list(report["domains"].keys()), ["altadefinizione01"])
 
+    def test_free_json_excludes_official_platforms_and_foreign_fallback(self) -> None:
+        from app.streaming import check_enabled_services_for_title, fetch_stream4me_domains_report
+        import json
+
+        payload = {
+            "direct": {
+                "streamingcommunity": "https://sc.example/",
+                "raiplay": "https://raiplay.it/",
+                "youtube": "https://youtube.com/",
+                "arte_tv": "https://arte.tv/",
+                "netflix": "https://netflix.com/",
+                "cineblog001": "https://cb01.example/",
+            }
+        }
+
+        class FakeResp:
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def read(self, n=-1): return json.dumps(payload).encode("utf-8")
+
+        with patch("urllib.request.urlopen", return_value=FakeResp()):
+            report = fetch_stream4me_domains_report("https://raw.example/channels.json")
+        self.assertEqual(list(report["domains"].keys()), ["cineblog001"])
+
+        # Foreign fallback + official free (free/ads) + Crunchyroll (flatrate)
+        mock_prov = {
+            "ok": True,
+            "it": {
+                "free": [{"provider_id": 300, "provider_name": "Pluto TV"}],
+                "flatrate": [{"provider_id": 283, "provider_name": "Crunchyroll"}],
+            },
+            "results": {
+                "IT": {
+                    "free": [{"provider_id": 300, "provider_name": "Pluto TV"}],
+                    "flatrate": [{"provider_id": 283, "provider_name": "Crunchyroll"}],
+                },
+                "US": {
+                    "flatrate": [{"provider_id": 8, "provider_name": "Netflix"}],
+                },
+                "FR": {
+                    "free": [{"provider_id": 999, "provider_name": "France TV"}],
+                },
+            },
+        }
+        with patch("app.streaming._http_get_html_probe", return_value=(False, 404, "", "HTTP 404")), \
+             patch("app.tmdb.find_tmdb_id_for_title", return_value=555), \
+             patch("app.tmdb.get_tmdb_watch_providers_it", return_value=mock_prov):
+            res = check_enabled_services_for_title(
+                "Akira",
+                year=1988,
+                media_type="movie",
+                include_all_supported=True,
+                archive_enabled=False,
+                arte_enabled=False,
+                api_key="fake-key",
+            )
+        self.assertTrue(res["ok"])
+        keys = [b["key"] for b in res["available"]]
+        self.assertIn("pluto_tv", keys)
+        self.assertIn("crunchyroll", keys)
+        foreign_codes = [c["country_code"] for c in res["foreign_availability"]]
+        self.assertIn("US", foreign_codes)
+        self.assertIn("FR", foreign_codes)
+        self.assertNotIn("IT", foreign_codes)
+
 
 if __name__ == "__main__":
     unittest.main()

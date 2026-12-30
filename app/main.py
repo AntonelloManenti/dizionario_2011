@@ -118,6 +118,8 @@ class AppContext:
         ok: bool = True,
         error: str = "",
         cancelled: bool = False,
+        summary: dict[str, Any] | None = None,
+        up_to_date: bool = False,
     ) -> None:
         with self._lock:
             self.install_jobs[job_id] = {
@@ -127,6 +129,8 @@ class AppContext:
                 "ok": ok,
                 "error": error,
                 "cancelled": cancelled,
+                "summary": summary or {},
+                "up_to_date": up_to_date,
             }
 
     def get_install_progress(self, job_id: str) -> dict[str, Any]:
@@ -694,6 +698,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
             if path == "/api/streaming/check-services-batch":
                 settings = load_settings(ctx.settings_path)
                 paid_subs = settings.get("streaming_paid_subscriptions") if isinstance(settings.get("streaming_paid_subscriptions"), dict) else {}
+                free_off = settings.get("streaming_free_official") if isinstance(settings.get("streaming_free_official"), dict) else {}
                 res = check_enabled_services_for_title(
                     str(data.get("title_it") or ""),
                     title_orig=str(data.get("title_orig") or ""),
@@ -702,6 +707,11 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     tmdb_id=data.get("tmdb_id"),
                     raiplay_enabled=bool(settings.get("streaming_raiplay_enabled", True)),
                     paid_subscriptions=paid_subs,
+                    free_official_enabled=free_off,
+                    youtube_api_key=str(settings.get("youtube_api_key") or ""),
+                    archive_enabled=bool(settings.get("streaming_archive_enabled", True)),
+                    arte_enabled=bool(settings.get("streaming_arte_enabled", True)),
+                    include_all_supported=True,
                     api_key=str(settings.get("tmdb_api_key") or ""),
                 )
                 self._send_json(res)
@@ -864,15 +874,41 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                             progress_cb=lambda msg, pct: ctx.set_install_progress(job_id, msg, pct),
                             cancel_event=cancel_ev,
                         )
-                        try:
-                            cur_settings = load_settings(ctx.settings_path)
-                            cur_settings["imdb_last_updated"] = str(res.get("last_updated") or "")
-                            cur_settings["imdb_stale_dismissed_until"] = ""
-                            save_settings(cur_settings, ctx.settings_path)
-                        except Exception:
-                            pass
-                        msg = f"IMDb Datasets aggiornato: {int(res.get('count') or 0):,} film indicizzati.".replace(",", ".")
-                        ctx.set_install_progress(job_id, msg, 100, done=True, ok=True)
+                        if res.get("up_to_date"):
+                            msg = str(res.get("message") or "Database IMDb già aggiornato alla versione più recente")
+                            ctx.set_install_progress(
+                                job_id,
+                                msg,
+                                100,
+                                done=True,
+                                ok=True,
+                                summary=res.get("last_summary") if isinstance(res.get("last_summary"), dict) else {},
+                                up_to_date=True,
+                            )
+                        else:
+                            try:
+                                cur_settings = load_settings(ctx.settings_path)
+                                cur_settings["imdb_last_updated"] = str(res.get("last_updated") or "")
+                                cur_settings["imdb_stale_dismissed_until"] = ""
+                                save_settings(cur_settings, ctx.settings_path)
+                            except Exception:
+                                pass
+                            ins = int(res.get("inserted") or 0)
+                            upd = int(res.get("updated") or 0)
+                            unc = int(res.get("unchanged") or 0)
+                            msg = (
+                                f"IMDb aggiornato: {ins:,} nuovi, {upd:,} aggiornati, "
+                                f"{unc:,} invariati (saltati)."
+                            ).replace(",", ".")
+                            ctx.set_install_progress(
+                                job_id,
+                                msg,
+                                100,
+                                done=True,
+                                ok=True,
+                                summary={"inserted": ins, "updated": upd, "unchanged": unc, "up_to_date": False},
+                                up_to_date=False,
+                            )
                     except ImdbSyncCancelledError as exc:
                         ctx.set_install_progress(job_id, str(exc), None, done=True, ok=False, error=str(exc), cancelled=True)
                     except Exception as exc:

@@ -125,6 +125,83 @@ class TestImdbDatasets(unittest.TestCase):
             self.assertTrue(st_old["stale"])
             self.assertEqual(st_old["age_days"], 40)
 
+    def test_incremental_diff_insert_update_skip(self) -> None:
+        basics_v1 = (
+            "tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult\tstartYear\tendYear\truntimeMinutes\tgenres\n"
+            "tt0000001\tmovie\tAlpha\tAlpha\t0\t1990\t\\N\t100\tDrama\n"
+            "tt0000002\tmovie\tBeta\tBeta\t0\t1995\t\\N\t110\tComedy\n"
+        )
+        ratings_v1 = (
+            "tconst\taverageRating\tnumVotes\n"
+            "tt0000001\t7.0\t1000\n"
+            "tt0000002\t6.5\t500\n"
+        )
+        basics_v2 = (
+            "tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult\tstartYear\tendYear\truntimeMinutes\tgenres\n"
+            "tt0000001\tmovie\tAlpha\tAlpha\t0\t1990\t\\N\t100\tDrama\n"
+            "tt0000002\tmovie\tBeta\tBeta\t0\t1995\t\\N\t110\tComedy\n"
+            "tt0000003\tmovie\tGamma\tGamma\t0\t2024\t\\N\t95\tSci-Fi\n"
+        )
+        ratings_v2 = (
+            "tconst\taverageRating\tnumVotes\n"
+            "tt0000001\t7.0\t1000\n"   # identical -> skipped
+            "tt0000002\t6.8\t650\n"    # changed -> updated
+            "tt0000003\t8.1\t2000\n"   # new -> inserted
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            b_gz = root / "basics.tsv.gz"
+            r_gz = root / "ratings.tsv.gz"
+            db_path = root / "imdb_titles.db"
+            _write_gz(b_gz, basics_v1)
+            _write_gz(r_gz, ratings_v1)
+            res1 = import_imdb_tsv_gz(b_gz, r_gz, db_path=db_path)
+            self.assertEqual(res1["inserted"], 2)
+            self.assertEqual(res1["updated"], 0)
+            self.assertEqual(res1["unchanged"], 0)
+
+            _write_gz(b_gz, basics_v2)
+            _write_gz(r_gz, ratings_v2)
+            res2 = import_imdb_tsv_gz(b_gz, r_gz, db_path=db_path)
+            self.assertEqual(res2["count"], 3)
+            self.assertEqual(res2["inserted"], 1)
+            self.assertEqual(res2["updated"], 1)
+            self.assertEqual(res2["unchanged"], 1)
+
+            s_res = search_imdb_titles("Beta", db_path=db_path)
+            self.assertEqual(s_res["items"][0]["imdb_rating"], 6.8)
+            self.assertEqual(s_res["items"][0]["imdb_votes"], 650)
+
+    def test_sync_head_check_skips_download_when_unchanged(self) -> None:
+        import json
+        from unittest.mock import patch
+        from app.imdb_datasets import sync_imdb_datasets
+
+        headers = {"etag": '"abc123"', "last_modified": "Mon, 29 Dec 2026 00:00:00 GMT", "content_length": "12345"}
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            db_path = root / "imdb_titles.db"
+            b_gz = root / "b.tsv.gz"
+            r_gz = root / "r.tsv.gz"
+            _write_gz(b_gz, "tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult\tstartYear\tendYear\truntimeMinutes\tgenres\ntt1\tmovie\tA\tA\t0\t2000\t\\N\t90\tDrama\n")
+            _write_gz(r_gz, "tconst\taverageRating\tnumVotes\ntt1\t7.0\t100\n")
+            import_imdb_tsv_gz(b_gz, r_gz, db_path=db_path)
+            (root / "meta.json").write_text(
+                json.dumps({
+                    "last_updated": "2026-12-29T10:00:00+00:00",
+                    "count": 1,
+                    "remote_headers": {"ratings": headers, "basics": headers},
+                }),
+                encoding="utf-8",
+            )
+            with patch("app.imdb_datasets._fetch_remote_headers", return_value=headers), \
+                 patch("app.imdb_datasets._download_file") as mock_dl:
+                res = sync_imdb_datasets(db_path=db_path, cache_dir=root)
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["up_to_date"])
+            self.assertEqual(res["message"], "Database IMDb già aggiornato alla versione più recente")
+            mock_dl.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
