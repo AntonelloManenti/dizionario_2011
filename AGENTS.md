@@ -17,4 +17,4 @@ Repository GitHub: **`dizionario_2011`** (non usare "Mereghetti" nel nome del re
 
 ## Riferimenti
 - Struttura e schema DB: [`PROJECT_MAP.md`](PROJECT_MAP.md) (da aggiornare a ogni cambio file, max 70 righe).
-- Protocollo di commit e rilascio (`committa`): [`docs/skills/release_protocol.md`](docs/skills/release_protocol.md).
+- Regola permanente per `committa` (rigenera `STATO_PROGETTO.md` dal codice reale + `git add -A` + `git commit` + `git push` senza chiedere conferma, riepilogo finale di 2 righe): [`docs/skills/release_protocol.md`](docs/skills/release_protocol.md).

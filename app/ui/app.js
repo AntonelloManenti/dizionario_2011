@@ -636,16 +636,6 @@ window.handleAutoServiceBadgeClick = function(ev, itemKey, copyTitle, titleEnc, 
   if (copyTitle) {
     const titleText = decodeURIComponent(titleEnc || '');
     copyTitleToClipboardSilent(titleText);
-    const noticeText = decodeURIComponent(noticeEnc || '') || 'Titolo copiato: incollalo nella ricerca del servizio';
-    const slot = isCard
-      ? document.getElementById(`cardStream_${itemKey}`)
-      : document.getElementById('streamingPanel');
-    if (slot && slot.isConnected) {
-      const compactStyle = isCard
-        ? ' style="margin:6px 0 0;padding:6px 10px;font-size:0.78rem;flex-wrap:wrap;"'
-        : ' style="flex-wrap:wrap;"';
-      slot.innerHTML = `<div class="streaming-status-box is-found"${compactStyle}><span>${escHtml(noticeText)}</span></div>`;
-    }
   }
 };
 
@@ -738,8 +728,12 @@ function scheduleAutoBadgesCheck(itemKey, isCard = false) {
   for (const k of keys) streamingAutoBadgesInflight.set(k, reqPromise);
 }
 
-function renderStreamingActionButtonsHtml(itemKey, isCard = false) {
+function renderStreamingFreeButtonHtml(itemKey, isCard = false) {
   const cls = isCard ? 'btn-streaming btn-streaming-sm' : 'btn-streaming';
+  return `<button type="button" class="${cls}"${isCard ? ' style="margin-left:0;"' : ''} onclick="apriStreamingFree('${itemKey}', event, ${isCard ? 'true' : 'false'})">Vedi in streaming free</button>`;
+}
+
+function renderStreamingBadgesSlotHtml(itemKey, isCard = false) {
   const slotId = `${isCard ? 'cardAutoBadges_' : 'modalAutoBadges_'}${itemKey}`;
   const sig = getEnabledAutoServicesSignature();
   const f = currentItemsMap[itemKey];
@@ -757,7 +751,13 @@ function renderStreamingActionButtonsHtml(itemKey, isCard = false) {
       scheduleAutoBadgesCheck(itemKey, isCard);
     }
   }
-  return `<span class="streaming-actions-inline"${isCard ? ' style="margin-left:auto;"' : ''}><button type="button" class="${cls}"${isCard ? ' style="margin-left:0;"' : ''} onclick="apriStreamingFree('${itemKey}', event, ${isCard ? 'true' : 'false'})">Vedi in streaming free</button><span class="streaming-auto-badges" id="${slotId}" data-badge-keys="${escHtml(keysAttr)}" data-badge-card="${isCard ? '1' : '0'}" data-badge-item-key="${escHtml(itemKey)}">${cachedHtml}</span></span>`;
+  const tag = isCard ? 'span' : 'div';
+  const cls = isCard ? 'streaming-auto-badges' : 'streaming-auto-badges modal-streaming-platforms';
+  return `<${tag} class="${cls}" id="${slotId}" data-badge-keys="${escHtml(keysAttr)}" data-badge-card="${isCard ? '1' : '0'}" data-badge-item-key="${escHtml(itemKey)}">${cachedHtml}</${tag}>`;
+}
+
+function renderStreamingActionButtonsHtml(itemKey, isCard = false) {
+  return `<span class="streaming-actions-inline"${isCard ? ' style="margin-left:auto;"' : ''}>${renderStreamingFreeButtonHtml(itemKey, isCard)}${renderStreamingBadgesSlotHtml(itemKey, isCard)}</span>`;
 }
 
 function normalizzaDatiStreaming(item, explicitMediaType = '') {
@@ -870,7 +870,7 @@ window.verificaEApriAbbonamento = async function(itemKey, serviceKey, ev = null,
   }
 };
 
-function renderStreamingAttemptsHtml(items, heading = 'Siti saltati') {
+function renderStreamingAttemptsHtml(items, heading = 'Siti provati') {
   const list = Array.isArray(items) ? items.filter((a) => a && !a.ok && a.source_name) : [];
   if (!list.length) return '';
   const rows = list
@@ -882,6 +882,15 @@ function renderStreamingAttemptsHtml(items, heading = 'Siti saltati') {
       <ul class="streaming-attempts-list">${rows}</ul>
     </div>
   `;
+}
+
+function renderStreamingSkippedLineHtml(items) {
+  const list = Array.isArray(items) ? items.filter((a) => a && !a.ok && a.source_name) : [];
+  if (!list.length) return '';
+  const summary = list
+    .map((a) => `${escHtml(a.source_name)} (${escHtml(a.reason || 'errore di rete')})`)
+    .join(', ');
+  return `<div class="streaming-skipped-line"><strong>Scartati:</strong> ${summary}</div>`;
 }
 
 window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
@@ -897,10 +906,10 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
 
   const compactStyle = isCard
     ? ' style="margin:6px 0 0;padding:6px 10px;font-size:0.78rem;flex-wrap:wrap;"'
-    : ' style="flex-wrap:wrap;"';
+    : '';
   const origLabel = btn ? btn.textContent : 'Vedi in streaming free';
   const setSearching = (msg) => {
-    const label = msg || 'Ricerca su StreamingCommunity...';
+    const label = msg || 'Controllo StreamingCommunity...';
     if (btn && btn.isConnected) {
       btn.disabled = true;
       btn.textContent = label;
@@ -910,7 +919,7 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
       slot.innerHTML = `<div class="streaming-status-box is-loading"${compactStyle}><span>${escHtml(label)}</span></div>`;
     }
   };
-  setSearching('Ricerca su StreamingCommunity...');
+  setSearching('Controllo StreamingCommunity...');
 
   try {
     const resp = await fetch(API_ENDPOINTS.streamingOpen || '/api/streaming/open', {
@@ -939,7 +948,9 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
             if (!isCard && activeKey !== itemKey) return;
             if (!slot.isConnected) return;
             if (payload.event === 'trying') {
-              setSearching(payload.message || `Ricerca su ${payload.source_name || 'streaming'}...`);
+              const rawMsg = String(payload.message || '').trim();
+              const checkMsg = rawMsg || `Controllo ${payload.source_name || 'streaming'}...`;
+              setSearching(checkMsg);
             } else if (payload.event === 'done' && payload.result) {
               res = payload.result;
             }
@@ -967,18 +978,31 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
       throw new Error('Risposta vuota dal server');
     }
     const targetUrl = (res.ok && (res.open_url || res.search_url)) ? (res.open_url || res.search_url) : '';
+    const failedList = (Array.isArray(res.skipped) && res.skipped.length)
+      ? res.skipped
+      : (Array.isArray(res.attempts) ? res.attempts.filter((a) => a && !a.ok) : []);
     if (res.ok && targetUrl) {
       const siteLabel = res.source_name || 'StreamingCommunity';
+      const skippedHtml = renderStreamingSkippedLineHtml(failedList);
       slot.innerHTML = `
         <div class="streaming-status-box is-found"${compactStyle}>
-          <span><strong>Trovato su ${escHtml(siteLabel)}</strong></span>
+          <div class="streaming-status-content">
+            <div><strong>Aperto su ${escHtml(siteLabel)}</strong></div>
+            ${skippedHtml}
+          </div>
         </div>
       `;
       return;
     }
+    const reportHtml = failedList.length
+      ? renderStreamingAttemptsHtml(failedList, 'Siti verificati')
+      : '<div class="streaming-attempts-box">Errore di rete / possibile blocco DNS</div>';
     slot.innerHTML = `
       <div class="streaming-status-box is-offline"${compactStyle}>
-        <span><strong>Tutto offline</strong></span>
+        <div class="streaming-status-content">
+          <div><strong>Nessun sito free raggiungibile al momento</strong></div>
+          ${reportHtml}
+        </div>
       </div>
     `;
   } catch {
@@ -986,7 +1010,10 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
     if (!slot.isConnected) return;
     slot.innerHTML = `
       <div class="streaming-status-box is-offline"${compactStyle}>
-        <span><strong>Tutto offline</strong></span>
+        <div class="streaming-status-content">
+          <div><strong>Nessun sito free raggiungibile al momento</strong></div>
+          <div class="streaming-attempts-box">Errore di rete durante la verifica</div>
+        </div>
       </div>
     `;
   } finally {
@@ -1816,17 +1843,19 @@ function renderDiscrepanciesHtml(discrepancies) {
 function renderUnifiedRatingsHtml(ratings) {
   if (!Array.isArray(ratings) || ratings.length === 0) return '';
   const chips = ratings.map(r => {
-    let valHtml = '';
-    if (r.kind === 'stars' && r.value !== undefined && r.value !== null) {
-      valHtml = `<strong>${escHtml(formatStars(r.value))}</strong>`;
-    } else {
-      valHtml = `<strong>${escHtml(r.display || '')}</strong>`;
-    }
+    if (!r) return '';
+    const hasStarVal = r.kind === 'stars' && r.value !== undefined && r.value !== null && r.value !== '';
+    const displayText = String(r.display || '').trim();
     const extraLbl = (r.source === 'omdb' && r.label && r.label !== 'OMDb')
       ? `<span style="color:var(--muted);font-size:0.76rem;">${escHtml(r.label.replace(/^OMDb\s*·\s*/i, ''))}</span>`
       : '';
+    if (!hasStarVal && !displayText && !extraLbl) return '';
+    const valHtml = hasStarVal
+      ? `<strong>${escHtml(formatStars(r.value))}</strong>`
+      : (displayText ? `<strong>${escHtml(displayText)}</strong>` : '');
     return `<span class="unified-rating-chip">${renderSourceBadge(r.source)} ${extraLbl} ${valHtml}</span>`;
-  }).join('');
+  }).filter(Boolean).join('');
+  if (!chips) return '';
   return `<div class="unified-ratings-row">${chips}</div>`;
 }
 
@@ -3310,14 +3339,17 @@ function renderModalView(itemKey) {
     const detailsReady = Boolean(f._tvDetailsLoaded || f._movieDetailsLoaded || f.trailer);
     const trailerBtnHtml = renderTrailerButtonHtml(f, detailsReady);
 
+    const backBtnHtml = renderModalBackButtonHtml();
+    const localFilmBtnHtml = f.local_film ? `<button type="button" class="btn-wiki" onclick="openLocalFromUnified('${itemKey}')">Apri scheda Mereghetti (Verifica / Edit)</button>` : '';
+
     modalBody.innerHTML = `
+      ${(backBtnHtml || localFilmBtnHtml) ? `<div class="modal-utility-actions">${backBtnHtml}${localFilmBtnHtml}</div>` : ''}
       <div class="modal-top-actions">
-        ${renderModalBackButtonHtml()}
-        ${renderStreamingActionButtonsHtml(itemKey, false)}
+        ${renderStreamingFreeButtonHtml(itemKey, false)}
         ${trailerBtnHtml}
-        ${f.local_film ? `<button type="button" class="btn-wiki" onclick="openLocalFromUnified('${itemKey}')">Apri scheda Mereghetti (Verifica / Edit)</button>` : ''}
       </div>
-      <div id="streamingPanel"></div>
+      ${renderStreamingBadgesSlotHtml(itemKey, false)}
+      <div id="streamingPanel" class="modal-streaming-feedback"></div>
       <div class="unified-badges-row">${badges}</div>
       <div class="unified-card-layout" style="margin-bottom:10px;">
         ${posterHtml}
@@ -3439,14 +3471,16 @@ function renderModalView(itemKey) {
     const extLabel = isTmdb ? 'Apri su TMDB' : 'Apri su IMDb';
     const detailsReady = Boolean(f._tvDetailsLoaded || f._movieDetailsLoaded || f.trailer);
     const trailerBtnHtml = isTmdb ? renderTrailerButtonHtml(f, detailsReady) : '';
+    const backBtnHtml = renderModalBackButtonHtml();
+    const localFilmBtnHtml = f.local_film ? `<button type="button" class="btn-wiki" onclick="openLocalFromUnified('${itemKey}')">Apri scheda Mereghetti (Verifica / Edit)</button>` : '';
     let html = `
+      ${(backBtnHtml || localFilmBtnHtml) ? `<div class="modal-utility-actions">${backBtnHtml}${localFilmBtnHtml}</div>` : ''}
       <div class="modal-top-actions">
-        ${renderModalBackButtonHtml()}
-        ${renderStreamingActionButtonsHtml(itemKey, false)}
+        ${renderStreamingFreeButtonHtml(itemKey, false)}
         ${trailerBtnHtml}
-        ${f.local_film ? `<button type="button" class="btn-wiki" onclick="openLocalFromUnified('${itemKey}')">Apri scheda Mereghetti (Verifica / Edit)</button>` : ''}
       </div>
-      <div id="streamingPanel"></div>
+      ${renderStreamingBadgesSlotHtml(itemKey, false)}
+      <div id="streamingPanel" class="modal-streaming-feedback"></div>
       <div class="status-badges"><span class="status-pill">${sourceBadge}</span></div>
       <div class="unified-card-layout" style="margin-bottom:10px;">
         ${posterHtml}
@@ -3519,9 +3553,10 @@ function renderModalView(itemKey) {
 
   let html = `
     <div class="modal-top-actions">
-      ${renderStreamingActionButtonsHtml(itemKey, false)}
+      ${renderStreamingFreeButtonHtml(itemKey, false)}
     </div>
-    <div id="streamingPanel"></div>
+    ${renderStreamingBadgesSlotHtml(itemKey, false)}
+    <div id="streamingPanel" class="modal-streaming-feedback"></div>
     <h2 class="modal-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2>
   `;
   if (f.stelle !== null && f.stelle !== undefined && f.stelle !== '') {

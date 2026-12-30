@@ -23,4 +23,4 @@
 - **Hardware locale:** Windows CPU-only, 8 GB RAM — evitare build locali pesanti quando possono essere eseguite su GitHub Actions.
 - **Branch:** lavorare sempre su `dev`; toccare `main` esclusivamente secondo `docs/skills/release_protocol.md`.
 - **Mappa progetto:** aggiornare `PROJECT_MAP.md` ogni volta che si aggiungono, spostano o rimuovono file sorgente o configurazioni, mantenendo il file entro le **70 righe**.
-- **Comando `committa`:** seguire rigorosamente `docs/skills/release_protocol.md` (esattamente 3 opzioni cliccabili; nessun controllo o polling automatico delle build su GitHub Actions dopo il push).
+- **Comando `committa`:** seguire rigorosamente `docs/skills/release_protocol.md` (senza chiedere conferma: rigenerare `STATO_PROGETTO.md` dal codice reale, `git add -A`, `git commit`, `git push`, riepilogo finale di 2 righe; nessun polling automatico delle build su GitHub Actions).
