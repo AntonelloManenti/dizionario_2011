@@ -1951,8 +1951,12 @@ body.mode-discover .unified-categories-row {
 .novita-card .unified-poster {
   width: 118px;
   min-width: 118px;
+  height: auto;
+  aspect-ratio: 2 / 3;
+  flex-shrink: 0;
   border-radius: 10px;
   object-fit: cover;
+  object-position: center top;
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.14);
 }
 .novita-card .unified-card-main {
@@ -2232,8 +2236,11 @@ body.mode-discover .source-toggle {
 .unified-poster {
   width: 78px;
   min-width: 78px;
-  height: 114px;
+  height: auto;
+  aspect-ratio: 2 / 3;
+  flex-shrink: 0;
   object-fit: cover;
+  object-position: center top;
   border-radius: 8px;
   border: 1px solid var(--border-mid);
   background: var(--surface-chip);
