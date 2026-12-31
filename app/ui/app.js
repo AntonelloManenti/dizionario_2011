@@ -12,6 +12,7 @@ const API_ENDPOINTS = Object.freeze({
   tmdbMovie: '/api/tmdb/movie',
   tmdbTv: '/api/tmdb/tv',
   tmdbTvSummaries: '/api/tmdb/tv-summaries',
+  tmdbMovieSummaries: '/api/tmdb/movie-summaries',
   omdbSearch: '/api/omdb/search',
   imdbSearch: '/api/imdb/search',
   streamingSources: '/api/streaming/sources',
@@ -1159,6 +1160,8 @@ let novitaYearTo = '';
 let novitaVoteMin = '';
 let novitaVoteMax = '';
 let novitaSelectedCountries = new Set();
+let novitaDistribution = 'both'; // 'both' | 'it' | 'foreign'
+let novitaUserSort = 'latest'; // 'latest' | 'seasons' | 'episodes' | 'year' | 'rating'
 let novitaLastItems = [];
 let novitaMode = 'latest60';
 let novitaSortBy = '';
@@ -1169,6 +1172,7 @@ let novitaHasMore = false;
 let novitaLoadingMore = false;
 let novitaRequestId = 0;
 let novitaNextKeyIdx = 0;
+let novitaDistChecking = false;
 let isOffline = false;
 let omdbQuotaStatus = { count: 0, limit: 1000, rate_limited: false, rate_limited_until: '' };
 const OMDB_RATE_LIMIT_TOOLTIP = 'Limite giornaliero OMDb raggiunto (1.000/1.000). Si riattiva a mezzanotte UTC.';
@@ -2876,6 +2880,55 @@ function getNovitaYearOptions() {
   return NOVITA_RECENT_YEARS;
 }
 
+const _IT_MONTHS_LONG = [
+  'gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno',
+  'luglio', 'agosto', 'settembre', 'ottobre', 'novembre', 'dicembre',
+];
+
+function formatDateItalianLong(dateStr) {
+  const s = String(dateStr || '').trim();
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return s;
+  const year = m[1];
+  const monthIdx = parseInt(m[2], 10) - 1;
+  const day = parseInt(m[3], 10);
+  if (monthIdx < 0 || monthIdx > 11 || day < 1 || day > 31) return s;
+  return `${day} ${_IT_MONTHS_LONG[monthIdx]} ${year}`;
+}
+
+function formatRuntimeMinutes(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  return `${Math.round(n)} min`;
+}
+
+function isNovitaSingleYearFilter() {
+  if (novitaYearFrom && novitaYearTo && String(novitaYearFrom) === String(novitaYearTo)) return true;
+  if (!novitaYearFrom && !novitaYearTo && !novitaSelectedDecade && novitaSelectedYears.size === 1) return true;
+  return false;
+}
+
+function getNovitaSortOptions() {
+  const isTv = novitaMediaType === 'tv';
+  const hideYear = isNovitaSingleYearFilter();
+  const opts = [{ value: 'latest', label: 'Ultime uscite' }];
+  if (isTv) {
+    opts.push({ value: 'seasons', label: 'Numero di stagioni' });
+    opts.push({ value: 'episodes', label: 'Numero di episodi' });
+  }
+  if (!hideYear) {
+    opts.push({ value: 'year', label: 'Anno' });
+  }
+  opts.push({ value: 'rating', label: 'Valutazione' });
+  return opts;
+}
+
+function normalizeNovitaUserSort() {
+  const allowed = new Set(getNovitaSortOptions().map(o => o.value));
+  if (!allowed.has(novitaUserSort)) novitaUserSort = 'latest';
+  return novitaUserSort;
+}
+
 function hasActiveNovitaFilters() {
   return novitaSelectedGenres.size > 0
     || novitaSelectedYears.size > 0
@@ -2884,7 +2937,8 @@ function hasActiveNovitaFilters() {
     || Boolean(novitaYearTo)
     || Boolean(novitaVoteMin)
     || Boolean(novitaVoteMax)
-    || novitaSelectedCountries.size > 0;
+    || novitaSelectedCountries.size > 0
+    || novitaDistribution !== 'both';
 }
 
 window.setMediaType = function(nextType) {
@@ -2894,6 +2948,9 @@ window.setMediaType = function(nextType) {
   novitaMediaType = next;
   // Reset incompatible genre chips and residual advanced filters on mode switch
   novitaSelectedGenres.clear();
+  if (next !== 'tv' && (novitaUserSort === 'seasons' || novitaUserSort === 'episodes')) {
+    novitaUserSort = 'latest';
+  }
   novitaGenresList = novitaGenresByType[next] || [];
   ['allYearMin', 'allYearMax', 'allTmdbGenre', 'allTmdbVoteMin', 'allTmdbPerson', 'allPaese',
     'tmdbYearMin', 'tmdbYearMax', 'tmdbGenre', 'tmdbCountry', 'tmdbVoteMin', 'tmdbPerson', 'tmdbDurMin', 'tmdbDurMax',
@@ -2935,6 +2992,7 @@ window.toggleNovitaYear = function(yrStr) {
   novitaYearTo = '';
   if (novitaSelectedYears.has(key)) novitaSelectedYears.delete(key);
   else novitaSelectedYears.add(key);
+  normalizeNovitaUserSort();
   loadNovita(true, false);
 };
 
@@ -2945,6 +3003,7 @@ window.toggleNovitaDecade = function(decadeKey) {
   novitaYearFrom = '';
   novitaYearTo = '';
   novitaSelectedDecade = (novitaSelectedDecade === key) ? '' : key;
+  normalizeNovitaUserSort();
   loadNovita(true, false);
 };
 
@@ -2958,6 +3017,7 @@ window.setNovitaYearRange = function() {
     novitaSelectedYears.clear();
     novitaSelectedDecade = '';
   }
+  normalizeNovitaUserSort();
   loadNovita(true, false);
 };
 
@@ -2976,6 +3036,30 @@ window.setNovitaVoteRange = function() {
   loadNovita(true, false);
 };
 
+window.setNovitaDistribution = function(nextDist) {
+  const val = (nextDist === 'it' || nextDist === 'foreign') ? nextDist : 'both';
+  if (novitaDistribution === val) return;
+  novitaDistribution = val;
+  if (val === 'both') {
+    loadNovita(true, false);
+    return;
+  }
+  // Apply locally on loaded items (fetching missing watch-provider cache entries)
+  applyNovitaDistributionOnLoadedItems();
+};
+
+window.setNovitaSortBy = function(nextSort) {
+  const sel = document.getElementById('novitaSortSelect');
+  novitaUserSort = nextSort || (sel ? sel.value : 'latest') || 'latest';
+  normalizeNovitaUserSort();
+  if (!hasActiveNovitaFilters()) return;
+  if (novitaMediaType === 'tv' && (novitaUserSort === 'seasons' || novitaUserSort === 'episodes')) {
+    sortNovitaTvLoadedByMetric(novitaUserSort);
+    return;
+  }
+  loadNovita(true, false);
+};
+
 window.resetNovitaFilters = function() {
   novitaSelectedGenres.clear();
   novitaSelectedYears.clear();
@@ -2985,6 +3069,8 @@ window.resetNovitaFilters = function() {
   novitaVoteMin = '';
   novitaVoteMax = '';
   novitaSelectedCountries.clear();
+  novitaDistribution = 'both';
+  novitaUserSort = 'latest';
   loadNovita(true, false);
 };
 
@@ -3058,96 +3144,191 @@ function renderNovitaFilterBoxHtml() {
   };
 
   const hasAny = hasActiveNovitaFilters();
-  const countTxt = novitaMode === 'filtered'
-    ? `Trovati ${Number(novitaTotalResults || 0).toLocaleString('it-IT')} risultati` + (novitaSortBy === 'popularity.desc' ? ' · ordinati per popolarità' : '')
-    : `Ultime ${novitaLastItems.length} novità`;
-  const resetBtnHtml = hasAny
-    ? `<button type="button" class="btn-reset-filters" onclick="resetNovitaFilters()">Azzera filtri</button>`
+  const activeSort = normalizeNovitaUserSort();
+  const sortOptionsHtml = getNovitaSortOptions().map(o =>
+    `<option value="${o.value}"${activeSort === o.value ? ' selected' : ''}>${escHtml(o.label)}</option>`
+  ).join('');
+
+  const footerStatusHtml = !hasAny
+    ? `<span class="novita-default-pill">Vista predefinita: Ultime 60 novità</span>`
+    : `<span class="novita-filter-count">${escHtml(getNovitaFilterCountLabel())}</span>`;
+
+  const localFilterNoteHtml = novitaDistribution !== 'both'
+    ? `<span class="novita-local-filter-note">${novitaDistChecking ? 'Verifica disponibilità in corso…' : 'Filtro applicato sui risultati caricati'}</span>`
     : '';
+
+  const distBtn = (val, label) => {
+    const active = novitaDistribution === val ? ' active' : '';
+    return `<button type="button" class="novita-dist-btn${active}" onclick="setNovitaDistribution('${val}')">${label}</button>`;
+  };
 
   return `
     <div class="unified-sources-summary">
       <div class="unified-categories-row">
-        <strong style="color:var(--ink-teal-dark);">Genere:</strong>
-        ${genrePills || '<span style="font-size:0.78rem;color:#64748b;">Caricamento generi...</span>'}
+        <span class="novita-filter-label">Genere:</span>
+        <div class="novita-pills-group">
+          ${genrePills || '<span style="font-size:0.78rem;color:#64748b;">Caricamento generi...</span>'}
+        </div>
+      </div>
+      <div class="unified-categories-row novita-year-row">
+        <span class="novita-filter-label">Anno:</span>
+        <div class="novita-pills-group">
+          ${yearPills}
+          ${decadePills}
+        </div>
+        <span class="novita-v-divider" aria-hidden="true"></span>
+        <div class="novita-year-range-group">
+          <label class="novita-select-inline">Da:
+            <select id="novitaYearFrom" class="unified-sort-select" onchange="setNovitaYearRange()">${buildYearSelectOpts(novitaYearFrom, true)}</select>
+          </label>
+          <label class="novita-select-inline">A:
+            <select id="novitaYearTo" class="unified-sort-select" onchange="setNovitaYearRange()">${buildYearSelectOpts(novitaYearTo, false)}</select>
+          </label>
+        </div>
+      </div>
+      <div class="unified-categories-row novita-rating-country-row">
+        <div class="novita-rating-group">
+          <span class="novita-filter-label">Valutazione:</span>
+          <label class="novita-select-inline">Da:
+            <select id="novitaVoteMin" class="unified-sort-select" onchange="setNovitaVoteRange()">${voteOpts(novitaVoteMin, 'Min')}</select>
+          </label>
+          <label class="novita-select-inline">a:
+            <select id="novitaVoteMax" class="unified-sort-select" onchange="setNovitaVoteRange()">${voteOpts(novitaVoteMax, 'Max')}</select>
+          </label>
+        </div>
+        <span class="novita-v-divider" aria-hidden="true"></span>
+        <div class="novita-country-group">
+          <span class="novita-filter-label">Paese:</span>
+          ${countryPills}
+          ${extraSelectedPills}
+          ${countryMoreHtml}
+        </div>
       </div>
       <div class="unified-categories-row">
-        <strong style="color:var(--ink-teal-dark);">Anno:</strong>
-        ${yearPills}
-        ${decadePills}
-        <label style="font-size:0.78rem;display:inline-flex;align-items:center;gap:4px;margin-left:4px;">Da:
-          <select id="novitaYearFrom" class="unified-sort-select" onchange="setNovitaYearRange()">${buildYearSelectOpts(novitaYearFrom, true)}</select>
-        </label>
-        <label style="font-size:0.78rem;display:inline-flex;align-items:center;gap:4px;">A:
-          <select id="novitaYearTo" class="unified-sort-select" onchange="setNovitaYearRange()">${buildYearSelectOpts(novitaYearTo, false)}</select>
-        </label>
-      </div>
-      <div class="unified-categories-row">
-        <strong style="color:var(--ink-teal-dark);">Valutazione:</strong>
-        <label style="font-size:0.78rem;display:inline-flex;align-items:center;gap:4px;">Da
-          <select id="novitaVoteMin" class="unified-sort-select" onchange="setNovitaVoteRange()">${voteOpts(novitaVoteMin, 'Min')}</select>
-        </label>
-        <label style="font-size:0.78rem;display:inline-flex;align-items:center;gap:4px;">a
-          <select id="novitaVoteMax" class="unified-sort-select" onchange="setNovitaVoteRange()">${voteOpts(novitaVoteMax, 'Max')}</select>
-        </label>
-      </div>
-      <div class="unified-categories-row">
-        <strong style="color:var(--ink-teal-dark);">Paese:</strong>
-        ${countryPills}
-        ${extraSelectedPills}
-        ${countryMoreHtml}
+        <span class="novita-filter-label">Distribuzione:</span>
+        <div class="novita-dist-segmented" role="group" aria-label="Filtro distribuzione">
+          ${distBtn('both', 'Entrambe')}
+          ${distBtn('it', 'In Italia')}
+          ${distBtn('foreign', 'Fuori Italia')}
+        </div>
       </div>
       <div class="novita-filter-footer">
-        <span class="novita-filter-count">${escHtml(countTxt)}</span>
-        ${resetBtnHtml}
+        <div class="novita-footer-left">
+          ${footerStatusHtml}
+          <label class="novita-sort-wrap">Ordina per:
+            <select id="novitaSortSelect" class="unified-sort-select"${hasAny ? '' : ' disabled title="Attiva almeno un filtro per cambiare ordinamento"'} onchange="setNovitaSortBy(this.value)">${sortOptionsHtml}</select>
+          </label>
+          ${localFilterNoteHtml}
+        </div>
+        <button type="button" class="btn-reset-filters" onclick="resetNovitaFilters()">↺ Azzera filtri</button>
       </div>
     </div>
   `;
 }
 
-function buildNovitaMetaInnerHtml(f, options = {}) {
-  const metaParts = [];
-  if (f.titolo_orig && f.titolo_orig !== f.titolo_it) metaParts.push(escHtml(f.titolo_orig));
-  if (f.media_type === 'tv' && f.last_episode_air_date) {
-    metaParts.push(escHtml(`Ultimo ep. ${f.last_episode_air_date}`));
-  } else if (f.release_date) {
-    metaParts.push(escHtml(f.release_date));
-  } else if (f.anno) {
-    metaParts.push(escHtml(String(f.anno)));
+function getNovitaFilterCountLabel() {
+  if (novitaDistribution !== 'both') {
+    const visible = getNovitaVisibleItems().length;
+    const loaded = novitaLastItems.length;
+    return `Mostrati ${visible} di ${loaded} risultati`;
   }
-  if (f.paese) metaParts.push(escHtml(f.paese));
-  if (f.generi) metaParts.push(escHtml(f.generi));
-  const seasonsBadgeNovita = renderCardSeasonsBadgeHtml(f, options);
-  return { metaParts, seasonsBadgeNovita, html: `${metaParts.join(' &middot; ')}${seasonsBadgeNovita}` };
+  if (novitaMode === 'filtered') {
+    return `Trovati ${Number(novitaTotalResults || 0).toLocaleString('it-IT')} risultati`;
+  }
+  return `Ultime ${novitaLastItems.length} novità`;
+}
+
+function evaluateNovitaDistributionForItem(item) {
+  if (novitaDistribution === 'both') return true;
+  const sig = getEnabledAutoServicesSignature();
+  if (!sig || !item) return false;
+  const explicitType = String(item.media_type || novitaMediaType || 'movie').toLowerCase() === 'tv' ? 'tv' : 'movie';
+  const norm = normalizzaDatiStreaming(item, explicitType);
+  const cached = getCachedStreamingBadges(norm, sig);
+  if (!cached.hit) return null; // unknown yet
+  const entry = Array.isArray(cached.entry)
+    ? { available: cached.entry, foreign_availability: [] }
+    : (cached.entry || { available: [], foreign_availability: [] });
+  const rawList = Array.isArray(entry.available) ? entry.available : [];
+  const enabledIt = rawList.filter(b => b && isAllowedStreamingBadgeKey(String(b.key || '')) && isStreamingPlatformEnabled(b.key));
+  const foreignList = Array.isArray(entry.foreign_availability) ? entry.foreign_availability : [];
+  if (novitaDistribution === 'it') return enabledIt.length > 0;
+  if (novitaDistribution === 'foreign') return enabledIt.length === 0 && foreignList.length > 0;
+  return true;
+}
+
+function getNovitaVisibleItems() {
+  if (novitaDistribution === 'both') return novitaLastItems;
+  return novitaLastItems.filter(it => evaluateNovitaDistributionForItem(it) === true);
+}
+
+function buildNovitaMetaInnerHtml(f, options = {}) {
+  const isTv = String(f.media_type || novitaMediaType) === 'tv';
+  const rows = [];
+  if (isTv) {
+    if (f.last_episode_air_date) {
+      rows.push(`<div class="novita-card-meta-row"><strong>Ultimo episodio:</strong> ${escHtml(formatDateItalianLong(f.last_episode_air_date))}</div>`);
+    }
+    if (f.generi) {
+      rows.push(`<div class="novita-card-meta-row"><strong>Genere:</strong> ${escHtml(f.generi)}</div>`);
+    }
+    const durTxt = formatRuntimeMinutes(f.durata_min);
+    if (durTxt) {
+      rows.push(`<div class="novita-card-meta-row"><strong>Durata:</strong> ${escHtml(durTxt)}</div>`);
+    }
+    if (f.paese) {
+      rows.push(`<div class="novita-card-meta-row"><strong>Paese di produzione:</strong> ${escHtml(f.paese)}</div>`);
+    }
+  } else {
+    if (f.release_date) {
+      rows.push(`<div class="novita-card-meta-row"><strong>Data di uscita:</strong> ${escHtml(formatDateItalianLong(f.release_date))}</div>`);
+    } else if (f.anno) {
+      rows.push(`<div class="novita-card-meta-row"><strong>Data di uscita:</strong> ${escHtml(String(f.anno))}</div>`);
+    }
+    if (f.generi) {
+      rows.push(`<div class="novita-card-meta-row"><strong>Genere:</strong> ${escHtml(f.generi)}</div>`);
+    }
+    if (f.regista) {
+      rows.push(`<div class="novita-card-meta-row"><strong>Regista:</strong> ${escHtml(f.regista)}</div>`);
+    }
+    const durTxt = formatRuntimeMinutes(f.durata_min);
+    if (durTxt) {
+      rows.push(`<div class="novita-card-meta-row"><strong>Durata:</strong> ${escHtml(durTxt)}</div>`);
+    }
+    if (f.paese) {
+      rows.push(`<div class="novita-card-meta-row"><strong>Paese di produzione:</strong> ${escHtml(f.paese)}</div>`);
+    }
+  }
+  const seasonsBadgeNovita = isTv ? renderCardSeasonsBadgeHtml(f, options) : '';
+  const metaHtml = rows.length ? `<div class="novita-card-meta-list">${rows.join('')}</div>` : '';
+  const seasonsHtml = seasonsBadgeNovita ? `<div class="novita-card-seasons-row">${seasonsBadgeNovita}</div>` : '';
+  return { rows, seasonsBadgeNovita, html: metaHtml + seasonsHtml };
 }
 
 function buildNovitaCardHtml(f, key, options = {}) {
   currentItemsMap[key] = f;
-  const tvId = getNumericTvId(f);
-  const badges = (f.sources || ['tmdb']).map(renderSourceBadge).join('');
+  const isTv = String(f.media_type || novitaMediaType) === 'tv';
+  const tvId = isTv ? getNumericTvId(f) : null;
+  const movieId = !isTv && f.id ? Number(f.id) : null;
   const posterHtml = f.poster_url
     ? `<img class="unified-poster" src="${escHtml(f.poster_url)}" alt="${escHtml(f.titolo_it || '')}" loading="lazy" />`
     : '';
   const metaInfo = buildNovitaMetaInnerHtml(f, options);
-  const ratingsHtml = renderUnifiedRatingsHtml(f.ratings);
-  const imdbBadge = f.imdb_rating ? `<div style="margin:4px 0;">${formatImdbBadgeHtml(f, false)}</div>` : '';
   const overviewHtml = f.recensione
-    ? `<div class="unified-reviews-list"><div class="unified-review-block"><div class="unified-review-header">${renderSourceBadge('tmdb')} <span>Sinossi TMDB</span></div><div class="unified-review-snippet">${escHtml(f.recensione)}</div></div></div>`
+    ? `<div class="novita-card-synopsis"><strong>Sinossi:</strong> ${escHtml(f.recensione)}</div>`
     : '';
-  const tvAttr = tvId ? ` data-tv-id="${escHtml(tvId)}"` : '';
+  const idAttr = tvId
+    ? ` data-tv-id="${escHtml(tvId)}"`
+    : (movieId ? ` data-movie-id="${escHtml(movieId)}"` : '');
   return `
-      <article class="card unified-card" data-item-key="${escHtml(key)}"${tvAttr} onclick="openCardFromList('${key}')">
+      <article class="card unified-card novita-card" data-item-key="${escHtml(key)}"${idAttr} onclick="openCardFromList('${key}')">
         <div class="unified-card-layout">
           ${posterHtml}
           <div class="unified-card-main">
-            <div class="unified-badges-row" style="align-items:center;">${badges}${renderStreamingActionButtonsHtml(key, true)}</div>
+            <h2 class="film-title novita-card-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2>
+            <div class="novita-card-actions" onclick="event.stopPropagation()">${renderStreamingActionButtonsHtml(key, true)}</div>
             <div id="cardStream_${key}" onclick="event.stopPropagation()"></div>
-            <div class="card-top">
-              <h2 class="film-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2>
-            </div>
-            ${metaInfo.metaParts.length || metaInfo.seasonsBadgeNovita ? `<div class="meta">${metaInfo.html}</div>` : '<div class="meta" style="display:none;"></div>'}
-            ${ratingsHtml}
-            ${imdbBadge}
+            <div class="novita-meta-slot">${metaInfo.html}</div>
             ${overviewHtml}
           </div>
         </div>
@@ -3157,11 +3338,13 @@ function buildNovitaCardHtml(f, key, options = {}) {
 
 function updateNovitaFilterCountText() {
   const countEl = resultsEl ? resultsEl.querySelector('.novita-filter-count') : null;
-  if (!countEl) return;
-  const countTxt = novitaMode === 'filtered'
-    ? `Trovati ${Number(novitaTotalResults || 0).toLocaleString('it-IT')} risultati` + (novitaSortBy === 'popularity.desc' ? ' · ordinati per popolarità' : '')
-    : `Ultime ${novitaLastItems.length} novità`;
-  countEl.textContent = countTxt;
+  if (countEl) {
+    countEl.textContent = getNovitaFilterCountLabel();
+  }
+  const noteEl = resultsEl ? resultsEl.querySelector('.novita-local-filter-note') : null;
+  if (noteEl && novitaDistribution !== 'both') {
+    noteEl.textContent = novitaDistChecking ? 'Verifica disponibilità in corso…' : 'Filtro applicato sui risultati caricati';
+  }
 }
 
 function applyTvSummaryToItem(item, summary) {
@@ -3170,20 +3353,30 @@ function applyTvSummaryToItem(item, summary) {
   item.episodi = summary.episodi ?? item.episodi ?? null;
   if (Array.isArray(summary.seasons)) item.seasons = summary.seasons;
   if (summary.last_episode_air_date) item.last_episode_air_date = summary.last_episode_air_date;
+  if (summary.durata_min != null && Number(summary.durata_min) > 0) item.durata_min = Number(summary.durata_min);
   if (summary.popularity != null) item.popularity = Number(summary.popularity) || item.popularity || 0;
   item.summary_cached = true;
 }
 
-function updateNovitaCardInPlace(item, tvId) {
-  const cardEl = resultsEl.querySelector(`.card.unified-card[data-tv-id="${tvId}"]`);
+function applyMovieSummaryToItem(item, summary) {
+  if (!item || !summary) return;
+  if (summary.regista) item.regista = summary.regista;
+  if (summary.durata_min != null && Number(summary.durata_min) > 0) item.durata_min = Number(summary.durata_min);
+  if (summary.paese) item.paese = summary.paese;
+  if (summary.release_date && !item.release_date) item.release_date = summary.release_date;
+  item.summary_cached = true;
+}
+
+function updateNovitaCardInPlace(item, itemId, isTv = true) {
+  const selector = isTv
+    ? `.card.unified-card[data-tv-id="${itemId}"]`
+    : `.card.unified-card[data-movie-id="${itemId}"]`;
+  const cardEl = resultsEl.querySelector(selector);
   if (!cardEl) return;
-  const metaEl = cardEl.querySelector('.meta');
-  if (!metaEl) return;
+  const metaSlot = cardEl.querySelector('.novita-meta-slot');
+  if (!metaSlot) return;
   const metaInfo = buildNovitaMetaInnerHtml(item, { skipAutoHydrate: true });
-  if (metaInfo.metaParts.length || metaInfo.seasonsBadgeNovita) {
-    metaEl.style.display = '';
-    metaEl.innerHTML = metaInfo.html;
-  }
+  metaSlot.innerHTML = metaInfo.html;
 }
 
 function sortNovitaItemsByLastEpisode(items) {
@@ -3195,26 +3388,61 @@ function sortNovitaItemsByLastEpisode(items) {
   });
 }
 
+function sortNovitaItemsByMetric(items, metric) {
+  return items.sort((a, b) => {
+    const vA = Number((metric === 'seasons' ? a.stagioni : a.episodi) || 0);
+    const vB = Number((metric === 'seasons' ? b.stagioni : b.episodi) || 0);
+    if (vA !== vB) return vB - vA;
+    const dA = String(a.last_episode_air_date || a.release_date || '');
+    const dB = String(b.last_episode_air_date || b.release_date || '');
+    return dB.localeCompare(dA);
+  });
+}
+
+function reorderNovitaGridNodes() {
+  const gridEl = resultsEl ? resultsEl.querySelector('.novita-cards-grid') : null;
+  if (!gridEl) return;
+  for (const item of novitaLastItems) {
+    const isTv = String(item.media_type || novitaMediaType) === 'tv';
+    const itemId = isTv ? getNumericTvId(item) : (item.id ? Number(item.id) : null);
+    if (!itemId) continue;
+    const sel = isTv
+      ? `.card.unified-card[data-tv-id="${itemId}"]`
+      : `.card.unified-card[data-movie-id="${itemId}"]`;
+    const cardEl = gridEl.querySelector(sel);
+    if (cardEl && cardEl.parentElement === gridEl) {
+      gridEl.appendChild(cardEl);
+    }
+  }
+}
+
 function renderNovitaView(items, options = {}) {
   novitaLastItems = Array.isArray(items) ? items : [];
   currentItemsMap = {};
   novitaNextKeyIdx = 0;
   let html = renderNovitaFilterBoxHtml();
 
-  if (novitaLastItems.length === 0) {
-    resultsEl.innerHTML = html + '<div class="empty-msg">Nessuna novità trovata con i filtri selezionati.</div>';
+  const visibleItems = getNovitaVisibleItems();
+  if (visibleItems.length === 0) {
+    const emptyMsg = novitaDistribution !== 'both' && novitaDistChecking
+      ? 'Verifica disponibilità piattaforme in corso...'
+      : 'Nessun titolo trovato con i filtri selezionati.';
+    resultsEl.innerHTML = html + `<div class="empty-msg">${emptyMsg}</div>`;
     return;
   }
 
-  for (const f of novitaLastItems) {
+  let cardsHtml = '';
+  for (const f of visibleItems) {
     const key = 'item_' + (novitaNextKeyIdx++);
-    html += buildNovitaCardHtml(f, key, options);
+    cardsHtml += buildNovitaCardHtml(f, key, options);
   }
+  html += `<div class="novita-cards-grid">${cardsHtml}</div>`;
+
   if (novitaMode === 'filtered' && novitaHasMore) {
     const shown = novitaLastItems.length.toLocaleString('it-IT');
     const tot = Number(novitaTotalResults || 0).toLocaleString('it-IT');
     html += `
-      <div style="text-align:center;margin:16px 0 8px;">
+      <div style="text-align:center;margin:18px 0 8px;">
         <button type="button" class="btn-std" id="novitaLoadMoreBtn" onclick="loadMoreNovita()">${novitaLoadingMore ? 'Caricamento...' : `Carica altri risultati (${shown} / ${tot})`}</button>
       </div>
     `;
@@ -3236,6 +3464,124 @@ async function fetchTvSummariesBatch(ids) {
   } catch {
     return {};
   }
+}
+
+async function fetchMovieSummariesBatch(ids) {
+  if (!Array.isArray(ids) || ids.length === 0) return {};
+  try {
+    const resp = await fetch(API_ENDPOINTS.tmdbMovieSummaries, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    });
+    if (!resp.ok) return {};
+    const data = await resp.json();
+    return (data && data.ok && data.summaries && typeof data.summaries === 'object') ? data.summaries : {};
+  } catch {
+    return {};
+  }
+}
+
+async function hydrateNovitaMovieSummaries(reqId, missingIds) {
+  if (!Array.isArray(missingIds) || missingIds.length === 0) return;
+  const summaries = await fetchMovieSummariesBatch(missingIds);
+  if (reqId !== novitaRequestId || searchSource !== 'novita' || novitaMediaType !== 'movie') return;
+  for (const item of novitaLastItems) {
+    const mid = item.id ? Number(item.id) : null;
+    if (mid && summaries[mid]) {
+      applyMovieSummaryToItem(item, summaries[mid]);
+      updateNovitaCardInPlace(item, mid, false);
+    }
+  }
+}
+
+async function hydrateNovitaTvFilteredSummaries(reqId, missingIds, reorderMetric = '') {
+  if (Array.isArray(missingIds) && missingIds.length > 0) {
+    const summaries = await fetchTvSummariesBatch(missingIds);
+    if (reqId !== novitaRequestId || searchSource !== 'novita' || novitaMediaType !== 'tv') return;
+    for (const item of novitaLastItems) {
+      const tvId = getNumericTvId(item);
+      if (tvId && summaries[tvId]) {
+        applyTvSummaryToItem(item, summaries[tvId]);
+        updateNovitaCardInPlace(item, tvId, true);
+      }
+    }
+  }
+  if (reorderMetric === 'seasons' || reorderMetric === 'episodes') {
+    sortNovitaItemsByMetric(novitaLastItems, reorderMetric);
+    reorderNovitaGridNodes();
+  }
+}
+
+async function sortNovitaTvLoadedByMetric(metric) {
+  const reqId = novitaRequestId;
+  const missingIds = novitaLastItems
+    .filter(it => !it.summary_cached && getNumericTvId(it))
+    .map(it => getNumericTvId(it));
+  if (missingIds.length > 0) {
+    const summaries = await fetchTvSummariesBatch(missingIds);
+    if (reqId !== novitaRequestId || searchSource !== 'novita' || novitaMediaType !== 'tv') return;
+    for (const item of novitaLastItems) {
+      const tvId = getNumericTvId(item);
+      if (tvId && summaries[tvId]) {
+        applyTvSummaryToItem(item, summaries[tvId]);
+        updateNovitaCardInPlace(item, tvId, true);
+      }
+    }
+  }
+  sortNovitaItemsByMetric(novitaLastItems, metric);
+  renderNovitaView(novitaLastItems, { skipAutoHydrate: true });
+}
+
+async function applyNovitaDistributionOnLoadedItems() {
+  const reqId = novitaRequestId;
+  const sig = getEnabledAutoServicesSignature();
+  if (!sig) {
+    renderNovitaView(novitaLastItems, { skipAutoHydrate: true });
+    return;
+  }
+  const missing = novitaLastItems.filter(it => evaluateNovitaDistributionForItem(it) === null);
+  if (!missing.length) {
+    novitaDistChecking = false;
+    renderNovitaView(novitaLastItems, { skipAutoHydrate: true });
+    return;
+  }
+  novitaDistChecking = true;
+  renderNovitaView(novitaLastItems, { skipAutoHydrate: true });
+
+  // Controlled concurrency (max 4 requests in flight) to avoid TMDB 429
+  const queue = missing.slice();
+  const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
+    while (queue.length > 0) {
+      if (reqId !== novitaRequestId || searchSource !== 'novita' || novitaDistribution === 'both') return;
+      const item = queue.shift();
+      const explicitType = String(item.media_type || novitaMediaType || 'movie').toLowerCase() === 'tv' ? 'tv' : 'movie';
+      const norm = normalizzaDatiStreaming(item, explicitType);
+      const cached = getCachedStreamingBadges(norm, sig);
+      if (cached.hit) continue;
+      try {
+        const resp = await fetch(API_ENDPOINTS.streamingCheckServicesBatch || '/api/streaming/check-services-batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(norm),
+        });
+        if (!resp.ok) continue;
+        const data = await resp.json();
+        if (!data || !data.ok || !Array.isArray(data.available)) continue;
+        const entry = {
+          available: data.available,
+          foreign_availability: Array.isArray(data.foreign_availability) ? data.foreign_availability : [],
+        };
+        setCachedStreamingBadges(norm, sig, entry, data.tmdb_id || null);
+      } catch {
+        // silent skip
+      }
+    }
+  });
+  await Promise.all(workers);
+  if (reqId !== novitaRequestId || searchSource !== 'novita') return;
+  novitaDistChecking = false;
+  renderNovitaView(novitaLastItems, { skipAutoHydrate: true });
 }
 
 async function hydrateAndLoadMoreNovitaTv(reqId, initialMissingIds, initialHasMore, initialTotalPages) {
@@ -3264,7 +3610,7 @@ async function hydrateAndLoadMoreNovitaTv(reqId, initialMissingIds, initialHasMo
           if (cardEl) cardEl.remove();
           continue;
         }
-        updateNovitaCardInPlace(item, tvId);
+        updateNovitaCardInPlace(item, tvId, true);
       }
       if (tvId) seenIds.add(tvId);
       validItems.push(item);
@@ -3272,16 +3618,7 @@ async function hydrateAndLoadMoreNovitaTv(reqId, initialMissingIds, initialHasMo
 
     sortNovitaItemsByLastEpisode(validItems);
     novitaLastItems = validItems;
-
-    // Reorder existing DOM nodes without recreating #cardStream_item_* or clearing currentItemsMap
-    for (const item of novitaLastItems) {
-      const tvId = getNumericTvId(item);
-      if (!tvId) continue;
-      const cardEl = resultsEl.querySelector(`.card.unified-card[data-tv-id="${tvId}"]`);
-      if (cardEl && cardEl.parentElement === resultsEl) {
-        resultsEl.appendChild(cardEl);
-      }
-    }
+    reorderNovitaGridNodes();
     updateNovitaFilterCountText();
   }
 
@@ -3326,14 +3663,17 @@ async function hydrateAndLoadMoreNovitaTv(reqId, initialMissingIds, initialHasMo
 
       if (pageValid.length > 0) {
         sortNovitaItemsByLastEpisode(pageValid);
+        const gridEl = resultsEl.querySelector('.novita-cards-grid');
         const frag = document.createElement('div');
         for (const item of pageValid) {
           const key = 'item_' + (novitaNextKeyIdx++);
           frag.insertAdjacentHTML('beforeend', buildNovitaCardHtml(item, key, { skipAutoHydrate: true }));
           novitaLastItems.push(item);
         }
-        while (frag.firstChild) {
-          resultsEl.appendChild(frag.firstChild);
+        if (gridEl) {
+          while (frag.firstChild) {
+            gridEl.appendChild(frag.firstChild);
+          }
         }
         updateNovitaFilterCountText();
       }
@@ -3350,11 +3690,14 @@ async function loadNovita(keepScroll = false, append = false) {
   if (searchSource !== 'novita') return;
   const reqId = ++novitaRequestId;
   const targetPage = append ? (novitaPage + 1) : 1;
-  const isUnfilteredTvFast = !append && novitaMediaType === 'tv' && !hasActiveNovitaFilters();
+  const hasFilters = hasActiveNovitaFilters();
+  const activeSort = hasFilters ? normalizeNovitaUserSort() : 'latest';
+  const isUnfilteredTvFast = !append && novitaMediaType === 'tv' && !hasFilters;
   const params = new URLSearchParams();
   params.set('media_type', novitaMediaType);
   params.set('page', String(targetPage));
   if (isUnfilteredTvFast) params.set('fast', '1');
+  if (hasFilters && activeSort && activeSort !== 'latest') params.set('sort_by', activeSort);
   if (novitaSelectedGenres.size > 0) params.set('genres', Array.from(novitaSelectedGenres).join(','));
   if (novitaYearFrom) params.set('year_from', novitaYearFrom);
   if (novitaYearTo) params.set('year_to', novitaYearTo);
@@ -3376,8 +3719,9 @@ async function loadNovita(keepScroll = false, append = false) {
   } else {
     novitaPage = 1;
     novitaHasMore = false;
+    novitaDistChecking = false;
     const boxHtml = renderNovitaFilterBoxHtml();
-    const loadingMsg = hasActiveNovitaFilters()
+    const loadingMsg = hasFilters
       ? 'Ricerca titoli filtrati su TMDB...'
       : (isUnfilteredTvFast ? 'Caricamento prime Serie TV da TMDB...' : 'Caricamento delle ultime 60 novità da TMDB...');
     resultsEl.innerHTML = boxHtml + `<div class="empty-msg">${loadingMsg}</div>`;
@@ -3401,7 +3745,7 @@ async function loadNovita(keepScroll = false, append = false) {
       novitaGenresByType[novitaMediaType] = data.genres;
       novitaGenresList = data.genres;
     }
-    novitaMode = data.mode || (hasActiveNovitaFilters() ? 'filtered' : 'latest60');
+    novitaMode = data.mode || (hasFilters ? 'filtered' : 'latest60');
     novitaSortBy = data.sort_by || '';
     novitaPage = Number(data.page || targetPage);
     novitaTotalPages = Number(data.total_pages || 1);
@@ -3411,12 +3755,25 @@ async function loadNovita(keepScroll = false, append = false) {
     const newItems = Array.isArray(data.items) ? data.items : [];
     const combined = append ? novitaLastItems.concat(newItems) : newItems;
     novitaLoadingMore = false;
-    renderNovitaView(combined, isUnfilteredTvFast ? { skipAutoHydrate: true } : {});
+
+    if (novitaMediaType === 'tv' && (activeSort === 'seasons' || activeSort === 'episodes')) {
+      sortNovitaItemsByMetric(combined, activeSort);
+    }
+
+    renderNovitaView(combined, { skipAutoHydrate: true });
     if (!keepScroll && !append) window.scrollTo({ top: 0, behavior: 'smooth' });
 
+    const missingIds = Array.isArray(data.missing_summary_ids) ? data.missing_summary_ids : [];
     if (isUnfilteredTvFast) {
-      const missingIds = Array.isArray(data.missing_summary_ids) ? data.missing_summary_ids : [];
       hydrateAndLoadMoreNovitaTv(reqId, missingIds, novitaHasMore, novitaTotalPages);
+    } else if (novitaMediaType === 'tv') {
+      hydrateNovitaTvFilteredSummaries(reqId, missingIds, (activeSort === 'seasons' || activeSort === 'episodes') ? activeSort : '');
+    } else if (novitaMediaType === 'movie' && missingIds.length > 0) {
+      hydrateNovitaMovieSummaries(reqId, missingIds);
+    }
+
+    if (novitaDistribution !== 'both') {
+      applyNovitaDistributionOnLoadedItems();
     }
   } catch (err) {
     novitaLoadingMore = false;
@@ -4878,7 +5235,7 @@ function renderExtraItProvidersGridHtml() {
       return `<div style="font-size:0.78rem;color:#64748b;">Caricamento elenco provider TMDB IT...</div>`;
     }
     if (!String(appSettings.tmdb_api_key || '').trim()) {
-      return `<div style="font-size:0.78rem;color:#64748b;">Configura una API Key TMDB in <strong>Gestione database</strong> per caricare tutti i provider italiani.</div>`;
+      return '';
     }
     return `<div style="font-size:0.78rem;color:#64748b;">Nessun provider aggiuntivo disponibile dal catalogo TMDB IT.</div>`;
   }
@@ -4921,7 +5278,7 @@ function renderForeignProvidersSectionHtml() {
 
   let adderHtml = '';
   if (!String(appSettings.tmdb_api_key || '').trim()) {
-    adderHtml = `<div style="font-size:0.78rem;color:#64748b;margin-top:8px;">Configura una API Key TMDB in <strong>Gestione database</strong> per aggiungere piattaforme estere (non IT).</div>`;
+    adderHtml = '';
   } else if (tmdbProvidersCatalogLoading && !catalogForeign.length) {
     adderHtml = `<div style="font-size:0.78rem;color:#64748b;margin-top:8px;">Caricamento catalogo piattaforme estere TMDB...</div>`;
   } else if (availableOptions.length) {
@@ -5133,6 +5490,7 @@ function renderStreamingSettingsPanelHtml() {
             </div>
             <div id="cfgExtraItProvidersContainer">${renderExtraItProvidersGridHtml()}</div>
             <div id="cfgForeignProvidersContainer">${renderForeignProvidersSectionHtml()}</div>
+            ${String(appSettings.tmdb_api_key || '').trim() ? '' : `<div style="font-size:0.78rem;color:#64748b;margin-top:8px;">Configura una API Key TMDB in <strong>Gestione database</strong> per caricare tutti i provider italiani e le piattaforme estere (non IT).</div>`}
           </div>
         </details>
       </div>
@@ -5409,9 +5767,12 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
   } else if (activeSettingsTab === 'info') {
     tabBody = `
       <div class="sub-panel" style="background:#fdf8eb;border:1.5px solid var(--ink-teal-border);user-select:text;-webkit-user-select:text;">
-        <h3 style="color:var(--accent-primary);letter-spacing:0.04em;margin-top:0;">${escHtml(currentAppDisplayName.toUpperCase())}${isBetaApp ? ' <span class="beta-badge" style="font-size:0.72rem;transform:none;vertical-align:middle;">β BETA</span>' : ''}</h3>
-        <p style="font-size:0.95rem;line-height:1.6;color:var(--ink-teal-dark);margin:0;">
+        <div class="brand" style="font-size:2.85rem;margin:0 0 12px;">${escHtml(currentAppDisplayName)}${isBetaApp ? ' <span class="beta-badge" style="font-size:0.72rem;transform:none;vertical-align:middle;">β BETA</span>' : ''}</div>
+        <p style="font-size:0.95rem;line-height:1.6;color:var(--ink-teal-dark);margin:0 0 12px;">
           Questo è un programma amatoriale per un circolo ristrettissimo di amici e appassionati. Non funziona bene, è improvvisato, il Mereghetti è quello del 2011 perchè è quello che abbiamo, ed è stata fatta una scansione e un OCR da 4 soldi. Questo è quanto.
+        </p>
+        <p style="font-size:0.95rem;line-height:1.6;color:var(--ink-teal-dark);margin:0;">
+          <strong>Attenzione Internet Archive:</strong> il database di Archive è caotico e confuso, funziona molto bene con titoli di film vecchi (tipo anni '30) ma sulle cose recenti gli utenti di Internet Archive hanno caricato video improbabili catalogandoli come titoli di film noti... immaginate le conseguenze.
         </p>
       </div>
     `;
@@ -5419,9 +5780,6 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
     tabBody = `
       <div class="sub-panel">
         <h3>Aggiornamenti ${escHtml(currentAppDisplayName)} (v${escHtml(currentAppVersion)})</h3>
-        <p style="font-size:0.86rem;color:#475569;margin:0 0 10px;">
-          Controllo automatico all'avvio tramite GitHub Releases${isBetaApp ? ' (canale <strong>Beta</strong> indipendente dalla stabile)' : ''} (aggiorna solo i binari, preservando <code>mereghetti_full.db</code>).
-        </p>
         <p style="font-size:0.9rem;margin:0 0 10px;"><strong>Ultimo stato:</strong> <span id="updateCheckStatus">${updStatusText}</span></p>
         ${sslDiagText}
         <button type="button" class="btn-std" onclick="manualCheckUpdates()">Controlla ora</button>

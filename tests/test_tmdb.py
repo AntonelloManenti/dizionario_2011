@@ -292,9 +292,9 @@ class TestTmdbSearch(unittest.TestCase):
         self.assertEqual(res_flt["total_pages"], 22)
         self.assertTrue(res_flt["has_more"])
         p0 = seen_params[0]
-        self.assertEqual(p0["sort_by"], "popularity.desc")
+        self.assertEqual(p0["sort_by"], "primary_release_date.desc")
         self.assertEqual(p0["primary_release_year"], 2024)
-        self.assertEqual(p0["with_genres"], "18,28")
+        self.assertEqual(p0["with_genres"], "18|28")
         self.assertEqual(p0["vote_average.gte"], 6.0)
         self.assertEqual(p0["vote_average.lte"], 9.0)
         self.assertEqual(p0["with_origin_country"], "IT|US")
@@ -309,7 +309,7 @@ class TestTmdbSearch(unittest.TestCase):
         self.assertTrue(res_tv["ok"])
         self.assertIn("/discover/tv", seen_paths)
         self.assertEqual(seen_params[0]["first_air_date_year"], 2024)
-        self.assertEqual(seen_params[0]["sort_by"], "popularity.desc")
+        self.assertEqual(seen_params[0]["sort_by"], "first_air_date.desc")
         self.assertEqual(res_tv["items"][0]["media_type"], "tv")
 
         # 4) Decade pill: 1990s (movie) & pre-1970 (tv)
@@ -320,7 +320,7 @@ class TestTmdbSearch(unittest.TestCase):
             discover_latest_tmdb_movies("fake-key", filters={"media_type": "movie", "decade": "1990s"})
         self.assertEqual(seen_params[0]["primary_release_date.gte"], "1990-01-01")
         self.assertEqual(seen_params[0]["primary_release_date.lte"], "1999-12-31")
-        self.assertEqual(seen_params[0]["sort_by"], "popularity.desc")
+        self.assertEqual(seen_params[0]["sort_by"], "primary_release_date.desc")
 
         seen_params.clear()
         from app.tmdb import _TV_DETAIL_CACHE, get_tmdb_tv_detail
@@ -329,7 +329,7 @@ class TestTmdbSearch(unittest.TestCase):
             discover_latest_tmdb_movies("fake-key", filters={"media_type": "tv", "decade": "pre-1970"})
         self.assertNotIn("first_air_date.gte", seen_params[0])
         self.assertEqual(seen_params[0]["first_air_date.lte"], "1969-12-31")
-        self.assertEqual(seen_params[0]["sort_by"], "popularity.desc")
+        self.assertEqual(seen_params[0]["sort_by"], "first_air_date.desc")
 
         # 5) Free range Da/A: only Da, exact same year, and range on TV
         seen_params.clear()
@@ -338,7 +338,7 @@ class TestTmdbSearch(unittest.TestCase):
         with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
             discover_latest_tmdb_movies("fake-key", filters={"media_type": "movie", "year_from": "1954"})
         self.assertEqual(seen_params[0]["primary_release_date.gte"], "1954-01-01")
-        self.assertEqual(seen_params[0]["sort_by"], "popularity.desc")
+        self.assertEqual(seen_params[0]["sort_by"], "primary_release_date.desc")
 
         seen_params.clear()
         from app.tmdb import _TV_DETAIL_CACHE, get_tmdb_tv_detail
@@ -346,7 +346,7 @@ class TestTmdbSearch(unittest.TestCase):
         with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
             discover_latest_tmdb_movies("fake-key", filters={"media_type": "movie", "year_from": "1976", "year_to": "1976"})
         self.assertEqual(seen_params[0]["primary_release_year"], 1976)
-        self.assertEqual(seen_params[0]["sort_by"], "popularity.desc")
+        self.assertEqual(seen_params[0]["sort_by"], "primary_release_date.desc")
 
         seen_params.clear()
         from app.tmdb import _TV_DETAIL_CACHE, get_tmdb_tv_detail
@@ -355,7 +355,7 @@ class TestTmdbSearch(unittest.TestCase):
             discover_latest_tmdb_movies("fake-key", filters={"media_type": "tv", "year_from": "1985", "year_to": "1980"})
         self.assertEqual(seen_params[0]["first_air_date.gte"], "1980-01-01")
         self.assertEqual(seen_params[0]["first_air_date.lte"], "1985-12-31")
-        self.assertEqual(seen_params[0]["sort_by"], "popularity.desc")
+        self.assertEqual(seen_params[0]["sort_by"], "first_air_date.desc")
 
     def test_pick_best_trailer_priority_and_hd_poster(self) -> None:
         from app.tmdb import _pick_best_trailer, get_tmdb_movie_detail, get_tmdb_tv_detail
@@ -679,7 +679,7 @@ class TestTmdbSearch(unittest.TestCase):
                     self.assertEqual(set(parsed.keys()), {"101", "102"})
                     self.assertEqual(
                         set(parsed["101"].keys()),
-                        {"stagioni", "episodi", "seasons", "last_episode_air_date", "popularity", "updated_at"},
+                        {"stagioni", "episodi", "seasons", "last_episode_air_date", "durata_min", "popularity", "updated_at"},
                     )
 
                     # 3) Simulate restart: clear in-memory summary cache and reload from disk
