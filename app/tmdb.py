@@ -1732,3 +1732,109 @@ def get_tmdb_watch_providers_it(
         return {"ok": False, "error": f"Errore TMDB (HTTP {exc.status}).", "it": {}, "results": {}}
     except Exception as exc:
         return {"ok": False, "error": str(exc), "it": {}, "results": {}}
+
+
+_PROVIDERS_CATALOG_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_PROVIDERS_CATALOG_TTL_SEC: float = 12 * 3600.0
+
+
+def get_tmdb_watch_providers_catalog(
+    api_key: str = "",
+    *,
+    region: str = "IT",
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    """Fetch and merge TMDB watch/providers catalogs for movie and tv (IT + global non-IT)."""
+    key = (api_key or "").strip()
+    if not key:
+        return {
+            "ok": False,
+            "missing_key": True,
+            "error": "API Key TMDB non configurata.",
+            "it_providers": [],
+            "foreign_providers": [],
+        }
+    reg = str(region or "IT").strip().upper() or "IT"
+    cache_key = f"{reg}|catalog"
+    now = time.monotonic()
+    if not force_refresh and cache_key in _PROVIDERS_CATALOG_CACHE:
+        ts, cached = _PROVIDERS_CATALOG_CACHE[cache_key]
+        if (now - ts) < _PROVIDERS_CATALOG_TTL_SEC:
+            return cached
+
+    def _fetch_list(mtype: str, watch_region: str | None) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {"api_key": key, "language": "it-IT"}
+        if watch_region:
+            params["watch_region"] = watch_region
+        url = f"{TMDB_API_BASE}/watch/providers/{mtype}?{urllib.parse.urlencode(params)}"
+        data = _http_get_json(url, timeout=8.0)
+        res = data.get("results") if isinstance(data, dict) else None
+        return res if isinstance(res, list) else []
+
+    try:
+        it_by_id: dict[int, dict[str, Any]] = {}
+        for mtype in ("movie", "tv"):
+            for entry in _fetch_list(mtype, reg):
+                if not isinstance(entry, dict):
+                    continue
+                pid = entry.get("provider_id")
+                pname = str(entry.get("provider_name") or "").strip()
+                if not isinstance(pid, int) or not pname:
+                    continue
+                prio = entry.get("display_priority")
+                prio_val = int(prio) if isinstance(prio, (int, float)) else 9999
+                if pid not in it_by_id:
+                    it_by_id[pid] = {
+                        "provider_id": pid,
+                        "provider_name": pname,
+                        "display_priority": prio_val,
+                    }
+                elif prio_val < it_by_id[pid]["display_priority"]:
+                    it_by_id[pid]["display_priority"] = prio_val
+
+        global_by_id: dict[int, dict[str, Any]] = {}
+        for mtype in ("movie", "tv"):
+            for entry in _fetch_list(mtype, None):
+                if not isinstance(entry, dict):
+                    continue
+                pid = entry.get("provider_id")
+                pname = str(entry.get("provider_name") or "").strip()
+                if not isinstance(pid, int) or not pname:
+                    continue
+                if pid in it_by_id:
+                    continue
+                prio = entry.get("display_priority")
+                prio_val = int(prio) if isinstance(prio, (int, float)) else 9999
+                if pid not in global_by_id:
+                    global_by_id[pid] = {
+                        "provider_id": pid,
+                        "provider_name": pname,
+                        "display_priority": prio_val,
+                    }
+                elif prio_val < global_by_id[pid]["display_priority"]:
+                    global_by_id[pid]["display_priority"] = prio_val
+
+        it_list = sorted(it_by_id.values(), key=lambda x: (x["display_priority"], x["provider_name"].lower()))
+        foreign_list = sorted(global_by_id.values(), key=lambda x: (x["display_priority"], x["provider_name"].lower()))
+        payload = {
+            "ok": True,
+            "region": reg,
+            "it_providers": it_list,
+            "foreign_providers": foreign_list,
+        }
+        _PROVIDERS_CATALOG_CACHE[cache_key] = (now, payload)
+        return payload
+    except WikiHttpError as exc:
+        return {
+            "ok": False,
+            "error": f"Errore TMDB (HTTP {exc.status}).",
+            "it_providers": [],
+            "foreign_providers": [],
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "error": str(exc),
+            "it_providers": [],
+            "foreign_providers": [],
+        }

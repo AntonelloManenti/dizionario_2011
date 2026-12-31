@@ -16,7 +16,13 @@ from pathlib import Path
 from typing import Any
 
 from app import __version__
-from app.config import get_ssl_context, get_ssl_diagnostics, get_user_data_dir, get_user_db_path
+from app.config import (
+    IS_BETA,
+    get_ssl_context,
+    get_ssl_diagnostics,
+    get_user_data_dir,
+    get_user_db_path,
+)
 
 DEFAULT_REPO = os.environ.get("DIZIONARIO_GITHUB_REPO", "AntonelloManenti/dizionario_2011")
 
@@ -55,44 +61,97 @@ def get_platform_key() -> str:
     return f"{sys.platform}-unknown"
 
 
-def get_manifest_url(repo: str = DEFAULT_REPO) -> str:
-    """Return the latest.json URL on GitHub Releases."""
+def get_manifest_url(repo: str = DEFAULT_REPO, *, is_beta: bool | None = None) -> str:
+    """Return the latest.json (stable) or latest-beta.json (beta) URL on GitHub Releases."""
+    beta_mode = IS_BETA if is_beta is None else is_beta
     override = os.environ.get("DIZIONARIO_UPDATE_URL")
     if override:
         return override
     if "<owner>" in repo:
         return ""
+    if beta_mode:
+        return f"https://api.github.com/repos/{repo}/releases?per_page=15"
     return f"https://github.com/{repo}/releases/latest/download/latest.json"
+
+
+def _fetch_beta_manifest(releases_api_url: str, current_version: str, timeout: float) -> dict[str, Any]:
+    """Fetch latest-beta.json from the most recent GitHub pre-release."""
+    req = urllib.request.Request(
+        releases_api_url,
+        headers={
+            "User-Agent": f"Mestolo2011Beta/{current_version}",
+            "Accept": "application/vnd.github+json",
+        },
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:
+        releases = json.loads(resp.read().decode("utf-8"))
+    if not isinstance(releases, list):
+        return {}
+    for rel in releases:
+        if not isinstance(rel, dict) or not rel.get("prerelease") or rel.get("draft"):
+            continue
+        assets = rel.get("assets") or []
+        for asset in assets:
+            if isinstance(asset, dict) and asset.get("name") == "latest-beta.json":
+                dl_url = str(asset.get("browser_download_url") or "").strip()
+                if not dl_url:
+                    continue
+                m_req = urllib.request.Request(
+                    dl_url,
+                    headers={"User-Agent": f"Mestolo2011Beta/{current_version}", "Accept": "application/json"},
+                    method="GET",
+                )
+                with urllib.request.urlopen(m_req, timeout=timeout, context=get_ssl_context()) as m_resp:
+                    manifest = json.loads(m_resp.read().decode("utf-8"))
+                    return manifest if isinstance(manifest, dict) else {}
+    return {}
 
 
 def check_for_updates(
     repo: str = DEFAULT_REPO,
     current_version: str = __version__,
     timeout: float = 6.0,
+    *,
+    is_beta: bool | None = None,
 ) -> dict[str, Any]:
-    """Fetch latest.json from GitHub Releases and compare against current_version."""
-    url = get_manifest_url(repo)
+    """Fetch update manifest from GitHub Releases and compare against current_version."""
+    beta_mode = ("-beta" in current_version.lower()) if is_beta is None else is_beta
+    url = get_manifest_url(repo, is_beta=beta_mode)
     if not url:
         return {
             "ok": False,
             "update_available": False,
             "current_version": current_version,
+            "channel": "beta" if beta_mode else "stable",
             "message": "Repository GitHub non configurata per gli aggiornamenti.",
         }
 
     try:
-        req = urllib.request.Request(
-            url,
-            headers={"User-Agent": f"Mestolo2011/{current_version}", "Accept": "application/json"},
-            method="GET",
-        )
-        with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:
-            manifest = json.loads(resp.read().decode("utf-8"))
+        if beta_mode and "api.github.com/repos/" in url and "/releases" in url:
+            manifest = _fetch_beta_manifest(url, current_version, timeout)
+            if not manifest:
+                return {
+                    "ok": True,
+                    "update_available": False,
+                    "current_version": current_version,
+                    "channel": "beta",
+                    "message": "Nessuna release beta disponibile al momento.",
+                }
+        else:
+            req = urllib.request.Request(
+                url,
+                headers={"User-Agent": f"Mestolo2011/{current_version}", "Accept": "application/json"},
+                method="GET",
+            )
+            with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:
+                manifest = json.loads(resp.read().decode("utf-8"))
     except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
         return {
             "ok": False,
             "update_available": False,
             "current_version": current_version,
+            "channel": "beta" if beta_mode else "stable",
             "ssl_info": get_ssl_diagnostics(),
             "message": f"Impossibile verificare aggiornamenti: {exc}",
         }
@@ -103,7 +162,8 @@ def check_for_updates(
             "ok": False,
             "update_available": False,
             "current_version": current_version,
-            "message": "Manifest latest.json non valido.",
+            "channel": "beta" if beta_mode else "stable",
+            "message": "Manifest di aggiornamento non valido.",
         }
 
     plat_key = get_platform_key()
@@ -114,7 +174,8 @@ def check_for_updates(
             "update_available": False,
             "current_version": current_version,
             "latest_version": remote_ver,
-            "message": "L'app è già aggiornata all'ultima versione.",
+            "channel": "beta" if beta_mode else "stable",
+            "message": "L'app è già aggiornata all'ultima versione" + (" beta." if beta_mode else "."),
         }
 
     return {
@@ -122,6 +183,7 @@ def check_for_updates(
         "update_available": True,
         "current_version": current_version,
         "latest_version": remote_ver,
+        "channel": "beta" if beta_mode else "stable",
         "notes": manifest.get("notes", ""),
         "download_url": plat_info.get("url", ""),
         "sha256": plat_info.get("sha256", ""),
@@ -494,11 +556,17 @@ def uninstall_app(*, keep_db: bool = False) -> dict[str, Any]:
     cleanup_user_data(keep_db=keep_db)
 
     if sys.platform == "win32":
-        candidates = [
-            Path(sys.executable).resolve().parent / "unins000.exe",
-            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Mestolo 2011" / "unins000.exe",
-            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Il Mestolo 2011" / "unins000.exe",
-        ]
+        if IS_BETA:
+            candidates = [
+                Path(sys.executable).resolve().parent / "unins000.exe",
+                Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Mestolo 2011 Beta" / "unins000.exe",
+            ]
+        else:
+            candidates = [
+                Path(sys.executable).resolve().parent / "unins000.exe",
+                Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Mestolo 2011" / "unins000.exe",
+                Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Il Mestolo 2011" / "unins000.exe",
+            ]
         uninstaller = next((p for p in candidates if p.is_file()), None)
         if uninstaller:
             subprocess.Popen(

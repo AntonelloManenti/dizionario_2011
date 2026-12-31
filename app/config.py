@@ -9,7 +9,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
-APP_NAME = "dizionario_2011"
+from app import __version__
+
+IS_BETA = "-beta" in __version__.lower()
+APP_CHANNEL = "beta" if IS_BETA else "stable"
+APP_DISPLAY_NAME = "Mestolo 2011 Beta" if IS_BETA else "Mestolo 2011"
+APP_NAME = "dizionario_2011_beta" if IS_BETA else "dizionario_2011"
 DB_FILENAME = "mereghetti_full.db"
 
 
@@ -64,32 +69,46 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "imdb_stale_dismissed_until": "",
     "streaming_hub_url": "https://www.streaming-community.meme/",
     "streaming_channels_url": "https://raw.githubusercontent.com/Stream4me/addon/master/channels.json",
+    "streaming_channels_last_updated": "",
     "streaming_fallback_enabled": True,
     "streaming_raiplay_enabled": True,
     "streaming_archive_enabled": True,
-    "streaming_arte_enabled": True,
+    "streaming_arte_enabled": False,
+    "streaming_youtube_enabled": False,
     "streaming_free_official": {
         "raiplay": True,
-        "mediaset_infinity": True,
-        "pluto_tv": True,
-        "rakuten_tv": True,
-        "chili": True,
-        "plex": True,
+        "mediaset_infinity": False,
+        "pluto_tv": False,
+        "rakuten_tv": False,
+        "chili": False,
+        "plex": False,
     },
     "streaming_fallback_domains": {},
-    "streaming_domain_order": [],
-    "streaming_enabled_domains": {},
+    "streaming_domain_order": [
+        "streamingcommunity",
+        "cineblog001",
+        "ilgeniodellostreaming_cam",
+        "altadefinizione01",
+    ],
+    "streaming_enabled_domains": {
+        "streamingcommunity": True,
+        "cineblog001": True,
+        "ilgeniodellostreaming_cam": True,
+        "altadefinizione01": True,
+    },
     "streaming_paid_subscriptions": {
         "netflix": True,
         "prime_video": True,
         "disney_plus": True,
         "now_sky": True,
         "apple_tv_plus": True,
-        "paramount_plus": True,
-        "crunchyroll": True,
-        "mubi": True,
-        "infinity_plus": True,
+        "paramount_plus": False,
+        "crunchyroll": False,
+        "mubi": False,
+        "infinity_plus": False,
     },
+    "streaming_tmdb_it_providers": [],
+    "streaming_foreign_providers": [],
     "streaming_sources": [
         {
             "id": "streamingcommunity",

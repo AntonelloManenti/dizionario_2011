@@ -8,6 +8,7 @@ const API_ENDPOINTS = Object.freeze({
   tmdbNovita: '/api/tmdb/novita',
   tmdbRecommendations: '/api/tmdb/recommendations',
   tmdbGenres: '/api/tmdb/genres',
+  tmdbWatchProvidersCatalog: '/api/tmdb/watch-providers-catalog',
   tmdbMovie: '/api/tmdb/movie',
   tmdbTv: '/api/tmdb/tv',
   tmdbTvSummaries: '/api/tmdb/tv-summaries',
@@ -49,6 +50,8 @@ let currentItemsMap = {};
 let activeKey = null;
 let lastQuery = '';
 let currentAppVersion = '0.1.0';
+let isBetaApp = false;
+let currentAppDisplayName = 'Mestolo 2011';
 let lastUpdateCheck = null;
 let activeSettingsTab = 'updates';
 let ignoreBackdropClickUntil = 0;
@@ -58,15 +61,24 @@ let appSettings = {
   omdb_api_key: '',
   youtube_api_key: '',
   allow_ai_web_search: false,
+  streaming_channels_last_updated: '',
+  streaming_domain_order: ['streamingcommunity', 'cineblog001', 'ilgeniodellostreaming_cam', 'altadefinizione01'],
+  streaming_enabled_domains: {
+    streamingcommunity: true,
+    cineblog001: true,
+    ilgeniodellostreaming_cam: true,
+    altadefinizione01: true,
+  },
   streaming_archive_enabled: true,
-  streaming_arte_enabled: true,
+  streaming_arte_enabled: false,
+  streaming_youtube_enabled: false,
   streaming_free_official: {
     raiplay: true,
-    mediaset_infinity: true,
-    pluto_tv: true,
-    rakuten_tv: true,
-    chili: true,
-    plex: true,
+    mediaset_infinity: false,
+    pluto_tv: false,
+    rakuten_tv: false,
+    chili: false,
+    plex: false,
   },
   streaming_paid_subscriptions: {
     netflix: true,
@@ -74,11 +86,13 @@ let appSettings = {
     disney_plus: true,
     now_sky: true,
     apple_tv_plus: true,
-    paramount_plus: true,
-    crunchyroll: true,
-    mubi: true,
-    infinity_plus: true,
+    paramount_plus: false,
+    crunchyroll: false,
+    mubi: false,
+    infinity_plus: false,
   },
+  streaming_tmdb_it_providers: [],
+  streaming_foreign_providers: [],
 };
 let lastImdbSyncMessage = '';
 let settingsLoadedFromServer = false;
@@ -420,12 +434,43 @@ const SUPPORTED_STREAMING_KEYS = new Set([
   'arte_tv',
 ]);
 
+function getExtraItProvidersList() {
+  return Array.isArray(appSettings.streaming_tmdb_it_providers)
+    ? appSettings.streaming_tmdb_it_providers.filter(p => p && typeof p.provider_id === 'number' && String(p.provider_name || '').trim())
+    : [];
+}
+
+function getForeignProvidersList() {
+  return Array.isArray(appSettings.streaming_foreign_providers)
+    ? appSettings.streaming_foreign_providers.filter(p => p && typeof p.provider_id === 'number' && String(p.provider_name || '').trim())
+    : [];
+}
+
+function isAllowedStreamingBadgeKey(key) {
+  const k = String(key || '').trim();
+  if (!k) return false;
+  if (SUPPORTED_STREAMING_KEYS.has(k)) return true;
+  if (k.startsWith('tmdb_it_')) {
+    const pid = Number(k.slice('tmdb_it_'.length));
+    return Number.isInteger(pid) && getExtraItProvidersList().some(p => p.provider_id === pid);
+  }
+  if (k.startsWith('tmdb_foreign_')) {
+    const pid = Number(k.slice('tmdb_foreign_'.length));
+    return Number.isInteger(pid) && getForeignProvidersList().some(p => p.provider_id === pid);
+  }
+  return false;
+}
+
 function isStreamingPlatformEnabled(key) {
   const k = String(key || '').trim();
-  if (!SUPPORTED_STREAMING_KEYS.has(k)) return false;
-  if (k === 'youtube') return Boolean(String(appSettings.youtube_api_key || '').trim());
+  if (!isAllowedStreamingBadgeKey(k)) return false;
+  if (k.startsWith('tmdb_it_') || k.startsWith('tmdb_foreign_')) return true;
+  if (k === 'youtube') {
+    const hasKey = Boolean(String(appSettings.youtube_api_key || '').trim());
+    return hasKey && appSettings.streaming_youtube_enabled === true;
+  }
   if (k === 'internet_archive') return appSettings.streaming_archive_enabled !== false;
-  if (k === 'arte_tv') return appSettings.streaming_arte_enabled !== false;
+  if (k === 'arte_tv') return appSettings.streaming_arte_enabled === true;
   if (OFFICIAL_FREE_PLATFORMS.some(s => s.key === k)) {
     if (k === 'raiplay' && appSettings.streaming_raiplay_enabled === false) return false;
     const freeMap = (appSettings.streaming_free_official && typeof appSettings.streaming_free_official === 'object')
@@ -536,7 +581,9 @@ function normalizeBadgeTitle(raw) {
 }
 
 function getEnabledAutoServicesSignature() {
-  return 'all-supported-v2';
+  const itIds = getExtraItProvidersList().map(p => p.provider_id).sort((a, b) => a - b).join(',');
+  const frIds = getForeignProvidersList().map(p => p.provider_id).sort((a, b) => a - b).join(',');
+  return `all-v3|it:${itIds}|fr:${frIds}`;
 }
 
 function getStreamingBadgeCacheKeys(norm, sig) {
@@ -646,7 +693,7 @@ function renderAutoBadgeLinksHtml(cacheEntry, isCard = false, itemKey = '') {
     : (cacheEntry || { available: [], foreign_availability: [] });
   const rawList = Array.isArray(entry.available) ? entry.available : [];
   // Strict whitelist + opt-out filtering at render time (no re-fetching required)
-  const list = rawList.filter(b => b && SUPPORTED_STREAMING_KEYS.has(String(b.key || '')) && isStreamingPlatformEnabled(b.key));
+  const list = rawList.filter(b => b && isAllowedStreamingBadgeKey(String(b.key || '')) && isStreamingPlatformEnabled(b.key));
   const foreignList = Array.isArray(entry.foreign_availability) ? entry.foreign_availability : [];
 
   if (!list.length) {
@@ -909,8 +956,10 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
     ? ' style="margin:6px 0 0;padding:6px 10px;font-size:0.78rem;flex-wrap:wrap;"'
     : '';
   const origLabel = btn ? btn.textContent : 'Vedi in streaming free';
+  const activeFreeOrder = getStreamingFreeOrder(getDynamicFallbackDomainsObject(), getStreamingFreeEnabledMap());
+  const firstActiveLabel = activeFreeOrder.length ? formatStreamSourceLabel(activeFreeOrder[0]) : 'StreamingCommunity';
   const setSearching = (msg) => {
-    const label = msg || 'Controllo StreamingCommunity...';
+    const label = msg || `Controllo ${firstActiveLabel}...`;
     if (btn && btn.isConnected) {
       btn.disabled = true;
       btn.textContent = label;
@@ -920,7 +969,7 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
       slot.innerHTML = `<div class="streaming-status-box is-loading"${compactStyle}><span>${escHtml(label)}</span></div>`;
     }
   };
-  setSearching('Controllo StreamingCommunity...');
+  setSearching(`Controllo ${firstActiveLabel}...`);
 
   try {
     const resp = await fetch(API_ENDPOINTS.streamingOpen || '/api/streaming/open', {
@@ -978,6 +1027,13 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
     if (!res) {
       throw new Error('Risposta vuota dal server');
     }
+    if (res.channels_updated_at) {
+      appSettings.streaming_channels_last_updated = String(res.channels_updated_at);
+      const tsEl = document.getElementById('cfgStreamJsonLastUpdated');
+      if (tsEl) {
+        tsEl.textContent = `Ultimo aggiornamento: ${formatStreamingJsonUpdated(appSettings.streaming_channels_last_updated)}`;
+      }
+    }
     const targetUrl = (res.ok && (res.open_url || res.search_url)) ? (res.open_url || res.search_url) : '';
     const failedList = (Array.isArray(res.skipped) && res.skipped.length)
       ? res.skipped
@@ -1001,7 +1057,7 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
     slot.innerHTML = `
       <div class="streaming-status-box is-offline"${compactStyle}>
         <div class="streaming-status-content">
-          <div><strong>Nessun sito free raggiungibile al momento</strong></div>
+          <div><strong>Servizi streaming free al momento non raggiungibili</strong></div>
           ${reportHtml}
         </div>
       </div>
@@ -1012,7 +1068,7 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
     slot.innerHTML = `
       <div class="streaming-status-box is-offline"${compactStyle}>
         <div class="streaming-status-content">
-          <div><strong>Nessun sito free raggiungibile al momento</strong></div>
+          <div><strong>Servizi streaming free al momento non raggiungibili</strong></div>
           <div class="streaming-attempts-box">Errore di rete durante la verifica</div>
         </div>
       </div>
@@ -4189,6 +4245,33 @@ function formatImdbLastUpdated(isoStr) {
   return `${datePart} alle ${timePart}`;
 }
 
+const EYE_ICON_SHOW_SVG = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>';
+const EYE_ICON_HIDE_SVG = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>';
+
+window.toggleApiKeyVisibility = function(inputId, btn) {
+  const inp = document.getElementById(inputId);
+  if (!inp) return;
+  const showing = inp.type === 'text';
+  inp.type = showing ? 'password' : 'text';
+  if (btn) {
+    const nextVisible = !showing;
+    btn.setAttribute('data-visible', nextVisible ? 'true' : 'false');
+    const lbl = nextVisible ? 'Nascondi API Key' : 'Mostra API Key';
+    btn.setAttribute('aria-label', lbl);
+    btn.setAttribute('title', lbl);
+    btn.innerHTML = nextVisible ? EYE_ICON_HIDE_SVG : EYE_ICON_SHOW_SVG;
+  }
+};
+
+function renderApiKeyInputWithEyeHtml(inputId, value, placeholderText, onInputAttr = '') {
+  return `
+    <div class="api-key-input-wrap">
+      <input id="${inputId}" type="password" value="${escHtml(value || '')}" placeholder="${escHtml(placeholderText)}"${onInputAttr ? ` oninput="${onInputAttr}"` : ''} />
+      <button type="button" class="btn-toggle-eye" data-visible="false" aria-label="Mostra API Key" title="Mostra API Key" onclick="toggleApiKeyVisibility('${escHtml(inputId)}', this)">${EYE_ICON_SHOW_SVG}</button>
+    </div>
+  `;
+}
+
 function getApiKeyMeta(kind) {
   if (kind === 'tmdb') {
     return { title: 'TMDB', keyField: 'tmdb_api_key', settingsInputId: 'setTmdb' };
@@ -4267,15 +4350,16 @@ function renderApiKeyCardHtml(kind, context = 'settings') {
     ? `<button type="button" id="${saveBtnId}" class="btn-save" style="display:none;" onclick="saveApiKeyFromCard('${kind}', '${inputId}', '${context}')">Aggiorna chiave ${title}</button>`
     : `<button type="button" id="${saveBtnId}" class="btn-save" onclick="saveApiKeyFromCard('${kind}', '${inputId}', '${context}')">Salva chiave ${title}</button>`;
 
+  const panelCls = context === 'streaming' ? 'sub-panel streaming-nested-card' : 'sub-panel';
   return `
-    <div class="sub-panel">
+    <div class="${panelCls}">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
         <h3 style="margin:0;">${title}</h3>
         <span class="role-badge ${currentKey ? 'role-ok' : ''}">${currentKey ? 'Chiave configurata' : 'Non configurata'}</span>
       </div>
       <div class="edit-field">
         <label for="${inputId}">${labelText}</label>
-        <input id="${inputId}" type="password" value="${escHtml(appSettings[keyField] || '')}" placeholder="${placeholderText}" oninput="onApiKeyInputChange('${kind}', '${context}', this.value)" />
+        ${renderApiKeyInputWithEyeHtml(inputId, appSettings[keyField] || '', placeholderText, `onApiKeyInputChange('${kind}', '${context}', this.value)`)}
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center;">
         ${saveBtnHtml}
@@ -4416,7 +4500,14 @@ window.startImdbSync = async function() {
 
 const DEFAULT_STREAMING_HUB_URL = 'https://www.streaming-community.meme/';
 const DEFAULT_STREAMING_CHANNELS_URL = 'https://raw.githubusercontent.com/Stream4me/addon/master/channels.json';
+const DEFAULT_ACTIVE_FREE_KEYS = [
+  'streamingcommunity',
+  'cineblog001',
+  'ilgeniodellostreaming_cam',
+  'altadefinizione01',
+];
 const KNOWN_STREAMING_LABELS = {
+  streamingcommunity: 'StreamingCommunity',
   cineblog001: 'Cineblog01',
   cb01: 'CB01',
   ilgeniodellostreaming_cam: 'IlGenioDelloStreaming',
@@ -4439,6 +4530,15 @@ function formatStreamSourceLabel(key) {
   const low = k.toLowerCase();
   if (KNOWN_STREAMING_LABELS[low]) return KNOWN_STREAMING_LABELS[low];
   return k.replace(/[_-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+}
+
+function formatStreamingJsonUpdated(isoStr) {
+  const raw = String(isoStr || '').trim();
+  if (!raw) return 'Mai aggiornato';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return 'Mai aggiornato';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 const EXCLUDED_FREE_JSON_TOKENS = [
@@ -4487,87 +4587,430 @@ function getDynamicFallbackDomainsObject() {
   return out;
 }
 
-function renderDynamicDomainRowsHtml(domains, enabledMap, domainOrder = null) {
-  const validEntries = Object.entries(domains || {}).filter(([k, v]) => !isExcludedFreeJsonKey(k) && String(v || '').trim());
-  if (!validEntries.length) {
-    return `<div style="font-size:0.8rem;color:#64748b;">Nessun dominio caricato dal JSON. Premi <strong>Aggiorna dal JSON ora</strong> per rilevare automaticamente tutti i siti reali.</div>`;
-  }
-  const byKey = new Map(validEntries);
-  const orderList = Array.isArray(domainOrder) && domainOrder.length
-    ? domainOrder
-    : (Array.isArray(appSettings.streaming_domain_order) ? appSettings.streaming_domain_order : []);
-  const orderedEntries = [];
-  const seen = new Set();
-  for (const k of orderList) {
-    if (byKey.has(k) && !seen.has(k)) {
-      orderedEntries.push([k, byKey.get(k)]);
-      seen.add(k);
+function getStreamingFreeEnabledMap() {
+  const raw = (appSettings.streaming_enabled_domains && typeof appSettings.streaming_enabled_domains === 'object')
+    ? appSettings.streaming_enabled_domains
+    : {};
+  const hasSaved = Object.keys(raw).length > 0;
+  const out = {};
+  if (hasSaved) {
+    for (const [k, v] of Object.entries(raw)) {
+      const key = String(k || '').trim();
+      if (!key) continue;
+      if (key !== 'streamingcommunity' && isExcludedFreeJsonKey(key)) continue;
+      out[key] = v === true;
     }
-  }
-  for (const [k, v] of validEntries) {
-    if (!seen.has(k)) {
-      orderedEntries.push([k, v]);
-      seen.add(k);
+    if (!Object.prototype.hasOwnProperty.call(out, 'streamingcommunity')) {
+      out.streamingcommunity = true;
     }
+    return out;
   }
+  for (const k of DEFAULT_ACTIVE_FREE_KEYS) {
+    out[k] = true;
+  }
+  return out;
+}
 
-  const hasSavedSelection = Boolean(enabledMap && Object.keys(enabledMap).length > 0);
-  return orderedEntries.map(([key, urlVal], idx) => {
-    const isChecked = hasSavedSelection ? enabledMap[key] === true : true;
+function getStreamingFreeOrder(domains, enabledMap) {
+  const rawOrder = Array.isArray(appSettings.streaming_domain_order) ? appSettings.streaming_domain_order : [];
+  const enabled = enabledMap || getStreamingFreeEnabledMap();
+  const ordered = [];
+  const seen = new Set();
+
+  for (const rawK of rawOrder) {
+    const k = String(rawK || '').trim();
+    if (!k || seen.has(k)) continue;
+    if (k !== 'streamingcommunity' && isExcludedFreeJsonKey(k)) continue;
+    if (enabled[k] === true) {
+      ordered.push(k);
+      seen.add(k);
+    }
+  }
+  if (enabled.streamingcommunity === true && !seen.has('streamingcommunity')) {
+    ordered.unshift('streamingcommunity');
+    seen.add('streamingcommunity');
+  }
+  for (const k of DEFAULT_ACTIVE_FREE_KEYS) {
+    if (enabled[k] === true && !seen.has(k)) {
+      ordered.push(k);
+      seen.add(k);
+    }
+  }
+  for (const k of Object.keys(enabled)) {
+    if (enabled[k] === true && !seen.has(k)) {
+      if (k === 'streamingcommunity' || !isExcludedFreeJsonKey(k)) {
+        ordered.push(k);
+        seen.add(k);
+      }
+    }
+  }
+  return ordered;
+}
+
+function renderSimplifiedActiveStreamingHtml(activeOrder) {
+  const list = Array.isArray(activeOrder) ? activeOrder : [];
+  if (!list.length) {
+    return `<div style="font-size:0.8rem;color:#64748b;">Nessun servizio streaming free attivo. Apri <strong>Opzioni avanzate</strong> per attivarne almeno uno.</div>`;
+  }
+  return list.map((key, idx) => {
     const label = formatStreamSourceLabel(key);
     const isFirst = idx === 0;
-    const isLast = idx === orderedEntries.length - 1;
+    const isLast = idx === list.length - 1;
     return `
-      <div class="streaming-domain-item" data-stream-key="${escHtml(key)}">
+      <div class="streaming-active-item" data-stream-key="${escHtml(key)}">
+        <span class="streaming-rank-pill">#${idx + 1}</span>
+        <span style="flex:1;font-size:0.85rem;font-weight:700;color:var(--ink-teal-dark);">${escHtml(label)}</span>
         <span class="streaming-move-btns">
-          <button type="button" class="btn-move-order" title="Sposta su" ${isFirst ? 'disabled' : ''} onclick="moveStreamingDomain('${escHtml(key)}', -1)">↑</button>
-          <button type="button" class="btn-move-order" title="Sposta giù" ${isLast ? 'disabled' : ''} onclick="moveStreamingDomain('${escHtml(key)}', 1)">↓</button>
+          <button type="button" class="btn-move-order" title="Sposta su" ${isFirst ? 'disabled' : ''} onclick="moveActiveStreamingService('${escHtml(key)}', -1)">↑</button>
+          <button type="button" class="btn-move-order" title="Sposta giù" ${isLast ? 'disabled' : ''} onclick="moveActiveStreamingService('${escHtml(key)}', 1)">↓</button>
         </span>
-        <label style="display:flex;align-items:center;gap:6px;min-width:155px;font-size:0.82rem;font-weight:600;color:var(--ink-teal-dark);cursor:pointer;">
-          <input type="checkbox" class="cfg-stream-dom-toggle" data-key="${escHtml(key)}" ${isChecked ? 'checked' : ''} />
-          <span>${escHtml(label)}</span>
-        </label>
-        <input type="url" class="cfg-stream-dom-url" data-key="${escHtml(key)}" value="${escHtml(urlVal)}" placeholder="https://..." style="flex:1;min-width:180px;padding:5px 9px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.8rem;background:#ffffff;color:var(--ink-teal-dark);" />
       </div>
     `;
   }).join('');
 }
 
-window.moveStreamingDomain = function(key, delta) {
-  const listEl = document.getElementById('cfgStreamDynamicList');
+function renderAdvancedDomainRowsHtml(domains, enabledMap, hubUrl) {
+  const scChecked = enabledMap.streamingcommunity === true;
+  const rows = [];
+
+  rows.push(`
+    <div class="streaming-domain-item" data-stream-key="streamingcommunity">
+      <label style="display:flex;align-items:center;gap:6px;min-width:165px;font-size:0.82rem;font-weight:700;color:var(--ink-teal-dark);cursor:pointer;">
+        <input type="checkbox" class="cfg-stream-dom-toggle" data-key="streamingcommunity" ${scChecked ? 'checked' : ''} onchange="syncSimplifiedStreamingFromAdvanced()" />
+        <span>StreamingCommunity</span>
+      </label>
+      <input id="cfgStreamHubUrl" type="url" value="${escHtml(hubUrl || DEFAULT_STREAMING_HUB_URL)}" placeholder="${escHtml(DEFAULT_STREAMING_HUB_URL)}" style="flex:1;min-width:180px;padding:5px 9px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.8rem;background:#ffffff;color:var(--ink-teal-dark);" />
+    </div>
+  `);
+
+  const mergedDomains = {};
+  for (const defKey of DEFAULT_ACTIVE_FREE_KEYS) {
+    if (defKey !== 'streamingcommunity') {
+      mergedDomains[defKey] = String((domains && domains[defKey]) || '').trim();
+    }
+  }
+  for (const [k, v] of Object.entries(domains || {})) {
+    const key = String(k || '').trim();
+    const val = String(v || '').trim();
+    if (isExcludedFreeJsonKey(key) || !val) continue;
+    mergedDomains[key] = val;
+  }
+
+  for (const [key, urlVal] of Object.entries(mergedDomains)) {
+    const isChecked = enabledMap[key] === true;
+    const label = formatStreamSourceLabel(key);
+    rows.push(`
+      <div class="streaming-domain-item" data-stream-key="${escHtml(key)}">
+        <label style="display:flex;align-items:center;gap:6px;min-width:165px;font-size:0.82rem;font-weight:600;color:var(--ink-teal-dark);cursor:pointer;">
+          <input type="checkbox" class="cfg-stream-dom-toggle" data-key="${escHtml(key)}" ${isChecked ? 'checked' : ''} onchange="syncSimplifiedStreamingFromAdvanced()" />
+          <span>${escHtml(label)}</span>
+        </label>
+        <input type="url" class="cfg-stream-dom-url" data-key="${escHtml(key)}" value="${escHtml(urlVal)}" placeholder="Scaricato automaticamente dal JSON" style="flex:1;min-width:180px;padding:5px 9px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.8rem;background:#ffffff;color:var(--ink-teal-dark);" />
+      </div>
+    `);
+  }
+
+  return rows.join('');
+}
+
+window.moveActiveStreamingService = function(key, delta) {
+  const listEl = document.getElementById('cfgStreamActiveList');
   if (!listEl) return;
-  const rows = Array.from(listEl.querySelectorAll('.streaming-domain-item'));
-  const idx = rows.findIndex(r => r.getAttribute('data-stream-key') === key);
+  const keys = Array.from(listEl.querySelectorAll('.streaming-active-item'))
+    .map(r => String(r.getAttribute('data-stream-key') || '').trim())
+    .filter(Boolean);
+  const idx = keys.indexOf(key);
   if (idx < 0) return;
   const targetIdx = idx + delta;
-  if (targetIdx < 0 || targetIdx >= rows.length) return;
-
-  const domains = {};
-  const enabledMap = {};
-  const keys = [];
-  for (const row of rows) {
-    const k = String(row.getAttribute('data-stream-key') || '').trim();
-    const urlInp = row.querySelector('.cfg-stream-dom-url');
-    const toggleInp = row.querySelector('.cfg-stream-dom-toggle');
-    domains[k] = (urlInp ? urlInp.value : '').trim();
-    enabledMap[k] = toggleInp ? Boolean(toggleInp.checked) : false;
-    keys.push(k);
-  }
+  if (targetIdx < 0 || targetIdx >= keys.length) return;
   const [moved] = keys.splice(idx, 1);
   keys.splice(targetIdx, 0, moved);
-  listEl.innerHTML = renderDynamicDomainRowsHtml(domains, enabledMap, keys);
+  listEl.innerHTML = renderSimplifiedActiveStreamingHtml(keys);
 };
+
+window.syncSimplifiedStreamingFromAdvanced = function() {
+  const activeListEl = document.getElementById('cfgStreamActiveList');
+  if (!activeListEl) return;
+  const currentOrder = Array.from(activeListEl.querySelectorAll('.streaming-active-item'))
+    .map(r => String(r.getAttribute('data-stream-key') || '').trim())
+    .filter(Boolean);
+
+  const checkedKeys = [];
+  const checkedSet = new Set();
+  document.querySelectorAll('#cfgStreamDynamicList .cfg-stream-dom-toggle').forEach(inp => {
+    const k = String(inp.getAttribute('data-key') || '').trim();
+    if (k && inp.checked) {
+      checkedKeys.push(k);
+      checkedSet.add(k);
+    }
+  });
+
+  const nextOrder = currentOrder.filter(k => checkedSet.has(k));
+  for (const k of checkedKeys) {
+    if (!nextOrder.includes(k)) {
+      nextOrder.push(k);
+    }
+  }
+  activeListEl.innerHTML = renderSimplifiedActiveStreamingHtml(nextOrder);
+};
+
+let tmdbProvidersCatalogCache = null; // { it_providers: [], foreign_providers: [] }
+let tmdbProvidersCatalogLoading = false;
+
+const BUILTIN_PAID_TMDB_IDS = new Set([8, 1796, 119, 9, 10, 337, 39, 439, 29, 350, 2, 531, 1853, 283, 11, 110, 359]);
+
+function getEnabledFreeOfficialLabelsFromSettings() {
+  const freeMap = (appSettings.streaming_free_official && typeof appSettings.streaming_free_official === 'object')
+    ? appSettings.streaming_free_official
+    : {};
+  const labels = [];
+  for (const s of OFFICIAL_FREE_PLATFORMS) {
+    const enabled = s.key === 'raiplay'
+      ? (appSettings.streaming_raiplay_enabled !== false && freeMap.raiplay !== false)
+      : freeMap[s.key] === true;
+    if (enabled) labels.push(s.label);
+  }
+  if (appSettings.streaming_archive_enabled !== false) labels.push('Internet Archive');
+  if (appSettings.streaming_arte_enabled === true) labels.push('ARTE.tv');
+  const hasYtKey = Boolean(String(appSettings.youtube_api_key || '').trim());
+  const ytEnabled = hasYtKey && appSettings.streaming_youtube_enabled === true;
+  if (ytEnabled) labels.push('YouTube');
+  return { labels, ytEnabled };
+}
+
+function renderSimplifiedFreeOfficialHtml(labels, ytEnabled) {
+  const chips = (labels || []).length
+    ? labels.map(lbl => `<span class="streaming-readonly-chip">${escHtml(lbl)}</span>`).join('')
+    : `<span style="font-size:0.8rem;color:#64748b;">Nessuna piattaforma gratuita ufficiale abilitata.</span>`;
+  const ytNote = ytEnabled
+    ? ''
+    : `<div class="streaming-inline-disclaimer">YouTube non abilitato. Abilita in impostazioni avanzate.</div>`;
+  return `<div class="streaming-readonly-list">${chips}</div>${ytNote}`;
+}
+
+function getEnabledPaidLabelsFromSettings() {
+  const subs = (appSettings.streaming_paid_subscriptions && typeof appSettings.streaming_paid_subscriptions === 'object')
+    ? appSettings.streaming_paid_subscriptions
+    : {};
+  const labels = [];
+  for (const s of PAID_STREAMING_SERVICES) {
+    if (subs[s.key] === true) labels.push(s.label);
+  }
+  for (const p of getExtraItProvidersList()) {
+    labels.push(p.provider_name);
+  }
+  for (const p of getForeignProvidersList()) {
+    labels.push(p.provider_name);
+  }
+  return labels;
+}
+
+function renderSimplifiedPaidHtml(labels) {
+  if (!labels || !labels.length) {
+    return `<div style="font-size:0.8rem;color:#64748b;margin-bottom:8px;">Nessun servizio in abbonamento attivo.</div>`;
+  }
+  return `<div class="streaming-readonly-list">${labels.map(lbl => `<span class="streaming-readonly-chip">${escHtml(lbl)}</span>`).join('')}</div>`;
+}
+
+window.syncSimplifiedFreeOfficialFromAdvanced = function() {
+  const box = document.getElementById('cfgFreeOfficialActiveList');
+  if (!box) return;
+  const labels = [];
+  document.querySelectorAll('.cfg-free-official-toggle').forEach(inp => {
+    if (inp.checked) {
+      const lbl = inp.getAttribute('data-label') || inp.getAttribute('data-key') || '';
+      if (lbl) labels.push(lbl);
+    }
+  });
+  if (document.getElementById('cfgStreamArchiveEnabled')?.checked) labels.push('Internet Archive');
+  if (document.getElementById('cfgStreamArteEnabled')?.checked) labels.push('ARTE.tv');
+  const hasYtKey = Boolean(String(appSettings.youtube_api_key || '').trim());
+  const ytEl = document.getElementById('cfgStreamYoutubeEnabled');
+  const ytEnabled = Boolean(hasYtKey && ytEl && ytEl.checked);
+  if (ytEnabled) labels.push('YouTube');
+  box.innerHTML = renderSimplifiedFreeOfficialHtml(labels, ytEnabled);
+};
+
+window.syncSimplifiedPaidFromAdvanced = function() {
+  const box = document.getElementById('cfgPaidActiveList');
+  if (!box) return;
+  const labels = [];
+  document.querySelectorAll('.cfg-paid-sub-toggle').forEach(inp => {
+    if (inp.checked) {
+      const lbl = inp.getAttribute('data-label') || inp.getAttribute('data-key') || '';
+      if (lbl) labels.push(lbl);
+    }
+  });
+  document.querySelectorAll('.cfg-tmdb-it-toggle').forEach(inp => {
+    if (inp.checked) {
+      const lbl = inp.getAttribute('data-name') || '';
+      if (lbl) labels.push(lbl);
+    }
+  });
+  document.querySelectorAll('.cfg-tmdb-foreign-toggle').forEach(inp => {
+    if (inp.checked) {
+      const lbl = inp.getAttribute('data-name') || '';
+      if (lbl) labels.push(lbl);
+    }
+  });
+  box.innerHTML = renderSimplifiedPaidHtml(labels);
+};
+
+function renderExtraItProvidersGridHtml() {
+  const savedExtra = getExtraItProvidersList();
+  const savedIds = new Set(savedExtra.map(p => p.provider_id));
+  const catalogIt = (tmdbProvidersCatalogCache && Array.isArray(tmdbProvidersCatalogCache.it_providers))
+    ? tmdbProvidersCatalogCache.it_providers
+    : [];
+  const merged = new Map();
+  for (const p of catalogIt) {
+    if (!BUILTIN_PAID_TMDB_IDS.has(p.provider_id)) {
+      merged.set(p.provider_id, p);
+    }
+  }
+  for (const p of savedExtra) {
+    if (!BUILTIN_PAID_TMDB_IDS.has(p.provider_id) && !merged.has(p.provider_id)) {
+      merged.set(p.provider_id, p);
+    }
+  }
+  if (!merged.size) {
+    if (tmdbProvidersCatalogLoading) {
+      return `<div style="font-size:0.78rem;color:#64748b;">Caricamento elenco provider TMDB IT...</div>`;
+    }
+    if (!String(appSettings.tmdb_api_key || '').trim()) {
+      return `<div style="font-size:0.78rem;color:#64748b;">Configura una API Key TMDB in <strong>Gestione database</strong> per caricare tutti i provider italiani.</div>`;
+    }
+    return `<div style="font-size:0.78rem;color:#64748b;">Nessun provider aggiuntivo disponibile dal catalogo TMDB IT.</div>`;
+  }
+  const items = Array.from(merged.values()).sort((a, b) => String(a.provider_name).localeCompare(String(b.provider_name)));
+  return `
+    <div style="font-size:0.78rem;font-weight:700;color:var(--ink-teal-dark);margin:10px 0 6px;">Altri provider TMDB IT:</div>
+    <div class="streaming-subs-grid">
+      ${items.map(p => `
+        <label class="streaming-sub-chip">
+          <input type="checkbox" class="cfg-tmdb-it-toggle" data-pid="${p.provider_id}" data-name="${escHtml(p.provider_name)}" ${savedIds.has(p.provider_id) ? 'checked' : ''} onchange="syncSimplifiedPaidFromAdvanced()" />
+          <span>${escHtml(p.provider_name)}</span>
+        </label>
+      `).join('')}
+    </div>
+  `;
+}
+
+function renderForeignProvidersSectionHtml() {
+  const savedForeign = getForeignProvidersList();
+  const savedIds = new Set(savedForeign.map(p => p.provider_id));
+  const catalogForeign = (tmdbProvidersCatalogCache && Array.isArray(tmdbProvidersCatalogCache.foreign_providers))
+    ? tmdbProvidersCatalogCache.foreign_providers
+    : [];
+  const availableOptions = catalogForeign.filter(p => !savedIds.has(p.provider_id));
+
+  const chipsHtml = savedForeign.length
+    ? `<div class="streaming-subs-grid" style="margin-bottom:8px;">
+        ${savedForeign.map(p => `
+          <label class="streaming-sub-chip">
+            <input type="checkbox" class="cfg-tmdb-foreign-toggle" data-pid="${p.provider_id}" data-name="${escHtml(p.provider_name)}" checked onchange="syncSimplifiedPaidFromAdvanced()" />
+            <span>${escHtml(p.provider_name)}</span>
+          </label>
+        `).join('')}
+      </div>`
+    : '';
+
+  const optionsHtml = availableOptions.length
+    ? availableOptions.map(p => `<option value="${p.provider_id}" data-name="${escHtml(p.provider_name)}">${escHtml(p.provider_name)}</option>`).join('')
+    : '';
+
+  let adderHtml = '';
+  if (!String(appSettings.tmdb_api_key || '').trim()) {
+    adderHtml = `<div style="font-size:0.78rem;color:#64748b;margin-top:8px;">Configura una API Key TMDB in <strong>Gestione database</strong> per aggiungere piattaforme estere (non IT).</div>`;
+  } else if (tmdbProvidersCatalogLoading && !catalogForeign.length) {
+    adderHtml = `<div style="font-size:0.78rem;color:#64748b;margin-top:8px;">Caricamento catalogo piattaforme estere TMDB...</div>`;
+  } else if (availableOptions.length) {
+    adderHtml = `
+      <div class="streaming-foreign-adder">
+        <select id="cfgForeignProviderSelect" aria-label="Scegli una piattaforma estera">
+          <option value="">Seleziona piattaforma estera (TMDB)...</option>
+          ${optionsHtml}
+        </select>
+        <button type="button" class="btn-std" onclick="addForeignProviderFromSelect()">+ Aggiungi altra piattaforma (non IT)</button>
+      </div>
+    `;
+  }
+
+  return `
+    <div style="margin-top:10px;">
+      <div style="font-size:0.78rem;font-weight:700;color:var(--ink-teal-dark);margin-bottom:6px;">Piattaforme estere (non IT):</div>
+      <div id="cfgForeignSelectedList">${chipsHtml}</div>
+      ${adderHtml}
+    </div>
+  `;
+}
+
+window.addForeignProviderFromSelect = function() {
+  const sel = document.getElementById('cfgForeignProviderSelect');
+  if (!sel || !sel.value) return;
+  const pid = Number(sel.value);
+  const opt = sel.options[sel.selectedIndex];
+  const pname = opt ? String(opt.getAttribute('data-name') || opt.textContent || '').trim() : '';
+  if (!Number.isInteger(pid) || !pname) return;
+
+  const listEl = document.getElementById('cfgForeignSelectedList');
+  if (listEl) {
+    const existing = listEl.querySelector(`.cfg-tmdb-foreign-toggle[data-pid="${pid}"]`);
+    if (existing) {
+      existing.checked = true;
+    } else {
+      let grid = listEl.querySelector('.streaming-subs-grid');
+      if (!grid) {
+        grid = document.createElement('div');
+        grid.className = 'streaming-subs-grid';
+        grid.style.marginBottom = '8px';
+        listEl.appendChild(grid);
+      }
+      const label = document.createElement('label');
+      label.className = 'streaming-sub-chip';
+      label.innerHTML = `<input type="checkbox" class="cfg-tmdb-foreign-toggle" data-pid="${pid}" data-name="${escHtml(pname)}" checked onchange="syncSimplifiedPaidFromAdvanced()" /><span>${escHtml(pname)}</span>`;
+      grid.appendChild(label);
+    }
+  }
+  if (opt) opt.remove();
+  sel.value = '';
+  window.syncSimplifiedPaidFromAdvanced();
+};
+
+async function ensureTmdbProvidersCatalogLoaded() {
+  if (tmdbProvidersCatalogCache || tmdbProvidersCatalogLoading) return;
+  if (!String(appSettings.tmdb_api_key || '').trim()) return;
+  tmdbProvidersCatalogLoading = true;
+  try {
+    const resp = await fetch(API_ENDPOINTS.tmdbWatchProvidersCatalog || '/api/tmdb/watch-providers-catalog');
+    const data = await resp.json();
+    if (resp.ok && data && data.ok) {
+      tmdbProvidersCatalogCache = {
+        it_providers: Array.isArray(data.it_providers) ? data.it_providers : [],
+        foreign_providers: Array.isArray(data.foreign_providers) ? data.foreign_providers : [],
+      };
+    }
+  } catch {
+    // ignore network error; fallback to builtin list
+  } finally {
+    tmdbProvidersCatalogLoading = false;
+    const itBox = document.getElementById('cfgExtraItProvidersContainer');
+    const frBox = document.getElementById('cfgForeignProvidersContainer');
+    if (itBox) itBox.innerHTML = renderExtraItProvidersGridHtml();
+    if (frBox) frBox.innerHTML = renderForeignProvidersSectionHtml();
+  }
+}
 
 function renderStreamingSettingsPanelHtml() {
   const hubUrl = String(appSettings.streaming_hub_url || DEFAULT_STREAMING_HUB_URL);
   const channelsUrl = String(appSettings.streaming_channels_url || DEFAULT_STREAMING_CHANNELS_URL);
+  const channelsUpdatedLabel = formatStreamingJsonUpdated(appSettings.streaming_channels_last_updated);
   const fallbackEnabled = appSettings.streaming_fallback_enabled !== false;
   const archiveEnabled = appSettings.streaming_archive_enabled !== false;
-  const arteEnabled = appSettings.streaming_arte_enabled !== false;
+  const arteEnabled = appSettings.streaming_arte_enabled === true;
   const domains = getDynamicFallbackDomainsObject();
-  const enabledMap = (appSettings.streaming_enabled_domains && typeof appSettings.streaming_enabled_domains === 'object')
-    ? appSettings.streaming_enabled_domains
-    : {};
+  const enabledMap = getStreamingFreeEnabledMap();
+  const activeOrder = getStreamingFreeOrder(domains, enabledMap);
   const freeMap = (appSettings.streaming_free_official && typeof appSettings.streaming_free_official === 'object')
     ? appSettings.streaming_free_official
     : {};
@@ -4575,14 +5018,19 @@ function renderStreamingSettingsPanelHtml() {
     ? appSettings.streaming_paid_subscriptions
     : {};
   const ytKey = String(appSettings.youtube_api_key || '').trim();
+  const hasYtKey = Boolean(ytKey);
+  const ytChecked = hasYtKey && appSettings.streaming_youtube_enabled === true;
+
+  const { labels: freeActiveLabels, ytEnabled: freeYtEnabled } = getEnabledFreeOfficialLabelsFromSettings();
+  const paidActiveLabels = getEnabledPaidLabelsFromSettings();
 
   const freeOfficialGridHtml = OFFICIAL_FREE_PLATFORMS.map(s => {
     const isChecked = s.key === 'raiplay'
       ? (appSettings.streaming_raiplay_enabled !== false && freeMap.raiplay !== false)
-      : freeMap[s.key] !== false;
+      : freeMap[s.key] === true;
     return `
       <label class="streaming-sub-chip">
-        <input type="checkbox" class="cfg-free-official-toggle" data-key="${escHtml(s.key)}" ${isChecked ? 'checked' : ''} />
+        <input type="checkbox" class="cfg-free-official-toggle" data-key="${escHtml(s.key)}" data-label="${escHtml(s.label)}" ${isChecked ? 'checked' : ''} onchange="syncSimplifiedFreeOfficialFromAdvanced()" />
         <span>${escHtml(s.label)}</span>
       </label>
     `;
@@ -4590,7 +5038,7 @@ function renderStreamingSettingsPanelHtml() {
 
   const paidGridHtml = PAID_STREAMING_SERVICES.map(s => `
     <label class="streaming-sub-chip">
-      <input type="checkbox" class="cfg-paid-sub-toggle" data-key="${escHtml(s.key)}" ${subs[s.key] !== false ? 'checked' : ''} />
+      <input type="checkbox" class="cfg-paid-sub-toggle" data-key="${escHtml(s.key)}" data-label="${escHtml(s.label)}" ${subs[s.key] === true ? 'checked' : ''} onchange="syncSimplifiedPaidFromAdvanced()" />
       <span>${escHtml(s.label)}</span>
     </label>
   `).join('');
@@ -4598,82 +5046,95 @@ function renderStreamingSettingsPanelHtml() {
   return `
     <div class="sub-panel">
       <h3>Gestione streaming</h3>
-      <p style="font-size:0.82rem;color:#475569;margin:0 0 12px;">
-        Di default tutte le piattaforme ufficiali supportate sono attive (opt-out): togli la spunta per nascondere i badge senza rifare chiamate API.
-      </p>
 
       <div class="streaming-subsection">
-        <div class="streaming-subsection-title">A) Streaming free (non ufficiali)</div>
-        <div class="streaming-domain-pinned">
-          <span class="streaming-rank-pill">#1</span>
-          <strong style="font-size:0.84rem;color:var(--ink-teal-dark);min-width:145px;">StreamingCommunity</strong>
-          <input id="cfgStreamHubUrl" type="url" value="${escHtml(hubUrl)}" style="flex:1;min-width:200px;padding:6px 10px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.82rem;background:#ffffff;color:var(--ink-teal-dark);" />
+        <div class="streaming-subsection-title">Streaming free (non ufficiali)</div>
+        <div style="font-size:0.78rem;color:#475569;margin:0 0 8px;">
+          Servizi attivi provati a scalare dal #1 in giù (riordina con ↑ / ↓):
         </div>
-        <div style="margin-bottom:10px;">
-          <label for="cfgStreamChannelsUrl" style="display:block;font-size:0.82rem;font-weight:700;color:var(--ink-teal-dark);margin-bottom:4px;">URL JSON remoto domini (Stream4Me)</label>
-          <input id="cfgStreamChannelsUrl" type="url" value="${escHtml(channelsUrl)}" style="width:100%;padding:7px 10px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.84rem;background:#ffffff;color:var(--ink-teal-dark);" />
+        <div id="cfgStreamActiveList" class="streaming-active-list">
+          ${renderSimplifiedActiveStreamingHtml(activeOrder)}
         </div>
-        <label style="display:flex;align-items:center;gap:8px;font-size:0.84rem;color:var(--ink-teal-dark);margin-bottom:8px;cursor:pointer;">
-          <input type="checkbox" id="cfgStreamFallbackEnabled" ${fallbackEnabled ? 'checked' : ''} />
-          Usa i siti selezionati sotto nell'ordine indicato se #1 StreamingCommunity fallisce
-        </label>
-        <div style="font-size:0.78rem;font-weight:700;color:var(--ink-teal-dark);margin-bottom:6px;">
-          Siti dal JSON remoto (spunta e riordina con ↑ / ↓; esclusi RaiPlay, YouTube, ARTE.tv e piattaforme ufficiali)
-        </div>
-        <div id="cfgStreamDynamicList" class="streaming-domain-list" style="margin-bottom:10px;">
-          ${renderDynamicDomainRowsHtml(domains, enabledMap)}
-        </div>
-        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-          <button type="button" class="btn-std" id="btnRefreshStreamJson" onclick="refreshStreamingJsonNow()">Aggiorna dal JSON ora</button>
-          <button type="button" class="btn-outline-cream" onclick="resetStreamingDefaults()">Ripristina predefiniti</button>
-        </div>
+
+        <details id="cfgStreamAdvancedDetails" class="streaming-advanced-details">
+          <summary>Opzioni avanzate</summary>
+          <div class="streaming-advanced-body">
+            <div style="margin-bottom:10px;">
+              <label for="cfgStreamChannelsUrl" style="display:block;font-size:0.82rem;font-weight:700;color:var(--ink-teal-dark);margin-bottom:4px;">URL JSON remoto domini (Stream4Me)</label>
+              <input id="cfgStreamChannelsUrl" type="url" value="${escHtml(channelsUrl)}" style="width:100%;padding:7px 10px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.84rem;background:#ffffff;color:var(--ink-teal-dark);" />
+            </div>
+            <label style="display:flex;align-items:center;gap:8px;font-size:0.82rem;color:var(--ink-teal-dark);margin-bottom:10px;cursor:pointer;">
+              <input type="checkbox" id="cfgStreamFallbackEnabled" ${fallbackEnabled ? 'checked' : ''} />
+              Abilita fallback automatico sui siti del JSON remoto
+            </label>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;">
+              <button type="button" class="btn-std" id="btnRefreshStreamJson" onclick="refreshStreamingJsonNow()">Aggiorna dal JSON ora</button>
+              <span id="cfgStreamJsonLastUpdated" class="streaming-json-updated">Ultimo aggiornamento: ${escHtml(channelsUpdatedLabel)}</span>
+              <button type="button" class="btn-outline-cream" style="margin-left:auto;" onclick="resetStreamingDefaults()">Ripristina predefiniti</button>
+            </div>
+            <div style="font-size:0.78rem;font-weight:700;color:var(--ink-teal-dark);margin-bottom:6px;">
+              Attiva o modifica i singoli siti (esclusi RaiPlay, YouTube, ARTE.tv e piattaforme ufficiali)
+            </div>
+            <div id="cfgStreamDynamicList" class="streaming-domain-list">
+              ${renderAdvancedDomainRowsHtml(domains, enabledMap, hubUrl)}
+            </div>
+          </div>
+        </details>
       </div>
 
       <div class="streaming-subsection">
-        <div class="streaming-subsection-title">B) Piattaforme gratuite ufficiali</div>
-        <div style="font-size:0.78rem;color:#475569;margin:0 0 8px;">
-          Via TMDB (<code>results.IT</code> in <code>free</code> / <code>ads</code>):
+        <div class="streaming-subsection-title">Piattaforme gratuite ufficiali</div>
+        <div id="cfgFreeOfficialActiveList">
+          ${renderSimplifiedFreeOfficialHtml(freeActiveLabels, freeYtEnabled)}
         </div>
-        <div class="streaming-subs-grid" style="margin-bottom:12px;">
-          ${freeOfficialGridHtml}
-        </div>
-        <div style="font-size:0.78rem;color:#475569;margin:0 0 8px;">
-          Via API dedicate:
-        </div>
-        <div class="streaming-subs-grid" style="margin-bottom:10px;">
-          <label class="streaming-sub-chip">
-            <input type="checkbox" id="cfgStreamArchiveEnabled" ${archiveEnabled ? 'checked' : ''} />
-            <span>Internet Archive (nessuna key)</span>
-          </label>
-          <label class="streaming-sub-chip">
-            <input type="checkbox" id="cfgStreamArteEnabled" ${arteEnabled ? 'checked' : ''} />
-            <span>ARTE.tv (nessuna key)</span>
-          </label>
-        </div>
-        <div class="edit-field" style="margin-top:6px;">
-          <label for="streamApiKey_youtube">YouTube Data API v3 Key ${ytKey ? '<span class="role-badge role-ok" style="margin-left:6px;">Configurata</span>' : '<span class="role-badge" style="margin-left:6px;">Non configurata</span>'}</label>
-          <input id="streamApiKey_youtube" type="password" value="${escHtml(ytKey)}" placeholder="Inserisci API Key YouTube Data v3" />
-        </div>
-        ${ytKey ? '' : `
-        <div class="tmdb-guide-box" style="margin-top:8px;">
-          <div class="tmdb-guide-title">Come ottenere la API Key di YouTube Data API v3</div>
-          <ol class="tmdb-guide-list">
-            <li>Apri <a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud Console</a>.</li>
-            <li>Abilita <strong>YouTube Data API v3</strong> in <em>API e servizi → Libreria</em>.</li>
-            <li>Vai in <em>Credenziali → Crea credenziali → Chiave API</em> e incollala qui sopra.</li>
-          </ol>
-        </div>
-        `}
+
+        <details id="cfgFreeOfficialAdvancedDetails" class="streaming-advanced-details">
+          <summary>Opzioni avanzate</summary>
+          <div class="streaming-advanced-body">
+            <div style="font-size:0.78rem;color:#475569;margin:0 0 8px;">
+              Via TMDB (<code>results.IT</code> in <code>free</code> / <code>ads</code>):
+            </div>
+            <div class="streaming-subs-grid" style="margin-bottom:12px;">
+              ${freeOfficialGridHtml}
+            </div>
+            <div style="font-size:0.78rem;color:#475569;margin:0 0 8px;">
+              Via API dedicate:
+            </div>
+            <div class="streaming-subs-grid" style="margin-bottom:10px;">
+              <label class="streaming-sub-chip">
+                <input type="checkbox" id="cfgStreamArchiveEnabled" ${archiveEnabled ? 'checked' : ''} onchange="syncSimplifiedFreeOfficialFromAdvanced()" />
+                <span>Internet Archive</span>
+              </label>
+              <label class="streaming-sub-chip">
+                <input type="checkbox" id="cfgStreamArteEnabled" ${arteEnabled ? 'checked' : ''} onchange="syncSimplifiedFreeOfficialFromAdvanced()" />
+                <span>ARTE.tv</span>
+              </label>
+              <label class="streaming-sub-chip" title="${hasYtKey ? 'Abilita ricerca video ufficiali su YouTube' : 'Inserisci prima la API Key YouTube qui sotto'}">
+                <input type="checkbox" id="cfgStreamYoutubeEnabled" ${ytChecked ? 'checked' : ''} ${hasYtKey ? '' : 'disabled'} onchange="syncSimplifiedFreeOfficialFromAdvanced()" />
+                <span>YouTube</span>
+              </label>
+            </div>
+            ${renderApiKeyCardHtml('youtube', 'streaming')}
+          </div>
+        </details>
       </div>
 
       <div class="streaming-subsection">
-        <div class="streaming-subsection-title">C) Servizi in abbonamento (TMDB IT <code>flatrate</code>)</div>
-        <p style="font-size:0.78rem;color:#475569;margin:0 0 8px;">
-          Tutti attivi di default. Togli la spunta ai servizi che vuoi nascondere dalle card e dalla scheda dettaglio.
-        </p>
-        <div class="streaming-subs-grid">
-          ${paidGridHtml}
+        <div class="streaming-subsection-title">Servizi in abbonamento</div>
+        <div id="cfgPaidActiveList">
+          ${renderSimplifiedPaidHtml(paidActiveLabels)}
         </div>
+
+        <details id="cfgPaidAdvancedDetails" class="streaming-advanced-details" ontoggle="if (this.open) ensureTmdbProvidersCatalogLoaded()">
+          <summary>Opzioni avanzate</summary>
+          <div class="streaming-advanced-body">
+            <div class="streaming-subs-grid">
+              ${paidGridHtml}
+            </div>
+            <div id="cfgExtraItProvidersContainer">${renderExtraItProvidersGridHtml()}</div>
+            <div id="cfgForeignProvidersContainer">${renderForeignProvidersSectionHtml()}</div>
+          </div>
+        </details>
       </div>
 
       <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
@@ -4693,19 +5154,27 @@ window.saveStreamingSettings = async function() {
   const arteEnabled = Boolean(document.getElementById('cfgStreamArteEnabled')?.checked);
   const prevYtKey = String(appSettings.youtube_api_key || '').trim();
   const nextYtKey = (document.getElementById('streamApiKey_youtube')?.value ?? prevYtKey).trim();
+  const ytEnabledEl = document.getElementById('cfgStreamYoutubeEnabled');
+  const youtubeEnabled = Boolean(nextYtKey && (ytEnabledEl ? ytEnabledEl.checked : appSettings.streaming_youtube_enabled === true));
 
   const domains = {};
   const enabledDomains = {};
-  const domainOrder = [];
   document.querySelectorAll('#cfgStreamDynamicList .streaming-domain-item').forEach(row => {
     const key = String(row.getAttribute('data-stream-key') || '').trim();
-    if (isExcludedFreeJsonKey(key)) return;
-    const urlInp = row.querySelector('.cfg-stream-dom-url');
+    if (!key) return;
+    if (key !== 'streamingcommunity' && isExcludedFreeJsonKey(key)) return;
     const toggleInp = row.querySelector('.cfg-stream-dom-toggle');
-    domains[key] = (urlInp ? urlInp.value : '').trim();
     enabledDomains[key] = toggleInp ? Boolean(toggleInp.checked) : false;
-    domainOrder.push(key);
+    if (key !== 'streamingcommunity') {
+      const urlInp = row.querySelector('.cfg-stream-dom-url');
+      const val = (urlInp ? urlInp.value : '').trim();
+      if (val) domains[key] = val;
+    }
   });
+
+  const domainOrder = Array.from(document.querySelectorAll('#cfgStreamActiveList .streaming-active-item'))
+    .map(r => String(r.getAttribute('data-stream-key') || '').trim())
+    .filter(k => k && enabledDomains[k] === true);
 
   const freeOfficial = {};
   document.querySelectorAll('.cfg-free-official-toggle').forEach(inp => {
@@ -4720,6 +5189,27 @@ window.saveStreamingSettings = async function() {
     if (key) paidSubs[key] = Boolean(inp.checked);
   });
 
+  const extraItProviders = [];
+  document.querySelectorAll('.cfg-tmdb-it-toggle').forEach(inp => {
+    if (!inp.checked) return;
+    const pid = Number(inp.getAttribute('data-pid'));
+    const pname = String(inp.getAttribute('data-name') || '').trim();
+    if (Number.isInteger(pid) && pname) {
+      extraItProviders.push({ provider_id: pid, provider_name: pname });
+    }
+  });
+
+  const foreignProviders = [];
+  document.querySelectorAll('.cfg-tmdb-foreign-toggle').forEach(inp => {
+    if (!inp.checked) return;
+    const pid = Number(inp.getAttribute('data-pid'));
+    const pname = String(inp.getAttribute('data-name') || '').trim();
+    if (Number.isInteger(pid) && pname) {
+      foreignProviders.push({ provider_id: pid, provider_name: pname });
+    }
+  });
+
+  const prevSig = getEnabledAutoServicesSignature();
   const nextSettings = {
     ...appSettings,
     youtube_api_key: nextYtKey,
@@ -4729,11 +5219,14 @@ window.saveStreamingSettings = async function() {
     streaming_raiplay_enabled: raiplayEnabled,
     streaming_archive_enabled: archiveEnabled,
     streaming_arte_enabled: arteEnabled,
+    streaming_youtube_enabled: youtubeEnabled,
     streaming_free_official: freeOfficial,
     streaming_fallback_domains: domains,
     streaming_domain_order: domainOrder,
     streaming_enabled_domains: enabledDomains,
     streaming_paid_subscriptions: paidSubs,
+    streaming_tmdb_it_providers: extraItProviders,
+    streaming_foreign_providers: foreignProviders,
   };
   try {
     const resp = await fetch(API_ENDPOINTS.settings, {
@@ -4747,7 +5240,8 @@ window.saveStreamingSettings = async function() {
       return;
     }
     appSettings = data.settings || nextSettings;
-    if (nextYtKey !== prevYtKey) {
+    const nextSig = getEnabledAutoServicesSignature();
+    if (nextYtKey !== prevYtKey || nextSig !== prevSig) {
       streamingAutoBadgesCache.clear();
     } else {
       // Filter visible badges in place with zero API re-calls
@@ -4763,7 +5257,18 @@ window.refreshStreamingJsonNow = async function() {
   const msgEl = document.getElementById('streamingSettingsMsg');
   const btn = document.getElementById('btnRefreshStreamJson');
   const listEl = document.getElementById('cfgStreamDynamicList');
+  const tsEl = document.getElementById('cfgStreamJsonLastUpdated');
+  const hubUrl = (document.getElementById('cfgStreamHubUrl')?.value || '').trim() || DEFAULT_STREAMING_HUB_URL;
   const channelsUrl = (document.getElementById('cfgStreamChannelsUrl')?.value || '').trim() || DEFAULT_STREAMING_CHANNELS_URL;
+
+  // Preserve current checkbox state in the UI before replacing the list
+  const uiEnabled = {};
+  document.querySelectorAll('#cfgStreamDynamicList .cfg-stream-dom-toggle').forEach(inp => {
+    const k = String(inp.getAttribute('data-key') || '').trim();
+    if (k) uiEnabled[k] = Boolean(inp.checked);
+  });
+  const effectiveEnabled = Object.keys(uiEnabled).length ? uiEnabled : getStreamingFreeEnabledMap();
+
   if (btn) btn.disabled = true;
   if (msgEl) { msgEl.style.color = '#475569'; msgEl.textContent = 'Download live del JSON in corso (no-cache)...'; }
   try {
@@ -4778,13 +5283,17 @@ window.refreshStreamingJsonNow = async function() {
       return;
     }
     if (data.settings) appSettings = data.settings;
-    const domains = data.domains || {};
-    const enabledMap = (appSettings.streaming_enabled_domains && typeof appSettings.streaming_enabled_domains === 'object')
-      ? appSettings.streaming_enabled_domains
-      : {};
-    if (listEl) {
-      listEl.innerHTML = renderDynamicDomainRowsHtml(domains, enabledMap);
+    if (data.updated_at) {
+      appSettings.streaming_channels_last_updated = String(data.updated_at);
     }
+    if (tsEl) {
+      tsEl.textContent = `Ultimo aggiornamento: ${formatStreamingJsonUpdated(appSettings.streaming_channels_last_updated)}`;
+    }
+    const domains = data.domains || {};
+    if (listEl) {
+      listEl.innerHTML = renderAdvancedDomainRowsHtml(domains, effectiveEnabled, hubUrl);
+    }
+    window.syncSimplifiedStreamingFromAdvanced();
     if (msgEl) { msgEl.style.color = '#166534'; msgEl.textContent = data.message || 'Domini aggiornati correttamente.'; }
   } catch (err) {
     if (msgEl) { msgEl.style.color = '#991b1b'; msgEl.textContent = `Errore di rete: ${err.message}`; }
@@ -4800,14 +5309,22 @@ window.resetStreamingDefaults = function() {
   const archEl = document.getElementById('cfgStreamArchiveEnabled');
   const arteEl = document.getElementById('cfgStreamArteEnabled');
   const listEl = document.getElementById('cfgStreamDynamicList');
+  const activeEl = document.getElementById('cfgStreamActiveList');
   if (hubEl) hubEl.value = DEFAULT_STREAMING_HUB_URL;
   if (chEl) chEl.value = DEFAULT_STREAMING_CHANNELS_URL;
   if (fbEl) fbEl.checked = true;
   if (archEl) archEl.checked = true;
   if (arteEl) arteEl.checked = true;
   document.querySelectorAll('.cfg-free-official-toggle, .cfg-paid-sub-toggle').forEach(inp => { inp.checked = true; });
+  const defaultEnabled = {};
+  for (const k of DEFAULT_ACTIVE_FREE_KEYS) defaultEnabled[k] = true;
+  appSettings.streaming_domain_order = [...DEFAULT_ACTIVE_FREE_KEYS];
+  appSettings.streaming_enabled_domains = { ...defaultEnabled };
+  if (activeEl) {
+    activeEl.innerHTML = renderSimplifiedActiveStreamingHtml(DEFAULT_ACTIVE_FREE_KEYS);
+  }
   if (listEl) {
-    listEl.innerHTML = renderDynamicDomainRowsHtml({}, {});
+    listEl.innerHTML = renderAdvancedDomainRowsHtml({}, defaultEnabled, DEFAULT_STREAMING_HUB_URL);
   }
   const msgEl = document.getElementById('streamingSettingsMsg');
   if (msgEl) { msgEl.style.color = '#0f5f5a'; msgEl.textContent = 'Valori predefiniti ripristinati. Scarico i domini reali dal JSON...'; }
@@ -4883,7 +5400,6 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
       </div>
       ${renderApiKeyCardHtml('tmdb', 'settings')}
       ${renderApiKeyCardHtml('omdb', 'settings')}
-      ${renderApiKeyCardHtml('youtube', 'settings')}
       <div class="modal-footer">
         <button type="button" class="btn-save" onclick="saveSettingsModal()">Salva impostazioni</button>
       </div>
@@ -4893,7 +5409,7 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
   } else if (activeSettingsTab === 'info') {
     tabBody = `
       <div class="sub-panel" style="background:#fdf8eb;border:1.5px solid var(--ink-teal-border);user-select:text;-webkit-user-select:text;">
-        <h3 style="color:var(--accent-primary);letter-spacing:0.04em;margin-top:0;">MESTOLO 2011</h3>
+        <h3 style="color:var(--accent-primary);letter-spacing:0.04em;margin-top:0;">${escHtml(currentAppDisplayName.toUpperCase())}${isBetaApp ? ' <span class="beta-badge" style="font-size:0.72rem;transform:none;vertical-align:middle;">β BETA</span>' : ''}</h3>
         <p style="font-size:0.95rem;line-height:1.6;color:var(--ink-teal-dark);margin:0;">
           Questo è un programma amatoriale per un circolo ristrettissimo di amici e appassionati. Non funziona bene, è improvvisato, il Mereghetti è quello del 2011 perchè è quello che abbiamo, ed è stata fatta una scansione e un OCR da 4 soldi. Questo è quanto.
         </p>
@@ -4902,9 +5418,9 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
   } else if (activeSettingsTab === 'updates') {
     tabBody = `
       <div class="sub-panel">
-        <h3>Aggiornamenti Mestolo 2011 (v${escHtml(currentAppVersion)})</h3>
+        <h3>Aggiornamenti ${escHtml(currentAppDisplayName)} (v${escHtml(currentAppVersion)})</h3>
         <p style="font-size:0.86rem;color:#475569;margin:0 0 10px;">
-          Controllo automatico all'avvio tramite GitHub Releases (aggiorna solo i binari, preservando <code>mereghetti_full.db</code>).
+          Controllo automatico all'avvio tramite GitHub Releases${isBetaApp ? ' (canale <strong>Beta</strong> indipendente dalla stabile)' : ''} (aggiorna solo i binari, preservando <code>mereghetti_full.db</code>).
         </p>
         <p style="font-size:0.9rem;margin:0 0 10px;"><strong>Ultimo stato:</strong> <span id="updateCheckStatus">${updStatusText}</span></p>
         ${sslDiagText}
@@ -4917,14 +5433,14 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
       <div class="sub-panel">
         <h3>Disinstalla</h3>
         <p style="font-size:0.88rem;color:#475569;margin:0 0 10px;">
-          Avvia la rimozione di <strong>Mestolo 2011</strong> dal sistema (uninstaller su Windows / spostamento nel Cestino su macOS).
+          Avvia la rimozione di <strong>${escHtml(currentAppDisplayName)}</strong> dal sistema (uninstaller su Windows / spostamento nel Cestino su macOS).
         </p>
         <label style="display:flex;gap:8px;align-items:center;margin-bottom:12px;font-size:0.92rem;">
           <input type="checkbox" id="uninstallKeepDb" />
           Mantieni il database locale modificato (<code>mereghetti_full.db</code>)
         </label>
         <div id="uninstallConfirmBox">
-          <button type="button" class="btn-danger" onclick="promptUninstallConfirm()">Disinstalla Mestolo 2011</button>
+          <button type="button" class="btn-danger" onclick="promptUninstallConfirm()">Disinstalla ${escHtml(currentAppDisplayName)}</button>
         </div>
       </div>
     `;
@@ -4988,13 +5504,6 @@ window.saveSettingsModal = async () => {
   if (tmdbEl) appSettings.tmdb_api_key = tmdbEl.value.trim();
   const omdbEl = document.getElementById('setOmdb');
   if (omdbEl) appSettings.omdb_api_key = omdbEl.value.trim();
-  const ytEl = document.getElementById('setYoutube');
-  if (ytEl) {
-    const prevYt = String(appSettings.youtube_api_key || '').trim();
-    const nextYt = ytEl.value.trim();
-    appSettings.youtube_api_key = nextYt;
-    if (nextYt !== prevYt) streamingAutoBadgesCache.clear();
-  }
   const webEl = document.getElementById('setAllowWebSearch');
   if (webEl) appSettings.allow_ai_web_search = Boolean(webEl.checked);
   await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(appSettings) });
@@ -5188,6 +5697,14 @@ startupReadyPromise = (async function initApp() {
     const resp = await fetch('/api/startup');
     const data = await resp.json();
     currentAppVersion = data.app_version || currentAppVersion;
+    isBetaApp = Boolean(data.is_beta);
+    currentAppDisplayName = data.app_display_name || (isBetaApp ? 'Mestolo 2011 Beta' : 'Mestolo 2011');
+    if (isBetaApp) {
+      document.body.classList.add('is-beta');
+      document.title = `${currentAppDisplayName} (v${currentAppVersion})`;
+      const badgeEl = document.getElementById('betaBadge');
+      if (badgeEl) badgeEl.style.display = 'inline-block';
+    }
     appSettings = { ...appSettings, ...(data.settings || {}) };
     if (typeof data.offline === 'boolean') isOffline = data.offline;
     if (data.omdb_quota) omdbQuotaStatus = { ...omdbQuotaStatus, ...data.omdb_quota };

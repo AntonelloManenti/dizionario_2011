@@ -10,6 +10,7 @@ Before architectural, multi-file, ambiguous, or rule-touching changes (and befor
 Whenever you modify any governance file (`AGENTS.md`, `docs/CONSISTENCY_GUARD.md`, `docs/EXCEPTIONS.md`, `docs/DESIGN.md`, `.agents/skills/git-release-workflow/SKILL.md`), announce it explicitly at the **top** of your reply:
 - **`[RULE UPDATED]`** `<file path>` — one-line summary of the general rule changed.
 - **`[EXCEPTION RECORDED]`** `<ID in docs/EXCEPTIONS.md>` — scope, bypassed rule, and confirmation that it must never be reverted automatically.
+  - Also append the **NotebookLM Reminder** for `docs/EXCEPTIONS.md` defined in Section 6 (with the clickable local file path).
 
 ## 2. Token Efficiency & Focus
 - **Targeted reading:** Never scan the entire repository. Start from `PROJECT_MAP.md` (≤ 70 lines) and read only the files strictly relevant to the current task.
@@ -44,8 +45,9 @@ Whenever you modify any governance file (`AGENTS.md`, `docs/CONSISTENCY_GUARD.md
 - Keep **`PROJECT_MAP.md`** (structure, ≤ 70 lines) in sync whenever files/folders are added, moved, or removed.
 - **`docs/PROJECT_SNAPSHOT.md`** is a **generated** file: refresh it via `python3 scripts/generate_snapshot.py` (or `python` on Windows) before every `git commit`, release, or milestone, and stage it in the same commit. Do not rewrite it by hand after trivial edits.
 - **`STATO_PROGETTO.md`** remains the living architecture/feature summary refreshed when running the `committa` shortcut (see `.agents/skills/git-release-workflow/SKILL.md`).
-- **Mandatory NotebookLM Reminder:** **every time** you regenerate or update `docs/PROJECT_SNAPSHOT.md` (after a significant uncommitted change or during a local, beta, or stable `git commit`), append a single, clearly visible final line to your chat reply (avoiding duplicates if multiple consecutive steps happened in the same turn):
-  - **NotebookLM Reminder:** `docs/PROJECT_SNAPSHOT.md è stato aggiornato — ricordati di ricaricarlo manualmente nel NotebookLM del progetto.`
+- **Mandatory NotebookLM Reminder:** **every time** you regenerate/update `docs/PROJECT_SNAPSHOT.md` (after a significant uncommitted change or during a local, beta, or stable `git commit`) **or** add/update an entry in `docs/EXCEPTIONS.md`, append a single, clearly visible final line per updated file (avoiding duplicates if multiple steps happened in the same turn), including the clickable local file path (`file:///...`):
+  - **NotebookLM Reminder (`PROJECT_SNAPSHOT`):** `docs/PROJECT_SNAPSHOT.md è stato aggiornato — ricordati di sostituirlo manualmente nel NotebookLM del progetto.` (`file:///<abs-path>/docs/PROJECT_SNAPSHOT.md`)
+  - **NotebookLM Reminder (`EXCEPTIONS`):** `docs/EXCEPTIONS.md è stato aggiornato — ricordati di sostituirlo manualmente nel NotebookLM del progetto.` (`file:///<abs-path>/docs/EXCEPTIONS.md`)
 
 ## 7. Status / Resume Trigger (Read-Only)
 Whenever the user asks about project status, progress, open issues, or resuming work:

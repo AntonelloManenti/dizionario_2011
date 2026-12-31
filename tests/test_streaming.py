@@ -263,7 +263,7 @@ class TestStreaming(unittest.TestCase):
         self.assertEqual(res_fb["skipped"][0]["source_name"], "StreamingCommunity (.meme)")
         self.assertIn("link non estratto", res_fb["skipped"][0]["reason"])
         mock_fetch_fb.assert_called_once()
-        self.assertEqual([e["source_name"] for e in fb_events], ["StreamingCommunity", "Cineblog01"])
+        self.assertEqual([e["source_name"] for e in fb_events], ["StreamingCommunity", "Stream4Me JSON", "Cineblog01"])
 
         # 3) Search URL returns 404 on real SC domain -> falls back to Cineblog01 (timeout) -> IGDS (403) -> Altadefinizione (200)
         channels_all = {
@@ -452,7 +452,11 @@ class TestStreaming(unittest.TestCase):
 
         with patch("app.streaming._http_get_html_probe", side_effect=fake_probe), \
              patch("app.streaming._fetch_stream4me_channels_live", return_value=channels):
-            res = resolve_live_streaming_search("Roma", raiplay_enabled=False)
+            res = resolve_live_streaming_search(
+                "Roma",
+                enabled_domains={"streamingcommunity": True, "sito_sconosciuto": True},
+                raiplay_enabled=False,
+            )
         self.assertTrue(res["ok"])
         self.assertEqual(res["match_mode"], "homepage")
         self.assertEqual(res["open_url"], "https://sconosciuto.example/")
@@ -549,7 +553,24 @@ class TestStreaming(unittest.TestCase):
 
         with patch("app.streaming._http_get_html_probe", side_effect=fake_probe), \
              patch("app.streaming._fetch_stream4me_channels_live", return_value=channels):
-            res = resolve_live_streaming_search("Roma", raiplay_enabled=False)
+            res = resolve_live_streaming_search(
+                "Roma",
+                domain_order=[
+                    "streamingcommunity",
+                    "cineblog001",
+                    "ilgeniodellostreaming_cam",
+                    "tantifilm",
+                    "altadefinizione01",
+                ],
+                enabled_domains={
+                    "streamingcommunity": True,
+                    "cineblog001": True,
+                    "ilgeniodellostreaming_cam": True,
+                    "tantifilm": True,
+                    "altadefinizione01": True,
+                },
+                raiplay_enabled=False,
+            )
         self.assertTrue(res["ok"])
         self.assertEqual(res["source_name"], "Altadefinizione")
         reasons = [s["reason"] for s in res["skipped"]]
@@ -791,6 +812,190 @@ class TestStreaming(unittest.TestCase):
         self.assertIn("US", foreign_codes)
         self.assertIn("FR", foreign_codes)
         self.assertNotIn("IT", foreign_codes)
+
+    def test_default_active_four_and_custom_order_with_streamingcommunity_meme(self) -> None:
+        channels = {
+            "cineblog001": "https://cb01.example/",
+            "ilgeniodellostreaming_cam": "https://igds.example/",
+            "altadefinizione01": "https://ad01.example/",
+            "tantifilm": "https://tantifilm.example/",
+            "eurostreaming": "https://euro.example/",
+        }
+        probed: list[str] = []
+
+        # 1) Default: extra JSON sources (tantifilm, eurostreaming) are disabled by default
+        with patch("app.streaming._http_get_html_probe", side_effect=lambda u, timeout=2.5: (probed.append(u) or (False, 0, "", "Timeout"))), \
+             patch("app.streaming._fetch_stream4me_channels_live", return_value=channels):
+            res_def = resolve_live_streaming_search("Roma")
+        self.assertFalse(res_def["ok"])
+        self.assertEqual(
+            [a["source_id"] for a in res_def["attempts"]],
+            ["streamingcommunity", "cineblog001", "ilgeniodellostreaming_cam", "altadefinizione01"],
+        )
+        self.assertFalse(any("tantifilm" in u or "euro.example" in u for u in probed))
+
+        # 2) User moves StreamingCommunity to #2 after Cineblog01 -> Cineblog01 fails, then SC resolves via .meme bridge
+        meme_html = '<a href="https://sc-real.example/">StreamingCommunity</a>'
+        order_probed: list[str] = []
+
+        def fake_ordered_probe(url: str, timeout: float = 2.5):
+            order_probed.append(url)
+            if "cb01.example" in url:
+                return False, 403, url, "HTTP 403"
+            if url == "https://www.streaming-community.meme/":
+                return True, 200, url, meme_html
+            if url == "https://sc-real.example/it/search?q=Roma":
+                return True, 200, url, "<html><title>StreamingCommunity</title><body>Film</body></html>"
+            return False, 404, url, "HTTP 404"
+
+        with patch("app.streaming._http_get_html_probe", side_effect=fake_ordered_probe), \
+             patch("app.streaming._probe_url_status", return_value=(True, 200, "https://sc-real.example/")), \
+             patch("app.streaming._fetch_stream4me_channels_live") as mock_fetch:
+            res_ord = resolve_live_streaming_search(
+                "Roma",
+                fallback_domains={"cineblog001": "https://cb01.example/"},
+                domain_order=["cineblog001", "streamingcommunity"],
+                enabled_domains={"cineblog001": True, "streamingcommunity": True},
+            )
+        self.assertTrue(res_ord["ok"])
+        self.assertEqual(res_ord["source_id"], "streamingcommunity")
+        self.assertNotIn("streaming-community.meme", res_ord["open_url"])
+        self.assertEqual(res_ord["open_url"], "https://sc-real.example/it/search?q=Roma")
+        self.assertTrue(order_probed[0].startswith("https://cb01.example/"))
+        self.assertEqual(order_probed[1], "https://www.streaming-community.meme/")
+        mock_fetch.assert_not_called()
+
+    def test_auto_refresh_cooldown_skips_or_retries_on_total_failure(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        stale_iso = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat(timespec="seconds")
+
+        # 1) Cooldown NOT expired -> do NOT re-download JSON from GitHub
+        with patch("app.streaming._http_get_html_probe", return_value=(False, 0, "", "Timeout")), \
+             patch("app.streaming._fetch_stream4me_channels_live") as mock_fetch_cool:
+            res_cool = resolve_live_streaming_search(
+                "Roma",
+                fallback_domains={"cineblog001": "https://old-cb01.example/"},
+                domain_order=["streamingcommunity", "cineblog001"],
+                enabled_domains={"streamingcommunity": True, "cineblog001": True},
+                channels_last_updated=now_iso,
+                auto_refresh_cooldown_sec=300.0,
+            )
+        self.assertFalse(res_cool["ok"])
+        self.assertTrue(res_cool["cooldown_active"])
+        self.assertFalse(res_cool["channels_refreshed"])
+        mock_fetch_cool.assert_not_called()
+
+        # 2) Cooldown EXPIRED -> downloads JSON live, updates domains, retries cascade and succeeds
+        def fake_retry_probe(url: str, timeout: float = 2.5):
+            if "new-cb01.example" in url:
+                return True, 200, url, "<html><title>Cineblog01 Film</title><body>Guarda film</body></html>"
+            return False, 0, url, "Timeout"
+
+        with patch("app.streaming._http_get_html_probe", side_effect=fake_retry_probe), \
+             patch("app.streaming._fetch_stream4me_channels_live", return_value={"cineblog001": "https://new-cb01.example/"}) as mock_fetch_stale:
+            res_stale = resolve_live_streaming_search(
+                "Roma",
+                fallback_domains={"cineblog001": "https://old-cb01.example/"},
+                domain_order=["streamingcommunity", "cineblog001"],
+                enabled_domains={"streamingcommunity": True, "cineblog001": True},
+                channels_last_updated=stale_iso,
+                auto_refresh_cooldown_sec=300.0,
+            )
+        self.assertTrue(res_stale["ok"])
+        self.assertEqual(res_stale["source_id"], "cineblog001")
+        self.assertTrue(res_stale["channels_refreshed"])
+        self.assertTrue(res_stale["channels_updated_at"])
+        self.assertEqual(res_stale["refreshed_domains"]["cineblog001"], "https://new-cb01.example/")
+        mock_fetch_stale.assert_called_once()
+
+    def test_fresh_install_defaults_and_dynamic_providers_catalog(self) -> None:
+        from app.config import DEFAULT_SETTINGS
+        from app.streaming import check_enabled_services_for_title, resolve_provider_home_url
+        from app.tmdb import _PROVIDERS_CATALOG_CACHE, get_tmdb_watch_providers_catalog
+
+        # 1) Fresh install defaults
+        free_def = DEFAULT_SETTINGS["streaming_free_official"]
+        self.assertTrue(free_def["raiplay"])
+        self.assertTrue(DEFAULT_SETTINGS["streaming_archive_enabled"])
+        self.assertFalse(DEFAULT_SETTINGS["streaming_arte_enabled"])
+        self.assertFalse(DEFAULT_SETTINGS["streaming_youtube_enabled"])
+        for k in ("mediaset_infinity", "pluto_tv", "rakuten_tv", "chili", "plex"):
+            self.assertFalse(free_def[k])
+
+        paid_def = DEFAULT_SETTINGS["streaming_paid_subscriptions"]
+        for k in ("netflix", "prime_video", "disney_plus", "now_sky", "apple_tv_plus"):
+            self.assertTrue(paid_def[k])
+        for k in ("paramount_plus", "crunchyroll", "mubi", "infinity_plus"):
+            self.assertFalse(paid_def[k])
+
+        # 2) Home URL resolution (never Google search)
+        self.assertEqual(resolve_provider_home_url("Hulu", "https://tmdb.example/hulu"), "https://www.hulu.com/")
+        self.assertEqual(
+            resolve_provider_home_url("Unknown Regional Service", "https://www.themoviedb.org/movie/1/watch"),
+            "https://www.themoviedb.org/movie/1/watch",
+        )
+        self.assertNotIn("google.", resolve_provider_home_url("Unknown Regional Service", ""))
+
+        # 3) Dynamic IT + foreign providers in check_enabled_services_for_title
+        mock_prov = {
+            "ok": True,
+            "it": {
+                "link": "https://www.themoviedb.org/movie/42/watch?locale=IT",
+                "flatrate": [{"provider_id": 109, "provider_name": "Timvision"}],
+            },
+            "results": {
+                "IT": {
+                    "link": "https://www.themoviedb.org/movie/42/watch?locale=IT",
+                    "flatrate": [{"provider_id": 109, "provider_name": "Timvision"}],
+                },
+                "US": {
+                    "link": "https://www.themoviedb.org/movie/42/watch?locale=US",
+                    "flatrate": [{"provider_id": 15, "provider_name": "Hulu"}],
+                },
+            },
+        }
+        with patch("app.streaming._http_get_html_probe", return_value=(False, 404, "", "HTTP 404")), \
+             patch("app.tmdb.find_tmdb_id_for_title", return_value=42), \
+             patch("app.tmdb.get_tmdb_watch_providers_it", return_value=mock_prov):
+            res = check_enabled_services_for_title(
+                "Test Movie",
+                year=2024,
+                media_type="movie",
+                extra_it_providers=[{"provider_id": 109, "provider_name": "Timvision"}],
+                foreign_providers=[{"provider_id": 15, "provider_name": "Hulu"}],
+                archive_enabled=False,
+                arte_enabled=False,
+                include_all_supported=True,
+                api_key="fake-key",
+            )
+        by_key = {b["key"]: b for b in res["available"]}
+        self.assertIn("tmdb_it_109", by_key)
+        self.assertEqual(by_key["tmdb_it_109"]["url"], "https://www.timvision.it/")
+        self.assertIn("tmdb_foreign_15", by_key)
+        self.assertEqual(by_key["tmdb_foreign_15"]["url"], "https://www.hulu.com/")
+
+        # 4) TMDB watch providers catalog merges movie + tv and separates IT vs foreign
+        _PROVIDERS_CATALOG_CACHE.clear()
+
+        def fake_catalog_json(url: str, timeout: float = 8.0):
+            if "watch_region=IT" in url and "/movie" in url:
+                return {"results": [{"provider_id": 8, "provider_name": "Netflix", "display_priority": 1}]}
+            if "watch_region=IT" in url and "/tv" in url:
+                return {"results": [{"provider_id": 109, "provider_name": "Timvision", "display_priority": 5}]}
+            return {
+                "results": [
+                    {"provider_id": 8, "provider_name": "Netflix", "display_priority": 1},
+                    {"provider_id": 15, "provider_name": "Hulu", "display_priority": 3},
+                ]
+            }
+
+        with patch("app.tmdb._http_get_json", side_effect=fake_catalog_json):
+            cat = get_tmdb_watch_providers_catalog("fake-key", region="IT")
+        self.assertTrue(cat["ok"])
+        self.assertEqual([p["provider_id"] for p in cat["it_providers"]], [8, 109])
+        self.assertEqual([p["provider_id"] for p in cat["foreign_providers"]], [15])
 
 
 if __name__ == "__main__":

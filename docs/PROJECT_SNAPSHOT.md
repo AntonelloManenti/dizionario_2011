@@ -5,28 +5,36 @@
 
 ## Git & Version State
 <!-- SNAPSHOT_GIT_START -->
-- **Ultimo aggiornamento:** `2026-12-30 23:46 UTC`
-- **Branch attivo:** `dev`
-- **Versione:** `1.0.37-beta.1 (beta, from app/__init__.py)`
+- **Ultimo aggiornamento:** `2026-12-31 14:54 UTC`
+- **Branch attivo:** `main`
+- **Versione:** `1.0.38 (stable, from app/__init__.py)`
 - **Stato Git (`git status --short`):**
-  - `M .antigravityrules`
-  - ` M AGENTS.md`
-  - ` M PROJECT_MAP.md`
-  - ` M REGOLA_OPERATIVA_ANTIGRAVITY.md`
-  - ` M docs/skills/release_protocol.md`
-  - `?? .agents/`
-  - `?? docs/CONSISTENCY_GUARD.md`
-  - `?? docs/DESIGN.md`
-  - `?? docs/EXCEPTIONS.md`
-  - `?? docs/PROJECT_SNAPSHOT.md`
-  - `?? scripts/generate_snapshot.py`
+  - `M  .github/workflows/build.yml`
+  - `M  AGENTS.md`
+  - `M  PROJECT_MAP.md`
+  - `M  README.md`
+  - `M  STATO_PROGETTO.md`
+  - `MM app/__init__.py`
+  - `M  app/config.py`
+  - `M  app/main.py`
+  - `M  app/streaming.py`
+  - `M  app/tmdb.py`
+  - `M  app/ui/app.js`
+  - `M  app/ui/index.html`
+  - `M  app/ui/styles.css`
+  - `M  app/updater.py`
+  - `A  assets/icon-beta.ico`
+  - `A  assets/icon-beta.png`
+  - `M  docs/PROJECT_SNAPSHOT.md`
+  - `M  tests/test_streaming.py`
+  - `M  tests/test_updater.py`
 - **Ultimi commit:**
-  - `01d671f feat: independent Windows-only beta channel, teal beta icon with β, UI badge and prerelease workflow (1.0.37-beta.1)`
+  - `56412f7 chore: align project governance with bootstrap template`
+  - `361e37a release: v1.0.37`
   - `0e4f7a3 feat: progressive TV browse loading, disk summary cache (12h TTL), and tv-summaries batch endpoint (1.0.37)`
   - `3734752 docs: add REGOLA_OPERATIVA_ANTIGRAVITY.md and enable pre-execution review rule`
-  - `7bea439 feat: TV last_episode_to_air sort, async seasons badge, and detail seasons box (1.0.36)`
-  - `a0d3fff feat: 3-row detail modal, streaming mini-report, hide copied banner and empty TMDB pill (1.0.35)`
-- **Ultimi tag:** `v1.0.37-beta.1`, `v1.0.37`, `v1.0.36`, `v1.0.35`, `v1.0.34`
+  - `7b7ab1a release: v1.0.36`
+- **Ultimi tag:** `v1.0.38-beta.1`, `v1.0.37-beta.1`, `v1.0.37`, `v1.0.36`, `v1.0.35`
 <!-- SNAPSHOT_GIT_END -->
 
 ## Governance Files

@@ -16,7 +16,17 @@ from pathlib import Path
 from typing import Any
 
 from app import __version__
-from app.config import DEFAULT_SETTINGS, configure_ssl_environment, get_resource_root, get_user_data_dir, load_settings, save_settings
+from app.config import (
+    APP_CHANNEL,
+    APP_DISPLAY_NAME,
+    DEFAULT_SETTINGS,
+    IS_BETA,
+    configure_ssl_environment,
+    get_resource_root,
+    get_user_data_dir,
+    load_settings,
+    save_settings,
+)
 from app.db import (
     ensure_local_db,
     get_film_by_id,
@@ -53,6 +63,7 @@ from app.tmdb import (
     get_tmdb_movie_detail,
     get_tmdb_recommendations,
     get_tmdb_tv_detail,
+    get_tmdb_watch_providers_catalog,
     search_tmdb,
 )
 from app.tv_sources import list_tv_sources, normalize_tv_record, search_tv_sources
@@ -221,7 +232,10 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
             path = parsed.path.rstrip("/") or "/"
 
             if path == "/icon.png":
-                icon_path = _get_assets_dir() / "icon.png"
+                icon_name = "icon-beta.png" if IS_BETA else "icon.png"
+                icon_path = _get_assets_dir() / icon_name
+                if not icon_path.is_file():
+                    icon_path = _get_assets_dir() / "icon.png"
                 if not icon_path.is_file():
                     self._send_json({"error": "Icona non trovata"}, 404)
                     return
@@ -244,6 +258,9 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self._send_json(
                     {
                         "app_version": __version__,
+                        "is_beta": IS_BETA,
+                        "app_channel": APP_CHANNEL,
+                        "app_display_name": APP_DISPLAY_NAME,
                         "settings": settings,
                         "omdb_quota": get_omdb_quota_status(),
                         "imdb_status": get_imdb_status(),
@@ -401,6 +418,19 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(res, 200)
                 except Exception as exc:
                     self._send_json({"items": [], "sources_status": {}, "error": str(exc)}, 500)
+                return
+
+            if path == "/api/tmdb/watch-providers-catalog":
+                qs = urllib.parse.parse_qs(parsed.query)
+                force_refresh = (qs.get("refresh") or [""])[0] == "1"
+                settings = load_settings(ctx.settings_path)
+                res = get_tmdb_watch_providers_catalog(
+                    settings.get("tmdb_api_key", ""),
+                    region="IT",
+                    force_refresh=force_refresh,
+                )
+                status = 400 if res.get("missing_key") else (502 if not res.get("ok") else 200)
+                self._send_json(res, status)
                 return
 
             if path == "/api/tmdb/genres":
@@ -701,6 +731,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 if report.get("ok"):
                     settings["streaming_channels_url"] = report.get("channels_url") or req_url
                     settings["streaming_fallback_domains"] = dict(report.get("domains") or {})
+                    if report.get("updated_at"):
+                        settings["streaming_channels_last_updated"] = str(report["updated_at"])
                     save_settings(settings, ctx.settings_path)
                     report["settings"] = settings
                 status = 200 if report.get("ok") else 502
@@ -711,6 +743,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 settings = load_settings(ctx.settings_path)
                 paid_subs = settings.get("streaming_paid_subscriptions") if isinstance(settings.get("streaming_paid_subscriptions"), dict) else {}
                 free_off = settings.get("streaming_free_official") if isinstance(settings.get("streaming_free_official"), dict) else {}
+                extra_it = settings.get("streaming_tmdb_it_providers") if isinstance(settings.get("streaming_tmdb_it_providers"), list) else []
+                foreign_provs = settings.get("streaming_foreign_providers") if isinstance(settings.get("streaming_foreign_providers"), list) else []
                 res = check_enabled_services_for_title(
                     str(data.get("title_it") or ""),
                     title_orig=str(data.get("title_orig") or ""),
@@ -720,9 +754,12 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     raiplay_enabled=bool(settings.get("streaming_raiplay_enabled", True)),
                     paid_subscriptions=paid_subs,
                     free_official_enabled=free_off,
+                    extra_it_providers=extra_it,
+                    foreign_providers=foreign_provs,
                     youtube_api_key=str(settings.get("youtube_api_key") or ""),
+                    youtube_enabled=bool(settings.get("streaming_youtube_enabled", False)),
                     archive_enabled=bool(settings.get("streaming_archive_enabled", True)),
-                    arte_enabled=bool(settings.get("streaming_arte_enabled", True)),
+                    arte_enabled=bool(settings.get("streaming_arte_enabled", False)),
                     include_all_supported=True,
                     api_key=str(settings.get("tmdb_api_key") or ""),
                 )
@@ -767,6 +804,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 settings = load_settings(ctx.settings_path)
                 hub_url = str(settings.get("streaming_hub_url") or "").strip() or None
                 channels_url = str(settings.get("streaming_channels_url") or "").strip() or None
+                channels_last_updated = str(settings.get("streaming_channels_last_updated") or "").strip()
                 fallback_enabled = bool(settings.get("streaming_fallback_enabled", True))
                 fallback_domains = settings.get("streaming_fallback_domains") if isinstance(settings.get("streaming_fallback_domains"), dict) else {}
                 domain_order = settings.get("streaming_domain_order") if isinstance(settings.get("streaming_domain_order"), list) else []
@@ -776,6 +814,18 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 tmdb_id = data.get("tmdb_id")
                 media_type = str(data.get("media_type") or "movie")
                 want_stream = bool(data.get("stream", False))
+
+                def _persist_auto_refresh(result: dict[str, Any]) -> None:
+                    if not result.get("channels_refreshed"):
+                        return
+                    refreshed = result.pop("refreshed_domains", None)
+                    updated_at = str(result.get("channels_updated_at") or "").strip()
+                    if isinstance(refreshed, dict) and refreshed:
+                        settings["streaming_fallback_domains"] = refreshed
+                    if updated_at:
+                        settings["streaming_channels_last_updated"] = updated_at
+                    save_settings(settings, ctx.settings_path)
+
                 if want_stream:
                     self.send_response(200)
                     self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
@@ -798,6 +848,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         duration_min=data.get("duration_min"),
                         hub_url=hub_url,
                         channels_url=channels_url,
+                        channels_last_updated=channels_last_updated,
                         fallback_enabled=fallback_enabled,
                         fallback_domains=fallback_domains,
                         domain_order=domain_order,
@@ -808,6 +859,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         media_type=media_type,
                         progress_cb=_emit_ndjson,
                     )
+                    _persist_auto_refresh(res)
                     target_open_url = res.get("open_url") or res.get("search_url")
                     if res.get("ok") and target_open_url:
                         try:
@@ -825,6 +877,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     duration_min=data.get("duration_min"),
                     hub_url=hub_url,
                     channels_url=channels_url,
+                    channels_last_updated=channels_last_updated,
                     fallback_enabled=fallback_enabled,
                     fallback_domains=fallback_domains,
                     domain_order=domain_order,
@@ -834,6 +887,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     tmdb_id=tmdb_id,
                     media_type=media_type,
                 )
+                _persist_auto_refresh(res)
                 target_open_url = res.get("open_url") or res.get("search_url")
                 if res.get("ok") and target_open_url:
                     try:
@@ -951,17 +1005,18 @@ def start_server(port: int = 0) -> tuple[ThreadingHTTPServer, int]:
 
 def main() -> None:
     configure_ssl_environment()
-    parser = argparse.ArgumentParser(description="Mestolo 2011 desktop app")
+    parser = argparse.ArgumentParser(description=f"{APP_DISPLAY_NAME} desktop app")
     parser.add_argument("--headless", action="store_true", help="Avvia solo server locale senza finestra")
     parser.add_argument("--port", type=int, default=0, help="Porta locale")
     args = parser.parse_args()
 
-    threading.Thread(target=cleanup_legacy_installations, daemon=True).start()
+    if not IS_BETA:
+        threading.Thread(target=cleanup_legacy_installations, daemon=True).start()
     server, port = start_server(port=args.port)
     url = f"http://127.0.0.1:{port}"
 
     if args.headless:
-        print(f"Mestolo 2011 attivo su {url}")
+        print(f"{APP_DISPLAY_NAME} attivo su {url}")
         try:
             threading.Event().wait()
         except KeyboardInterrupt:
@@ -971,7 +1026,7 @@ def main() -> None:
     import webview
 
     win = webview.create_window(
-        "Mestolo 2011",
+        APP_DISPLAY_NAME,
         url,
         width=1160,
         height=820,
