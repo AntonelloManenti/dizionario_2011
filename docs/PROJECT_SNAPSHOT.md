@@ -5,18 +5,18 @@
 
 ## Git & Version State
 <!-- SNAPSHOT_GIT_START -->
-- **Ultimo aggiornamento:** `2026-12-31 23:52 UTC`
+- **Ultimo aggiornamento:** `2026-12-31 23:53 UTC`
 - **Branch attivo:** `dev`
-- **Versione:** `1.0.40-beta.1 (beta, from app/__init__.py)`
+- **Versione:** `1.0.40-beta.2 (beta, from app/__init__.py)`
 - **Stato Git (`git status --short`):**
   - `M STATO_PROGETTO.md`
-  - ` M app/ui/app.js`
+  - ` M app/__init__.py`
 - **Ultimi commit:**
+  - `c982a7d fix: limit vertical modal metadata layout to TV series in discover mode`
   - `9bcc153 feat: align detail modal metadata layout and season/episode pills with list cards`
   - `debde28 fix: remove redundant TMDB footer button and hide empty footer in discover modal`
   - `8d9ca63 fix: hide update action buttons during download and add cancel button`
   - `6902497 chore(release): bump version to 1.0.40-beta.1`
-  - `7591d33 feat: persist independent state across search, discover movie, and discover tv tabs`
 - **Ultimi tag:** `v1.0.40-beta.1`, `v1.0.39`, `v1.0.39-beta.1`, `v1.0.38`, `v1.0.38-beta.1`
 <!-- SNAPSHOT_GIT_END -->
 
