@@ -1291,7 +1291,48 @@ mark.search-highlight {
   border: 1px solid var(--border-mid);
   background: var(--surface-soft);
 }
+.sub-panel.streaming-nested-card {
+  margin-top: 10px;
+  background: var(--surface-nested);
+  border-color: var(--border-mid);
+}
 .sub-panel h3 { margin: 0 0 8px; font-size: 1rem; color: var(--text); }
+
+.api-key-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+.api-key-input-wrap input {
+  width: 100%;
+  padding-right: 40px;
+}
+.btn-toggle-eye {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-teal);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.btn-toggle-eye:hover {
+  background: var(--ink-teal-soft);
+  color: var(--ink-teal-dark);
+}
+.btn-toggle-eye[data-visible="true"] {
+  color: var(--accent-primary);
+}
 
 .diff-row {
   display: grid;

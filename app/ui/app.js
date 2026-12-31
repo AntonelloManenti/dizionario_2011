@@ -4208,6 +4208,33 @@ function formatImdbLastUpdated(isoStr) {
   return `${datePart} alle ${timePart}`;
 }
 
+const EYE_ICON_SHOW_SVG = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>';
+const EYE_ICON_HIDE_SVG = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>';
+
+window.toggleApiKeyVisibility = function(inputId, btn) {
+  const inp = document.getElementById(inputId);
+  if (!inp) return;
+  const showing = inp.type === 'text';
+  inp.type = showing ? 'password' : 'text';
+  if (btn) {
+    const nextVisible = !showing;
+    btn.setAttribute('data-visible', nextVisible ? 'true' : 'false');
+    const lbl = nextVisible ? 'Nascondi API Key' : 'Mostra API Key';
+    btn.setAttribute('aria-label', lbl);
+    btn.setAttribute('title', lbl);
+    btn.innerHTML = nextVisible ? EYE_ICON_HIDE_SVG : EYE_ICON_SHOW_SVG;
+  }
+};
+
+function renderApiKeyInputWithEyeHtml(inputId, value, placeholderText, onInputAttr = '') {
+  return `
+    <div class="api-key-input-wrap">
+      <input id="${inputId}" type="password" value="${escHtml(value || '')}" placeholder="${escHtml(placeholderText)}"${onInputAttr ? ` oninput="${onInputAttr}"` : ''} />
+      <button type="button" class="btn-toggle-eye" data-visible="false" aria-label="Mostra API Key" title="Mostra API Key" onclick="toggleApiKeyVisibility('${escHtml(inputId)}', this)">${EYE_ICON_SHOW_SVG}</button>
+    </div>
+  `;
+}
+
 function getApiKeyMeta(kind) {
   if (kind === 'tmdb') {
     return { title: 'TMDB', keyField: 'tmdb_api_key', settingsInputId: 'setTmdb' };
@@ -4286,15 +4313,16 @@ function renderApiKeyCardHtml(kind, context = 'settings') {
     ? `<button type="button" id="${saveBtnId}" class="btn-save" style="display:none;" onclick="saveApiKeyFromCard('${kind}', '${inputId}', '${context}')">Aggiorna chiave ${title}</button>`
     : `<button type="button" id="${saveBtnId}" class="btn-save" onclick="saveApiKeyFromCard('${kind}', '${inputId}', '${context}')">Salva chiave ${title}</button>`;
 
+  const panelCls = context === 'streaming' ? 'sub-panel streaming-nested-card' : 'sub-panel';
   return `
-    <div class="sub-panel">
+    <div class="${panelCls}">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
         <h3 style="margin:0;">${title}</h3>
         <span class="role-badge ${currentKey ? 'role-ok' : ''}">${currentKey ? 'Chiave configurata' : 'Non configurata'}</span>
       </div>
       <div class="edit-field">
         <label for="${inputId}">${labelText}</label>
-        <input id="${inputId}" type="password" value="${escHtml(appSettings[keyField] || '')}" placeholder="${placeholderText}" oninput="onApiKeyInputChange('${kind}', '${context}', this.value)" />
+        ${renderApiKeyInputWithEyeHtml(inputId, appSettings[keyField] || '', placeholderText, `onApiKeyInputChange('${kind}', '${context}', this.value)`)}
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center;">
         ${saveBtnHtml}
@@ -4789,20 +4817,7 @@ function renderStreamingSettingsPanelHtml() {
             <span>ARTE.tv (nessuna key)</span>
           </label>
         </div>
-        <div class="edit-field" style="margin-top:6px;">
-          <label for="streamApiKey_youtube">YouTube Data API v3 Key ${ytKey ? '<span class="role-badge role-ok" style="margin-left:6px;">Configurata</span>' : '<span class="role-badge" style="margin-left:6px;">Non configurata</span>'}</label>
-          <input id="streamApiKey_youtube" type="password" value="${escHtml(ytKey)}" placeholder="Inserisci API Key YouTube Data v3" />
-        </div>
-        ${ytKey ? '' : `
-        <div class="tmdb-guide-box" style="margin-top:8px;">
-          <div class="tmdb-guide-title">Come ottenere la API Key di YouTube Data API v3</div>
-          <ol class="tmdb-guide-list">
-            <li>Apri <a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud Console</a>.</li>
-            <li>Abilita <strong>YouTube Data API v3</strong> in <em>API e servizi → Libreria</em>.</li>
-            <li>Vai in <em>Credenziali → Crea credenziali → Chiave API</em> e incollala qui sopra.</li>
-          </ol>
-        </div>
-        `}
+        ${renderApiKeyCardHtml('youtube', 'streaming')}
       </div>
 
       <div class="streaming-subsection">
@@ -5051,7 +5066,6 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
       </div>
       ${renderApiKeyCardHtml('tmdb', 'settings')}
       ${renderApiKeyCardHtml('omdb', 'settings')}
-      ${renderApiKeyCardHtml('youtube', 'settings')}
       <div class="modal-footer">
         <button type="button" class="btn-save" onclick="saveSettingsModal()">Salva impostazioni</button>
       </div>
@@ -5156,13 +5170,6 @@ window.saveSettingsModal = async () => {
   if (tmdbEl) appSettings.tmdb_api_key = tmdbEl.value.trim();
   const omdbEl = document.getElementById('setOmdb');
   if (omdbEl) appSettings.omdb_api_key = omdbEl.value.trim();
-  const ytEl = document.getElementById('setYoutube');
-  if (ytEl) {
-    const prevYt = String(appSettings.youtube_api_key || '').trim();
-    const nextYt = ytEl.value.trim();
-    appSettings.youtube_api_key = nextYt;
-    if (nextYt !== prevYt) streamingAutoBadgesCache.clear();
-  }
   const webEl = document.getElementById('setAllowWebSearch');
   if (webEl) appSettings.allow_ai_web_search = Boolean(webEl.checked);
   await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(appSettings) });
