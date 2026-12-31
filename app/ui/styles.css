@@ -2399,6 +2399,25 @@ body.mode-discover .source-toggle {
 .tv-seasons-pill:empty {
   display: none;
 }
+.modal-meta-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.94rem;
+  line-height: 1.48;
+  color: #2f3b3e;
+  margin-bottom: 4px;
+}
+.modal-meta-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 3px;
+}
+.modal-meta-pills .tv-seasons-pill {
+  margin-left: 0;
+}
 .tv-seasons-box {
   margin: 10px 0 6px;
   padding: 9px 12px;

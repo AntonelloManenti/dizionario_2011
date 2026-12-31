@@ -5,18 +5,19 @@
 
 ## Git & Version State
 <!-- SNAPSHOT_GIT_START -->
-- **Ultimo aggiornamento:** `2026-12-31 23:42 UTC`
+- **Ultimo aggiornamento:** `2026-12-31 23:49 UTC`
 - **Branch attivo:** `dev`
 - **Versione:** `1.0.40-beta.1 (beta, from app/__init__.py)`
 - **Stato Git (`git status --short`):**
   - `M STATO_PROGETTO.md`
   - ` M app/ui/app.js`
+  - ` M app/ui/styles.css`
 - **Ultimi commit:**
+  - `debde28 fix: remove redundant TMDB footer button and hide empty footer in discover modal`
   - `8d9ca63 fix: hide update action buttons during download and add cancel button`
   - `6902497 chore(release): bump version to 1.0.40-beta.1`
   - `7591d33 feat: persist independent state across search, discover movie, and discover tv tabs`
   - `e4441c9 fix: hide export bar in discover mode detail modal`
-  - `9e05c41 fix: unify recommended modal template, clean TMDB pills and IMDb rating chips`
 - **Ultimi tag:** `v1.0.40-beta.1`, `v1.0.39`, `v1.0.39-beta.1`, `v1.0.38`, `v1.0.38-beta.1`
 <!-- SNAPSHOT_GIT_END -->
 
