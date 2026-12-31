@@ -6115,10 +6115,11 @@ function showUpdateModal(info) {
     <div id="updateInstallStatus" style="margin-top:10px;font-size:0.9rem;color:#334155;">
       ${isStaged ? '<span style="color:#15803d;font-weight:600;">Pacchetto già scaricato e pronto: verrà installato alla chiusura dell\'app (senza riaprire).</span>' : ''}
     </div>
-    <div class="modal-footer">
-      <button type="button" class="btn-cancel" onclick="closeModal()">Più tardi</button>
+    <div id="updateModalFooter" class="modal-footer">
+      <button type="button" id="laterUpdateBtn" class="btn-cancel" onclick="closeModal()">Più tardi</button>
       <button type="button" id="stageExitUpdateBtn" class="btn-std" ${isStaged ? 'disabled' : ''} onclick="stageUpdateOnExit()">Installa alla chiusura (senza riaprire)</button>
       <button type="button" id="installUpdateBtn" class="btn-save" onclick="installAppUpdate(true)">Aggiorna e riavvia ora</button>
+      <button type="button" id="cancelUpdateBtn" class="btn-stop" style="display:none;" onclick="cancelAppUpdate()">Annulla aggiornamento</button>
     </div>
   `;
   modal.classList.add('open');
@@ -6134,8 +6135,41 @@ function renderUpdateProgressHtml(pct, message) {
   `;
 }
 
+function setUpdateModalDownloadingUI(isDownloading, keepStagedDisabled = false) {
+  const laterBtn = document.getElementById('laterUpdateBtn');
+  const stageBtn = document.getElementById('stageExitUpdateBtn');
+  const installBtn = document.getElementById('installUpdateBtn');
+  const cancelBtn = document.getElementById('cancelUpdateBtn');
+  if (laterBtn) laterBtn.style.display = isDownloading ? 'none' : '';
+  if (stageBtn) {
+    stageBtn.style.display = isDownloading ? 'none' : '';
+    stageBtn.disabled = Boolean(isDownloading || keepStagedDisabled);
+  }
+  if (installBtn) {
+    installBtn.style.display = isDownloading ? 'none' : '';
+    installBtn.disabled = Boolean(isDownloading);
+  }
+  if (cancelBtn) {
+    cancelBtn.style.display = isDownloading ? '' : 'none';
+    cancelBtn.disabled = false;
+  }
+}
+
+window.cancelAppUpdate = async function() {
+  const cancelBtn = document.getElementById('cancelUpdateBtn');
+  const st = document.getElementById('updateInstallStatus');
+  if (cancelBtn) cancelBtn.disabled = true;
+  if (st) st.textContent = 'Annullamento aggiornamento in corso...';
+  try {
+    await fetch('/api/app-update/cancel', { method: 'POST' });
+  } catch { /* ignore transient error; backend loop will abort or fail */ }
+};
+
 async function _runUpdateDownloadCall(endpoint, bodyObj, statusEl, btnsToDisable, onSuccess) {
+  const info = window._pendingUpdateInfo;
+  const isStagedNow = Boolean(info && stagedUpdateVersion && stagedUpdateVersion === info.latest_version);
   btnsToDisable.forEach(b => { if (b) b.disabled = true; });
+  setUpdateModalDownloadingUI(true, isStagedNow);
   if (statusEl) statusEl.innerHTML = renderUpdateProgressHtml(0, 'Connessione al server di aggiornamento...');
 
   let polling = true;
@@ -6161,15 +6195,19 @@ async function _runUpdateDownloadCall(endpoint, bodyObj, statusEl, btnsToDisable
     polling = false;
     clearInterval(pollTimer);
     if (!resp.ok || !data.ok) {
-      btnsToDisable.forEach(b => { if (b) b.disabled = false; });
-      if (statusEl) statusEl.textContent = 'Errore aggiornamento: ' + (data.error || resp.status);
+      setUpdateModalDownloadingUI(false, isStagedNow);
+      if (statusEl) {
+        statusEl.textContent = data && data.cancelled
+          ? 'Aggiornamento annullato.'
+          : ('Errore aggiornamento: ' + (data.error || resp.status));
+      }
       return;
     }
     onSuccess(data);
   } catch (err) {
     polling = false;
     clearInterval(pollTimer);
-    btnsToDisable.forEach(b => { if (b) b.disabled = false; });
+    setUpdateModalDownloadingUI(false, isStagedNow);
     if (statusEl) statusEl.textContent = 'Errore: ' + err.message;
   }
 }
@@ -6186,6 +6224,8 @@ window.installAppUpdate = async function(relaunch = true) {
     st,
     [btn, stageBtn],
     () => {
+      const cancelBtn = document.getElementById('cancelUpdateBtn');
+      if (cancelBtn) cancelBtn.style.display = 'none';
       if (st) st.innerHTML = renderUpdateProgressHtml(100, relaunch ? 'Installazione avviata (100%), riavvio in corso...' : 'Installazione avviata (100%), chiusura in corso...');
     },
   );
@@ -6204,7 +6244,7 @@ window.stageUpdateOnExit = async function() {
     [btn, stageBtn],
     () => {
       stagedUpdateVersion = info.latest_version || '';
-      if (btn) btn.disabled = false;
+      setUpdateModalDownloadingUI(false, true);
       if (st) {
         st.innerHTML = '<span style="color:#15803d;font-weight:600;">Aggiornamento scaricato e pronto! Verrà installato alla chiusura dell\'app (senza riaprire).</span>';
       }

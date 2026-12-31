@@ -1,5 +1,5 @@
 # STATO PROGETTO: MESTOLO 2011
-Ultimo aggiornamento: 01/01/2027 00:31
+Ultimo aggiornamento: 01/01/2027 00:40
 
 ## 0. Regola di priorità
 Questo documento riflette lo stato reale del codice e ha priorità assoluta su tutte le vecchie conversazioni o appunti precedenti in caso di contrasto.
@@ -19,7 +19,7 @@ Questo documento riflette lo stato reale del codice e ha priorità assoluta su t
   - `app/unified_search.py` — ricerca parallela multi-fonte, matching e ricerca web opzionale.
   - `app/streaming.py` — risoluzione streaming free (`.meme` + JSON Stream4Me), filtri anti-domini scaduti/parcheggiati, piattaforme gratuite ufficiali, servizi in abbonamento, API dedicate (YouTube Data API v3, Internet Archive, ARTE.tv) e fallback estero.
   - `app/exporter.py` — esportazione `.xlsx`, `.pdf`, `.docx`.
-  - `app/updater.py` — auto-update da GitHub Releases (SHA-256, preserva `mereghetti_full.db`).
+  - `app/updater.py` — auto-update da GitHub Releases (SHA-256, preserva `mereghetti_full.db`, annullamento download in corso via `/api/app-update/cancel`).
   - `app/ui/index.html`, `app/ui/styles.css`, `app/ui/app.js` (+ sfondo risograph, watermark, font `AmaticSC-Bold.ttf`) — UI unificata.
   - `data/db/mereghetti_full.db` — DB SQLite principale (copy-once, mai sovrascritto lato utente).
   - `tests/test_*.py` — 75 test unitari Python.

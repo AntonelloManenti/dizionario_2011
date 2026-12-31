@@ -75,6 +75,8 @@ from app.unified_search import (
     search_wikipedia_entries,
 )
 from app.updater import (
+    UpdateCancelledError,
+    cancel_update_download,
     check_for_updates,
     cleanup_legacy_installations,
     download_and_verify_update,
@@ -619,6 +621,11 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self.wfile.write(content)
                 return
 
+            if path == "/api/app-update/cancel":
+                cancel_update_download()
+                self._send_json({"ok": True, "cancelled": True})
+                return
+
             if path == "/api/app-update/install":
                 try:
                     installer_path = download_and_verify_update(
@@ -628,6 +635,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     relaunch = bool(data.get("relaunch", True))
                     self._send_json({"ok": True, "installing": True, "relaunch": relaunch})
                     threading.Timer(0.3, launch_installer_and_exit, args=(installer_path,), kwargs={"relaunch": relaunch}).start()
+                except UpdateCancelledError as exc:
+                    self._send_json({"ok": False, "cancelled": True, "error": str(exc)})
                 except Exception as exc:
                     self._send_json({"ok": False, "error": str(exc)}, 500)
                 return
@@ -640,6 +649,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     )
                     ctx.pending_exit_installer = installer_path
                     self._send_json({"ok": True, "staged": True})
+                except UpdateCancelledError as exc:
+                    self._send_json({"ok": False, "cancelled": True, "error": str(exc)})
                 except Exception as exc:
                     self._send_json({"ok": False, "error": str(exc)}, 500)
                 return
