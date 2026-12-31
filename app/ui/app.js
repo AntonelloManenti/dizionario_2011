@@ -4262,7 +4262,7 @@ function renderModalView(itemKey) {
       : '';
 
     const extLinks = [];
-    if (f.tmdb_url) extLinks.push(`<a class="btn-std" style="text-decoration:none;" href="${escHtml(f.tmdb_url)}" target="_blank" rel="noopener">TMDB</a>`);
+    if (!isDiscoverOnly && f.tmdb_url) extLinks.push(`<a class="btn-std" style="text-decoration:none;" href="${escHtml(f.tmdb_url)}" target="_blank" rel="noopener">TMDB</a>`);
     if (f.omdb_url) extLinks.push(`<a class="btn-std" style="text-decoration:none;" href="${escHtml(f.omdb_url)}" target="_blank" rel="noopener">IMDb</a>`);
     if (f.wiki_url) extLinks.push(`<a class="btn-std" style="text-decoration:none;" href="${escHtml(f.wiki_url)}" target="_blank" rel="noopener">Wikipedia</a>`);
     const hasImdbInRatings = Array.isArray(f.ratings) && f.ratings.some(r => r && (r.source === 'imdb' || /imdb/i.test(String(r.label || ''))));
@@ -4307,10 +4307,10 @@ function renderModalView(itemKey) {
         <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'docx')">Word (.docx)</button>
         <span id="exportSingleStatus" style="font-size:0.8rem;color:#475569;margin-left:auto;"></span>
       </div>` : ''}
-      <div class="modal-footer">
+      ${extLinks.length ? `<div class="modal-footer">
         ${extLinks.join(' ')}
         <span style="flex:1;"></span>
-      </div>
+      </div>` : ''}
       ${renderRecommendationsSectionHtml(itemKey)}
     `;
     modal.classList.add('open');
