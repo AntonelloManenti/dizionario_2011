@@ -1759,9 +1759,17 @@ mark.search-highlight {
   font-size: 0.8rem;
   color: var(--muted);
 }
+body.mode-discover .results {
+  max-width: 1180px;
+}
 body.mode-discover .unified-sources-summary {
-  background: rgba(226, 240, 236, 0.90);
-  border-color: rgba(15, 95, 90, 0.30);
+  background: rgba(253, 248, 235, 0.94);
+  border: 1.5px solid rgba(15, 95, 90, 0.20);
+  border-radius: 16px;
+  padding: 16px 20px;
+  gap: 0;
+  margin: 0 0 18px;
+  box-shadow: 0 2px 10px rgba(14, 77, 82, 0.06);
 }
 .unified-sources-row {
   display: flex;
@@ -1773,50 +1781,275 @@ body.mode-discover .unified-sources-summary {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
-  padding-top: 4px;
-  border-top: 1px dashed rgba(200, 35, 72, 0.20);
+  gap: 6px;
+  padding: 10px 0;
+  border-top: 1px solid rgba(200, 35, 72, 0.14);
 }
 body.mode-discover .unified-categories-row {
-  border-top-color: rgba(15, 95, 90, 0.22);
+  border-top-color: rgba(15, 95, 90, 0.14);
+  padding: 11px 0;
 }
 .unified-sources-summary > .unified-categories-row:first-child {
   border-top: none;
   padding-top: 0;
 }
+.novita-filter-label {
+  color: var(--ink-teal-dark);
+  font-weight: 700;
+  font-size: 0.84rem;
+  white-space: nowrap;
+  margin-right: 4px;
+}
+.novita-pills-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+}
+.novita-v-divider {
+  width: 1px;
+  height: 22px;
+  background: rgba(15, 95, 90, 0.22);
+  margin: 0 10px;
+  flex-shrink: 0;
+}
+.novita-year-row {
+  justify-content: flex-start;
+  row-gap: 8px;
+}
+.novita-year-range-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.novita-select-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.8rem;
+  color: var(--ink-teal-dark);
+  white-space: nowrap;
+}
+.novita-rating-country-row {
+  align-items: center;
+  row-gap: 8px;
+}
+.novita-rating-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.novita-country-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 360px;
+}
+.novita-dist-segmented {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1.5px solid rgba(15, 95, 90, 0.28);
+  background: var(--surface-soft);
+  overflow: hidden;
+}
+.novita-dist-btn {
+  padding: 5px 14px;
+  border: none;
+  border-right: 1px solid rgba(15, 95, 90, 0.16);
+  background: transparent;
+  color: var(--ink-teal-dark);
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.novita-dist-btn:last-child {
+  border-right: none;
+}
+.novita-dist-btn:hover:not(.active) {
+  background: var(--ink-teal-soft);
+}
+.novita-dist-btn.active {
+  background: #0f5f5a;
+  color: #ffffff;
+}
 .novita-filter-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   flex-wrap: wrap;
-  padding-top: 6px;
+  padding-top: 12px;
   margin-top: 2px;
-  border-top: 1px solid rgba(15, 95, 90, 0.22);
+  border-top: 1px solid rgba(15, 95, 90, 0.18);
+}
+.novita-footer-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.novita-default-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: #efe5cc;
+  border: 1px solid rgba(15, 95, 90, 0.16);
+  color: #3f5557;
+  font-size: 0.78rem;
+  font-weight: 700;
 }
 .novita-filter-count {
-  font-size: 0.78rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #2f4b4d;
+}
+.novita-local-filter-note {
+  font-size: 0.74rem;
+  font-style: italic;
+  color: #5b7274;
+}
+.novita-sort-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
   font-weight: 600;
-  color: #3f5557;
+  color: var(--ink-teal-dark);
+}
+.novita-sort-wrap .unified-sort-select:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+.novita-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: stretch;
+}
+.novita-card {
+  margin: 0 !important;
+  padding: 16px !important;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  box-sizing: border-box;
+}
+.novita-card .unified-card-layout {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  height: 100%;
+}
+.novita-card .unified-poster {
+  width: 118px;
+  min-width: 118px;
+  border-radius: 10px;
+  object-fit: cover;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.14);
+}
+.novita-card .unified-card-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.novita-card-title {
+  margin: 0;
+  font-size: 1.32rem;
+  line-height: 1.18;
+  color: var(--ink-teal-dark);
+  width: 100%;
+  word-break: break-word;
+}
+.novita-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.novita-card-actions .streaming-actions-inline {
+  margin-left: 0 !important;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.novita-card-meta-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.84rem;
+  line-height: 1.42;
+  color: #2f3b3e;
+}
+.novita-card-meta-row strong {
+  color: var(--ink-teal-dark);
+  font-weight: 700;
+}
+.novita-card-seasons-row {
+  margin: 3px 0 1px;
+}
+.novita-card-seasons-row:has(.tv-seasons-pill:empty) {
+  display: none;
+}
+.novita-card-seasons-row .tv-seasons-pill {
+  margin-left: 0 !important;
+}
+.novita-card-ratings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.novita-card-synopsis {
+  margin-top: 2px;
+  font-size: 0.83rem;
+  line-height: 1.45;
+  color: #2e3a3d;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.novita-card-synopsis strong {
+  color: var(--ink-teal-dark);
+  font-weight: 700;
+}
+@media (max-width: 900px) {
+  .novita-cards-grid {
+    grid-template-columns: 1fr;
+  }
+  .novita-v-divider {
+    display: none;
+  }
 }
 .btn-reset-filters {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 12px;
+  gap: 5px;
+  padding: 5px 13px;
   border-radius: 999px;
-  border: 1.5px solid #8c989b;
-  background: #e5dfd1;
-  color: #263238;
-  font-size: 0.75rem;
+  border: 1.5px solid rgba(200, 35, 72, 0.35);
+  background: #fdf8eb;
+  color: #b01e40;
+  font-size: 0.78rem;
   font-weight: 700;
   cursor: pointer;
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 .btn-reset-filters:hover {
-  background: #d5cdbb;
-  border-color: #5f6e72;
-  color: #151c20;
+  background: #fceef1;
+  border-color: #c82348;
+  color: #8f1632;
 }
 .unified-cat-pill {
   display: inline-flex;

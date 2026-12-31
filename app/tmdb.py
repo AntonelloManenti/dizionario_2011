@@ -23,6 +23,10 @@ _TV_SUMMARY_CACHE_TTL_SEC = 12 * 3600.0
 _TV_SUMMARY_CACHE: dict[str, dict[str, Any]] = {}
 _TV_SUMMARY_CACHE_LOADED = False
 _TV_SUMMARY_CACHE_LOCK = threading.Lock()
+_MOVIE_SUMMARY_CACHE_TTL_SEC = 12 * 3600.0
+_MOVIE_SUMMARY_CACHE: dict[str, dict[str, Any]] = {}
+_MOVIE_SUMMARY_CACHE_LOADED = False
+_MOVIE_SUMMARY_CACHE_LOCK = threading.Lock()
 VALID_TMDB_SEARCH_FIELDS = {
     "titolo_it",
     "titolo_orig",
@@ -500,11 +504,13 @@ def _load_tv_summary_cache_locked() -> None:
         except (ValueError, TypeError):
             continue
         if (now - updated_at) < _TV_SUMMARY_CACHE_TTL_SEC:
+            raw_dur = v.get("durata_min")
             _TV_SUMMARY_CACHE[str(k)] = {
                 "stagioni": v.get("stagioni"),
                 "episodi": v.get("episodi"),
                 "seasons": v.get("seasons") if isinstance(v.get("seasons"), list) else [],
                 "last_episode_air_date": str(v.get("last_episode_air_date") or "").strip(),
+                "durata_min": int(raw_dur) if isinstance(raw_dur, (int, float)) and int(raw_dur) > 0 else None,
                 "popularity": float(v.get("popularity") or 0.0),
                 "updated_at": updated_at,
             }
@@ -521,11 +527,13 @@ def _save_tv_summary_cache_locked() -> None:
             del _TV_SUMMARY_CACHE[k]
             continue
         if (now - updated_at) < _TV_SUMMARY_CACHE_TTL_SEC:
+            raw_dur = v.get("durata_min")
             payload[str(k)] = {
                 "stagioni": v.get("stagioni"),
                 "episodi": v.get("episodi"),
                 "seasons": v.get("seasons") if isinstance(v.get("seasons"), list) else [],
                 "last_episode_air_date": str(v.get("last_episode_air_date") or "").strip(),
+                "durata_min": int(raw_dur) if isinstance(raw_dur, (int, float)) and int(raw_dur) > 0 else None,
                 "popularity": float(v.get("popularity") or 0.0),
                 "updated_at": updated_at,
             }
@@ -554,6 +562,20 @@ def _get_cached_tv_summary(tv_id: int) -> dict[str, Any] | None:
         return None
 
 
+def _extract_tv_episode_runtime(data: dict[str, Any]) -> int | None:
+    raw_list = data.get("episode_run_time")
+    if isinstance(raw_list, list):
+        valid = [int(x) for x in raw_list if isinstance(x, (int, float)) and int(x) > 0]
+        if valid:
+            return round(sum(valid) / len(valid))
+    last_ep = data.get("last_episode_to_air")
+    if isinstance(last_ep, dict):
+        rt = last_ep.get("runtime")
+        if isinstance(rt, (int, float)) and int(rt) > 0:
+            return int(rt)
+    return None
+
+
 def _extract_tv_summary_fields(data: dict[str, Any], today_str: str | None = None) -> dict[str, Any]:
     seasons_count = data.get("number_of_seasons")
     episodes = data.get("number_of_episodes")
@@ -566,6 +588,7 @@ def _extract_tv_summary_fields(data: dict[str, Any], today_str: str | None = Non
         "episodi": int(episodes) if isinstance(episodes, int) and episodes > 0 else None,
         "seasons": released_seasons,
         "last_episode_air_date": last_ep_air_date,
+        "durata_min": _extract_tv_episode_runtime(data),
         "popularity": float(data.get("popularity") or 0.0),
         "updated_at": time.time(),
     }
@@ -573,11 +596,13 @@ def _extract_tv_summary_fields(data: dict[str, Any], today_str: str | None = Non
 
 def _set_cached_tv_summary(tv_id: int, summary: dict[str, Any], persist: bool = True) -> None:
     sid = str(int(tv_id))
+    raw_dur = summary.get("durata_min")
     minimal = {
         "stagioni": summary.get("stagioni"),
         "episodi": summary.get("episodi"),
         "seasons": summary.get("seasons") if isinstance(summary.get("seasons"), list) else [],
         "last_episode_air_date": str(summary.get("last_episode_air_date") or "").strip(),
+        "durata_min": int(raw_dur) if isinstance(raw_dur, (int, float)) and int(raw_dur) > 0 else None,
         "popularity": float(summary.get("popularity") or 0.0),
         "updated_at": float(summary.get("updated_at") or time.time()),
     }
@@ -659,6 +684,165 @@ def fetch_tmdb_tv_summaries_batch(ids: list[int], api_key: str) -> dict[str, Any
                     for sid, summary in new_entries.items():
                         _TV_SUMMARY_CACHE[str(sid)] = summary
                     _save_tv_summary_cache_locked()
+
+    return {
+        "ok": True,
+        "summaries": summaries,
+        "cached": cached_count,
+        "fetched": fetched_count,
+    }
+
+
+def _get_movie_summary_cache_path():
+    return get_user_data_dir() / "cache" / "movie_summary.json"
+
+
+def _load_movie_summary_cache_locked() -> None:
+    global _MOVIE_SUMMARY_CACHE_LOADED
+    if _MOVIE_SUMMARY_CACHE_LOADED:
+        return
+    _MOVIE_SUMMARY_CACHE_LOADED = True
+    path = _get_movie_summary_cache_path()
+    if not path.is_file():
+        return
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(raw, dict):
+        return
+    now = time.time()
+    for k, v in raw.items():
+        if not isinstance(v, dict):
+            continue
+        try:
+            updated_at = float(v.get("updated_at") or 0.0)
+        except (ValueError, TypeError):
+            continue
+        if (now - updated_at) < _MOVIE_SUMMARY_CACHE_TTL_SEC:
+            raw_dur = v.get("durata_min")
+            _MOVIE_SUMMARY_CACHE[str(k)] = {
+                "regista": str(v.get("regista") or "").strip(),
+                "durata_min": int(raw_dur) if isinstance(raw_dur, (int, float)) and int(raw_dur) > 0 else None,
+                "paese": str(v.get("paese") or "").strip(),
+                "release_date": str(v.get("release_date") or "").strip(),
+                "updated_at": updated_at,
+            }
+
+
+def _save_movie_summary_cache_locked() -> None:
+    path = _get_movie_summary_cache_path()
+    now = time.time()
+    payload: dict[str, dict[str, Any]] = {}
+    for k, v in list(_MOVIE_SUMMARY_CACHE.items()):
+        try:
+            updated_at = float(v.get("updated_at") or 0.0)
+        except (ValueError, TypeError):
+            del _MOVIE_SUMMARY_CACHE[k]
+            continue
+        if (now - updated_at) < _MOVIE_SUMMARY_CACHE_TTL_SEC:
+            raw_dur = v.get("durata_min")
+            payload[str(k)] = {
+                "regista": str(v.get("regista") or "").strip(),
+                "durata_min": int(raw_dur) if isinstance(raw_dur, (int, float)) and int(raw_dur) > 0 else None,
+                "paese": str(v.get("paese") or "").strip(),
+                "release_date": str(v.get("release_date") or "").strip(),
+                "updated_at": updated_at,
+            }
+        else:
+            del _MOVIE_SUMMARY_CACHE[k]
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp_path, path)
+    except OSError:
+        pass
+
+
+def _get_cached_movie_summary(movie_id: int) -> dict[str, Any] | None:
+    mid = str(int(movie_id))
+    now = time.time()
+    with _MOVIE_SUMMARY_CACHE_LOCK:
+        _load_movie_summary_cache_locked()
+        entry = _MOVIE_SUMMARY_CACHE.get(mid)
+        if not entry:
+            return None
+        if (now - float(entry.get("updated_at") or 0.0)) < _MOVIE_SUMMARY_CACHE_TTL_SEC:
+            return dict(entry)
+        _MOVIE_SUMMARY_CACHE.pop(mid, None)
+        return None
+
+
+def _extract_movie_summary_fields(data: dict[str, Any]) -> dict[str, Any]:
+    credits = data.get("credits") or {}
+    crew = credits.get("crew") or []
+    directors = [str(c.get("name") or "").strip() for c in crew if c.get("job") == "Director" and c.get("name")]
+    countries = [str(c.get("name") or "").strip() for c in (data.get("production_countries") or []) if c.get("name")]
+    raw_rt = data.get("runtime")
+    return {
+        "regista": ", ".join(dict.fromkeys(directors)),
+        "durata_min": int(raw_rt) if isinstance(raw_rt, (int, float)) and int(raw_rt) > 0 else None,
+        "paese": ", ".join(countries),
+        "release_date": str(data.get("release_date") or "").strip(),
+        "updated_at": time.time(),
+    }
+
+
+def fetch_tmdb_movie_summaries_batch(ids: list[int], api_key: str) -> dict[str, Any]:
+    """Return minimal movie summaries (director, runtime, countries) using a disk-backed cache."""
+    key = (api_key or "").strip()
+    if not key:
+        return {"ok": False, "missing_key": True, "error": "API Key TMDB non configurata.", "summaries": {}}
+
+    clean_ids: list[int] = []
+    seen: set[int] = set()
+    for raw in ids:
+        try:
+            iid = int(raw)
+        except (ValueError, TypeError):
+            continue
+        if iid <= 0 or iid in seen:
+            continue
+        seen.add(iid)
+        clean_ids.append(iid)
+        if len(clean_ids) >= 60:
+            break
+
+    summaries: dict[str, dict[str, Any]] = {}
+    missing: list[int] = []
+    for mid in clean_ids:
+        cached = _get_cached_movie_summary(mid)
+        if cached is not None:
+            summaries[str(mid)] = cached
+        else:
+            missing.append(mid)
+
+    cached_count = len(summaries)
+    fetched_count = 0
+    if missing:
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futs = {
+                mid: pool.submit(_tmdb_get, f"/movie/{mid}", key, {"append_to_response": "credits"})
+                for mid in missing
+            }
+            new_entries: dict[int, dict[str, Any]] = {}
+            for mid, fut in futs.items():
+                try:
+                    data = fut.result()
+                except Exception:
+                    continue
+                if isinstance(data, dict):
+                    summary = _extract_movie_summary_fields(data)
+                    new_entries[mid] = summary
+                    summaries[str(mid)] = summary
+            if new_entries:
+                fetched_count = len(new_entries)
+                with _MOVIE_SUMMARY_CACHE_LOCK:
+                    _load_movie_summary_cache_locked()
+                    for mid, summary in new_entries.items():
+                        _MOVIE_SUMMARY_CACHE[str(mid)] = summary
+                    _save_movie_summary_cache_locked()
 
     return {
         "ok": True,
@@ -1006,19 +1190,32 @@ def discover_latest_tmdb_movies(
         has_past_year = any(y < current_year for y in selected_years)
         apply_exact_years_postfilter = True
 
-    sort_by = "popularity.desc" if (has_filters and has_past_year) else default_sort
+    requested_sort = str(flt.get("sort_by") or "").strip().lower()
+    if has_filters:
+        if requested_sort in ("rating", "vote_average.desc"):
+            sort_by = "vote_average.desc"
+        elif requested_sort in ("latest", "year", "primary_release_date.desc", "first_air_date.desc", "seasons", "episodes"):
+            sort_by = default_sort
+        elif requested_sort in ("popularity.desc",):
+            sort_by = "popularity.desc"
+        else:
+            sort_by = default_sort
+    else:
+        sort_by = default_sort
+
+    vote_count_min = 20 if (has_filters and sort_by == "vote_average.desc") else 5
 
     params: dict[str, Any] = {
         "language": "it-IT",
         "include_adult": "false",
         date_lte_key: today_str,
         "sort_by": sort_by,
-        "vote_count.gte": 5,
+        "vote_count.gte": vote_count_min,
     }
     params.update(year_params)
 
     if genre_ids_param:
-        params["with_genres"] = ",".join(genre_ids_param)
+        params["with_genres"] = "|".join(genre_ids_param)
 
     if raw_vmin:
         try:
@@ -1088,6 +1285,8 @@ def discover_latest_tmdb_movies(
                         base_item["episodi"] = cached.get("episodi")
                         base_item["seasons"] = cached.get("seasons") or []
                         base_item["last_episode_air_date"] = last_air
+                        if cached.get("durata_min"):
+                            base_item["durata_min"] = cached.get("durata_min")
                         base_item["popularity"] = float(cached.get("popularity") or stub.get("popularity") or 0.0)
                         base_item["summary_cached"] = True
                     else:
@@ -1175,6 +1374,8 @@ def discover_latest_tmdb_movies(
                 base_item["episodi"] = det.get("episodi")
                 base_item["seasons"] = det.get("seasons") or []
                 base_item["last_episode_air_date"] = last_air
+                if det.get("durata_min"):
+                    base_item["durata_min"] = det.get("durata_min")
                 base_item["popularity"] = float(det.get("popularity") or stub.get("popularity") or 0.0)
                 return base_item
 
@@ -1227,6 +1428,7 @@ def discover_latest_tmdb_movies(
 
         seen_ids: set[int] = set()
         items: list[dict[str, Any]] = []
+        missing_movie_ids: list[int] = []
         for page_items in pages:
             for stub in page_items:
                 mid = stub.get("id")
@@ -1234,7 +1436,21 @@ def discover_latest_tmdb_movies(
                     continue
                 if mid is not None:
                     seen_ids.add(mid)
-                items.append(_format_discover_movie_as_unified(stub, genre_map, media_type=media_type))
+                item = _format_discover_movie_as_unified(stub, genre_map, media_type=media_type)
+                if not is_tv and mid is not None:
+                    cached_m = _get_cached_movie_summary(int(mid))
+                    if cached_m is not None:
+                        if cached_m.get("regista"):
+                            item["regista"] = cached_m["regista"]
+                        if cached_m.get("durata_min"):
+                            item["durata_min"] = cached_m["durata_min"]
+                        if cached_m.get("paese"):
+                            item["paese"] = cached_m["paese"]
+                        item["summary_cached"] = True
+                    else:
+                        item["summary_cached"] = False
+                        missing_movie_ids.append(int(mid))
+                items.append(item)
                 if len(items) >= 60:
                     break
             if len(items) >= 60:
@@ -1249,6 +1465,7 @@ def discover_latest_tmdb_movies(
             "total_pages": 1,
             "total_results": len(items),
             "has_more": False,
+            "missing_summary_ids": missing_movie_ids,
             "items": items,
             "total": len(items),
             "genres": genres_list,
@@ -1272,6 +1489,7 @@ def discover_latest_tmdb_movies(
 
     seen_ids_f: set[int] = set()
     items_f: list[dict[str, Any]] = []
+    missing_summary_ids_f: list[int] = []
     for stub in raw_results:
         mid = stub.get("id")
         if mid in seen_ids_f:
@@ -1282,7 +1500,37 @@ def discover_latest_tmdb_movies(
             y_val = _extract_year(stub.get(date_field))
             if y_val not in selected_years_set:
                 continue
-        items_f.append(_format_discover_movie_as_unified(stub, genre_map, media_type=media_type))
+        item_f = _format_discover_movie_as_unified(stub, genre_map, media_type=media_type)
+        if mid is not None:
+            if is_tv:
+                cached_tv = _get_cached_tv_summary(int(mid))
+                if cached_tv is not None:
+                    item_f["stagioni"] = cached_tv.get("stagioni")
+                    item_f["episodi"] = cached_tv.get("episodi")
+                    item_f["seasons"] = cached_tv.get("seasons") or []
+                    if cached_tv.get("last_episode_air_date"):
+                        item_f["last_episode_air_date"] = cached_tv["last_episode_air_date"]
+                    if cached_tv.get("durata_min"):
+                        item_f["durata_min"] = cached_tv["durata_min"]
+                    item_f["popularity"] = float(cached_tv.get("popularity") or stub.get("popularity") or 0.0)
+                    item_f["summary_cached"] = True
+                else:
+                    item_f["summary_cached"] = False
+                    missing_summary_ids_f.append(int(mid))
+            else:
+                cached_m = _get_cached_movie_summary(int(mid))
+                if cached_m is not None:
+                    if cached_m.get("regista"):
+                        item_f["regista"] = cached_m["regista"]
+                    if cached_m.get("durata_min"):
+                        item_f["durata_min"] = cached_m["durata_min"]
+                    if cached_m.get("paese"):
+                        item_f["paese"] = cached_m["paese"]
+                    item_f["summary_cached"] = True
+                else:
+                    item_f["summary_cached"] = False
+                    missing_summary_ids_f.append(int(mid))
+        items_f.append(item_f)
 
     return {
         "ok": True,
@@ -1293,6 +1541,7 @@ def discover_latest_tmdb_movies(
         "total_pages": total_pages,
         "total_results": total_results,
         "has_more": req_page < total_pages,
+        "missing_summary_ids": missing_summary_ids_f,
         "items": items_f,
         "total": len(items_f),
         "genres": genres_list,
