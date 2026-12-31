@@ -208,6 +208,88 @@ OFFICIAL_FREE_PLATFORMS: tuple[dict[str, Any], ...] = (
 )
 OFFICIAL_FREE_MAP: dict[str, dict[str, Any]] = {s["key"]: s for s in OFFICIAL_FREE_PLATFORMS}
 
+KNOWN_PROVIDER_HOME_URLS: dict[str, str] = {
+    "netflix": "https://www.netflix.com/",
+    "amazon prime video": "https://www.primevideo.com/",
+    "prime video": "https://www.primevideo.com/",
+    "disney plus": "https://www.disneyplus.com/",
+    "disney+": "https://www.disneyplus.com/",
+    "now": "https://www.nowtv.it/",
+    "now tv": "https://www.nowtv.it/",
+    "sky go": "https://skygo.sky.it/",
+    "sky": "https://www.sky.it/",
+    "apple tv+": "https://tv.apple.com/",
+    "apple tv plus": "https://tv.apple.com/",
+    "apple tv": "https://tv.apple.com/",
+    "paramount+": "https://www.paramountplus.com/",
+    "paramount plus": "https://www.paramountplus.com/",
+    "crunchyroll": "https://www.crunchyroll.com/",
+    "mubi": "https://mubi.com/",
+    "infinity+": "https://mediasetinfinity.mediaset.it/",
+    "mediaset infinity": "https://mediasetinfinity.mediaset.it/",
+    "timvision": "https://www.timvision.it/",
+    "raiplay": "https://www.raiplay.it/",
+    "rai play": "https://www.raiplay.it/",
+    "pluto tv": "https://pluto.tv/",
+    "rakuten tv": "https://www.rakuten.tv/",
+    "chili": "https://it.chili.com/",
+    "plex": "https://watch.plex.tv/",
+    "arte": "https://www.arte.tv/",
+    "iwonderfull": "https://www.iwonderfull.it/",
+    "cg tv": "https://www.cgtv.it/",
+    "mytv": "https://www.mytv.it/",
+    "hulu": "https://www.hulu.com/",
+    "max": "https://www.max.com/",
+    "hbo max": "https://www.max.com/",
+    "peacock": "https://www.peacocktv.com/",
+    "peacock premium": "https://www.peacocktv.com/",
+    "starz": "https://www.starz.com/",
+    "mgm+": "https://www.mgmplus.com/",
+    "mgm plus": "https://www.mgmplus.com/",
+    "amc+": "https://www.amcplus.com/",
+    "shudder": "https://www.shudder.com/",
+    "criterion channel": "https://www.criterionchannel.com/",
+    "the criterion channel": "https://www.criterionchannel.com/",
+    "tubi": "https://tubitv.com/",
+    "tubi tv": "https://tubitv.com/",
+    "bbc iplayer": "https://www.bbc.co.uk/iplayer",
+    "channel 4": "https://www.channel4.com/",
+    "itvx": "https://www.itv.com/",
+    "britbox": "https://www.britbox.com/",
+    "acorn tv": "https://acorn.tv/",
+    "curiosity stream": "https://curiositystream.com/",
+    "kanopy": "https://www.kanopy.com/",
+    "hoopla": "https://www.hoopladigital.com/",
+    "fandor": "https://www.fandor.com/",
+    "canal+": "https://www.canalplus.com/",
+    "france tv": "https://www.france.tv/",
+    "molotov": "https://www.molotov.tv/",
+    "ocs": "https://www.ocs.fr/",
+    "joyn": "https://www.joyn.de/",
+    "rtl+": "https://plus.rtl.de/",
+    "magentatv": "https://www.magentatv.de/",
+    "wow": "https://www.wowtv.de/",
+    "filmin": "https://www.filmin.es/",
+    "movistar plus+": "https://www.movistarplus.es/",
+    "crave": "https://www.crave.ca/",
+    "stan": "https://www.stan.com.au/",
+    "bingle": "https://binge.com.au/",
+    "binge": "https://binge.com.au/",
+}
+
+
+def resolve_provider_home_url(provider_name: str, fallback_link: str = "") -> str:
+    """Resolve an official homepage URL for a TMDB watch provider without Google search."""
+    low = str(provider_name or "").strip().lower()
+    if not low:
+        return str(fallback_link or "").strip()
+    if low in KNOWN_PROVIDER_HOME_URLS:
+        return KNOWN_PROVIDER_HOME_URLS[low]
+    for tok, home in KNOWN_PROVIDER_HOME_URLS.items():
+        if re.search(rf"(?:^|\W){re.escape(tok)}(?:$|\W)", low):
+            return home
+    return str(fallback_link or "").strip()
+
 _EXCLUDED_FREE_JSON_TOKENS: tuple[str, ...] = (
     "streamingcommunity",
     "raiplay",
@@ -1754,15 +1836,20 @@ def check_enabled_services_for_title(
     raiplay_enabled: bool = True,
     paid_subscriptions: dict[str, bool] | None = None,
     free_official_enabled: dict[str, bool] | None = None,
+    extra_it_providers: list[dict[str, Any]] | None = None,
+    foreign_providers: list[dict[str, Any]] | None = None,
     youtube_api_key: str = "",
+    youtube_enabled: bool = False,
     archive_enabled: bool = True,
-    arte_enabled: bool = True,
+    arte_enabled: bool = False,
     include_all_supported: bool = False,
     api_key: str = "",
 ) -> dict[str, Any]:
-    """Check whitelisted official free platforms, paid services (IT), dedicated APIs, and foreign TMDB fallback."""
+    """Check whitelisted official free platforms, paid services (IT + dynamic TMDB IT/non-IT), dedicated APIs, and foreign TMDB fallback."""
     subs = paid_subscriptions if isinstance(paid_subscriptions, dict) else {}
     free_map = free_official_enabled if isinstance(free_official_enabled, dict) else {}
+    extra_it = [p for p in (extra_it_providers or []) if isinstance(p, dict) and isinstance(p.get("provider_id"), int)]
+    custom_foreign = [p for p in (foreign_providers or []) if isinstance(p, dict) and isinstance(p.get("provider_id"), int)]
 
     if include_all_supported:
         target_paid = list(PAID_STREAMING_SERVICES)
@@ -1772,15 +1859,15 @@ def check_enabled_services_for_title(
         target_free_official = [
             svc
             for svc in OFFICIAL_FREE_PLATFORMS
-            if (raiplay_enabled if svc["key"] == "raiplay" else bool(free_map.get(svc["key"], True)))
+            if (raiplay_enabled if svc["key"] == "raiplay" else bool(free_map.get(svc["key"], False)))
         ]
 
     yt_key = str(youtube_api_key or "").strip()
     check_archive = bool(archive_enabled) or include_all_supported
     check_arte = bool(arte_enabled) or include_all_supported
-    check_yt = bool(yt_key)
+    check_yt = bool(yt_key) and (bool(youtube_enabled) or include_all_supported)
 
-    if not target_paid and not target_free_official and not check_archive and not check_arte and not check_yt:
+    if not target_paid and not target_free_official and not extra_it and not custom_foreign and not check_archive and not check_arte and not check_yt:
         return {"ok": True, "available": [], "foreign_availability": [], "tmdb_id": None}
 
     q = str(title_it or title_orig or "").strip()
@@ -1792,7 +1879,7 @@ def check_enabled_services_for_title(
     it_data: dict[str, Any] = {}
     all_results: dict[str, Any] = {}
     resolved_id: int | None = None
-    if key and (target_paid or target_free_official):
+    if key and (target_paid or target_free_official or extra_it or custom_foreign):
         from app.tmdb import find_tmdb_id_for_title, get_tmdb_watch_providers_it
 
         if tmdb_id not in (None, ""):
@@ -1871,6 +1958,10 @@ def check_enabled_services_for_title(
                     )
 
     # 2. Category C: Paid subscriptions (strictly flatrate in Italy via TMDB IT)
+    builtin_paid_ids: set[int] = set()
+    for svc in PAID_STREAMING_SERVICES:
+        builtin_paid_ids.update(svc["provider_ids"])
+
     if target_paid and it_data and q:
         for svc in target_paid:
             matched = _match_tmdb_provider_entry(
@@ -1890,6 +1981,79 @@ def check_enabled_services_for_title(
                         "title_to_copy": q,
                     }
                 )
+
+    # 2b. Extra dynamic TMDB IT providers selected by the user
+    if extra_it and it_data and q:
+        it_link = str(it_data.get("link") or "").strip()
+        seen_extra_keys = {b["key"] for b in available_badges}
+        for p in extra_it:
+            pid = p["provider_id"]
+            if pid in builtin_paid_ids:
+                continue
+            pname = str(p.get("provider_name") or "").strip()
+            if not pname:
+                continue
+            bkey = f"tmdb_it_{pid}"
+            if bkey in seen_extra_keys:
+                continue
+            if _match_tmdb_provider_entry(it_data, (pid,), (pname.lower(),), buckets=("flatrate",)):
+                home_url = resolve_provider_home_url(pname, fallback_link=it_link)
+                if home_url:
+                    available_badges.append(
+                        {
+                            "key": bkey,
+                            "label": pname,
+                            "short": pname,
+                            "category": "paid",
+                            "url": home_url,
+                            "copy_title": False,
+                            "notice": "",
+                            "title_to_copy": q,
+                        }
+                    )
+                    seen_extra_keys.add(bkey)
+
+    # 2c. User-added foreign (non-IT) TMDB providers -> direct official home URL (no Google search)
+    if custom_foreign and all_results and q:
+        seen_foreign_keys = {b["key"] for b in available_badges}
+        for p in custom_foreign:
+            pid = p["provider_id"]
+            pname = str(p.get("provider_name") or "").strip()
+            if not pname:
+                continue
+            bkey = f"tmdb_foreign_{pid}"
+            if bkey in seen_foreign_keys:
+                continue
+            matched_link = ""
+            for code, cdata in all_results.items():
+                if code == "IT" or not isinstance(cdata, dict):
+                    continue
+                if _match_tmdb_provider_entry(cdata, (pid,), (pname.lower(),), buckets=("flatrate", "free", "ads")):
+                    matched_link = str(cdata.get("link") or "").strip()
+                    break
+            if matched_link or (
+                any(
+                    code != "IT"
+                    and isinstance(cdata, dict)
+                    and _match_tmdb_provider_entry(cdata, (pid,), (pname.lower(),), buckets=("flatrate", "free", "ads"))
+                    for code, cdata in all_results.items()
+                )
+            ):
+                home_url = resolve_provider_home_url(pname, fallback_link=matched_link)
+                if home_url:
+                    available_badges.append(
+                        {
+                            "key": bkey,
+                            "label": pname,
+                            "short": pname,
+                            "category": "paid",
+                            "url": home_url,
+                            "copy_title": False,
+                            "notice": "",
+                            "title_to_copy": q,
+                        }
+                    )
+                    seen_foreign_keys.add(bkey)
 
     # 3. Dedicated free official APIs (run in parallel when enabled)
     if q and (check_yt or check_archive or check_arte):

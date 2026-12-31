@@ -63,6 +63,7 @@ from app.tmdb import (
     get_tmdb_movie_detail,
     get_tmdb_recommendations,
     get_tmdb_tv_detail,
+    get_tmdb_watch_providers_catalog,
     search_tmdb,
 )
 from app.tv_sources import list_tv_sources, normalize_tv_record, search_tv_sources
@@ -419,6 +420,19 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json({"items": [], "sources_status": {}, "error": str(exc)}, 500)
                 return
 
+            if path == "/api/tmdb/watch-providers-catalog":
+                qs = urllib.parse.parse_qs(parsed.query)
+                force_refresh = (qs.get("refresh") or [""])[0] == "1"
+                settings = load_settings(ctx.settings_path)
+                res = get_tmdb_watch_providers_catalog(
+                    settings.get("tmdb_api_key", ""),
+                    region="IT",
+                    force_refresh=force_refresh,
+                )
+                status = 400 if res.get("missing_key") else (502 if not res.get("ok") else 200)
+                self._send_json(res, status)
+                return
+
             if path == "/api/tmdb/genres":
                 qs = urllib.parse.parse_qs(parsed.query)
                 mtype = (qs.get("media_type") or ["movie"])[0]
@@ -729,6 +743,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 settings = load_settings(ctx.settings_path)
                 paid_subs = settings.get("streaming_paid_subscriptions") if isinstance(settings.get("streaming_paid_subscriptions"), dict) else {}
                 free_off = settings.get("streaming_free_official") if isinstance(settings.get("streaming_free_official"), dict) else {}
+                extra_it = settings.get("streaming_tmdb_it_providers") if isinstance(settings.get("streaming_tmdb_it_providers"), list) else []
+                foreign_provs = settings.get("streaming_foreign_providers") if isinstance(settings.get("streaming_foreign_providers"), list) else []
                 res = check_enabled_services_for_title(
                     str(data.get("title_it") or ""),
                     title_orig=str(data.get("title_orig") or ""),
@@ -738,9 +754,12 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     raiplay_enabled=bool(settings.get("streaming_raiplay_enabled", True)),
                     paid_subscriptions=paid_subs,
                     free_official_enabled=free_off,
+                    extra_it_providers=extra_it,
+                    foreign_providers=foreign_provs,
                     youtube_api_key=str(settings.get("youtube_api_key") or ""),
+                    youtube_enabled=bool(settings.get("streaming_youtube_enabled", False)),
                     archive_enabled=bool(settings.get("streaming_archive_enabled", True)),
-                    arte_enabled=bool(settings.get("streaming_arte_enabled", True)),
+                    arte_enabled=bool(settings.get("streaming_arte_enabled", False)),
                     include_all_supported=True,
                     api_key=str(settings.get("tmdb_api_key") or ""),
                 )

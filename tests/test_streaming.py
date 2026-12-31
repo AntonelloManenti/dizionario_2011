@@ -910,6 +910,93 @@ class TestStreaming(unittest.TestCase):
         self.assertEqual(res_stale["refreshed_domains"]["cineblog001"], "https://new-cb01.example/")
         mock_fetch_stale.assert_called_once()
 
+    def test_fresh_install_defaults_and_dynamic_providers_catalog(self) -> None:
+        from app.config import DEFAULT_SETTINGS
+        from app.streaming import check_enabled_services_for_title, resolve_provider_home_url
+        from app.tmdb import _PROVIDERS_CATALOG_CACHE, get_tmdb_watch_providers_catalog
+
+        # 1) Fresh install defaults
+        free_def = DEFAULT_SETTINGS["streaming_free_official"]
+        self.assertTrue(free_def["raiplay"])
+        self.assertTrue(DEFAULT_SETTINGS["streaming_archive_enabled"])
+        self.assertFalse(DEFAULT_SETTINGS["streaming_arte_enabled"])
+        self.assertFalse(DEFAULT_SETTINGS["streaming_youtube_enabled"])
+        for k in ("mediaset_infinity", "pluto_tv", "rakuten_tv", "chili", "plex"):
+            self.assertFalse(free_def[k])
+
+        paid_def = DEFAULT_SETTINGS["streaming_paid_subscriptions"]
+        for k in ("netflix", "prime_video", "disney_plus", "now_sky", "apple_tv_plus"):
+            self.assertTrue(paid_def[k])
+        for k in ("paramount_plus", "crunchyroll", "mubi", "infinity_plus"):
+            self.assertFalse(paid_def[k])
+
+        # 2) Home URL resolution (never Google search)
+        self.assertEqual(resolve_provider_home_url("Hulu", "https://tmdb.example/hulu"), "https://www.hulu.com/")
+        self.assertEqual(
+            resolve_provider_home_url("Unknown Regional Service", "https://www.themoviedb.org/movie/1/watch"),
+            "https://www.themoviedb.org/movie/1/watch",
+        )
+        self.assertNotIn("google.", resolve_provider_home_url("Unknown Regional Service", ""))
+
+        # 3) Dynamic IT + foreign providers in check_enabled_services_for_title
+        mock_prov = {
+            "ok": True,
+            "it": {
+                "link": "https://www.themoviedb.org/movie/42/watch?locale=IT",
+                "flatrate": [{"provider_id": 109, "provider_name": "Timvision"}],
+            },
+            "results": {
+                "IT": {
+                    "link": "https://www.themoviedb.org/movie/42/watch?locale=IT",
+                    "flatrate": [{"provider_id": 109, "provider_name": "Timvision"}],
+                },
+                "US": {
+                    "link": "https://www.themoviedb.org/movie/42/watch?locale=US",
+                    "flatrate": [{"provider_id": 15, "provider_name": "Hulu"}],
+                },
+            },
+        }
+        with patch("app.streaming._http_get_html_probe", return_value=(False, 404, "", "HTTP 404")), \
+             patch("app.tmdb.find_tmdb_id_for_title", return_value=42), \
+             patch("app.tmdb.get_tmdb_watch_providers_it", return_value=mock_prov):
+            res = check_enabled_services_for_title(
+                "Test Movie",
+                year=2024,
+                media_type="movie",
+                extra_it_providers=[{"provider_id": 109, "provider_name": "Timvision"}],
+                foreign_providers=[{"provider_id": 15, "provider_name": "Hulu"}],
+                archive_enabled=False,
+                arte_enabled=False,
+                include_all_supported=True,
+                api_key="fake-key",
+            )
+        by_key = {b["key"]: b for b in res["available"]}
+        self.assertIn("tmdb_it_109", by_key)
+        self.assertEqual(by_key["tmdb_it_109"]["url"], "https://www.timvision.it/")
+        self.assertIn("tmdb_foreign_15", by_key)
+        self.assertEqual(by_key["tmdb_foreign_15"]["url"], "https://www.hulu.com/")
+
+        # 4) TMDB watch providers catalog merges movie + tv and separates IT vs foreign
+        _PROVIDERS_CATALOG_CACHE.clear()
+
+        def fake_catalog_json(url: str, timeout: float = 8.0):
+            if "watch_region=IT" in url and "/movie" in url:
+                return {"results": [{"provider_id": 8, "provider_name": "Netflix", "display_priority": 1}]}
+            if "watch_region=IT" in url and "/tv" in url:
+                return {"results": [{"provider_id": 109, "provider_name": "Timvision", "display_priority": 5}]}
+            return {
+                "results": [
+                    {"provider_id": 8, "provider_name": "Netflix", "display_priority": 1},
+                    {"provider_id": 15, "provider_name": "Hulu", "display_priority": 3},
+                ]
+            }
+
+        with patch("app.tmdb._http_get_json", side_effect=fake_catalog_json):
+            cat = get_tmdb_watch_providers_catalog("fake-key", region="IT")
+        self.assertTrue(cat["ok"])
+        self.assertEqual([p["provider_id"] for p in cat["it_providers"]], [8, 109])
+        self.assertEqual([p["provider_id"] for p in cat["foreign_providers"]], [15])
+
 
 if __name__ == "__main__":
     unittest.main()

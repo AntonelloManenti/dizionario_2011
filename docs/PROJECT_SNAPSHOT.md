@@ -5,20 +5,25 @@
 
 ## Git & Version State
 <!-- SNAPSHOT_GIT_START -->
-- **Ultimo aggiornamento:** `2026-12-31 14:12 UTC`
+- **Ultimo aggiornamento:** `2026-12-31 14:46 UTC`
 - **Branch attivo:** `dev`
 - **Versione:** `1.0.37-beta.1 (beta, from app/__init__.py)`
 - **Stato Git (`git status --short`):**
   - `M STATO_PROGETTO.md`
+  - ` M app/config.py`
+  - ` M app/main.py`
+  - ` M app/streaming.py`
+  - ` M app/tmdb.py`
   - ` M app/ui/app.js`
   - ` M app/ui/styles.css`
   - ` M docs/PROJECT_SNAPSHOT.md`
+  - ` M tests/test_streaming.py`
 - **Ultimi commit:**
+  - `2db995a feat: move YouTube API key card exclusively to streaming settings and add eye visibility toggle to all API keys`
   - `6526291 feat: simplify streaming settings UI, 4 default free sources, and 5-min JSON auto-refresh cooldown`
   - `7a76dae chore: align NotebookLM reminder rule in AGENTS.md`
   - `03caa9f chore: align project governance with bootstrap template`
   - `01d671f feat: independent Windows-only beta channel, teal beta icon with β, UI badge and prerelease workflow (1.0.37-beta.1)`
-  - `0e4f7a3 feat: progressive TV browse loading, disk summary cache (12h TTL), and tv-summaries batch endpoint (1.0.37)`
 - **Ultimi tag:** `v1.0.37-beta.1`, `v1.0.37`, `v1.0.36`, `v1.0.35`, `v1.0.34`
 <!-- SNAPSHOT_GIT_END -->
 
