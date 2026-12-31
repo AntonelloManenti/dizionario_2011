@@ -717,6 +717,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 if report.get("ok"):
                     settings["streaming_channels_url"] = report.get("channels_url") or req_url
                     settings["streaming_fallback_domains"] = dict(report.get("domains") or {})
+                    if report.get("updated_at"):
+                        settings["streaming_channels_last_updated"] = str(report["updated_at"])
                     save_settings(settings, ctx.settings_path)
                     report["settings"] = settings
                 status = 200 if report.get("ok") else 502
@@ -783,6 +785,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 settings = load_settings(ctx.settings_path)
                 hub_url = str(settings.get("streaming_hub_url") or "").strip() or None
                 channels_url = str(settings.get("streaming_channels_url") or "").strip() or None
+                channels_last_updated = str(settings.get("streaming_channels_last_updated") or "").strip()
                 fallback_enabled = bool(settings.get("streaming_fallback_enabled", True))
                 fallback_domains = settings.get("streaming_fallback_domains") if isinstance(settings.get("streaming_fallback_domains"), dict) else {}
                 domain_order = settings.get("streaming_domain_order") if isinstance(settings.get("streaming_domain_order"), list) else []
@@ -792,6 +795,18 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 tmdb_id = data.get("tmdb_id")
                 media_type = str(data.get("media_type") or "movie")
                 want_stream = bool(data.get("stream", False))
+
+                def _persist_auto_refresh(result: dict[str, Any]) -> None:
+                    if not result.get("channels_refreshed"):
+                        return
+                    refreshed = result.pop("refreshed_domains", None)
+                    updated_at = str(result.get("channels_updated_at") or "").strip()
+                    if isinstance(refreshed, dict) and refreshed:
+                        settings["streaming_fallback_domains"] = refreshed
+                    if updated_at:
+                        settings["streaming_channels_last_updated"] = updated_at
+                    save_settings(settings, ctx.settings_path)
+
                 if want_stream:
                     self.send_response(200)
                     self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
@@ -814,6 +829,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         duration_min=data.get("duration_min"),
                         hub_url=hub_url,
                         channels_url=channels_url,
+                        channels_last_updated=channels_last_updated,
                         fallback_enabled=fallback_enabled,
                         fallback_domains=fallback_domains,
                         domain_order=domain_order,
@@ -824,6 +840,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         media_type=media_type,
                         progress_cb=_emit_ndjson,
                     )
+                    _persist_auto_refresh(res)
                     target_open_url = res.get("open_url") or res.get("search_url")
                     if res.get("ok") and target_open_url:
                         try:
@@ -841,6 +858,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     duration_min=data.get("duration_min"),
                     hub_url=hub_url,
                     channels_url=channels_url,
+                    channels_last_updated=channels_last_updated,
                     fallback_enabled=fallback_enabled,
                     fallback_domains=fallback_domains,
                     domain_order=domain_order,
@@ -850,6 +868,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     tmdb_id=tmdb_id,
                     media_type=media_type,
                 )
+                _persist_auto_refresh(res)
                 target_open_url = res.get("open_url") or res.get("search_url")
                 if res.get("ok") and target_open_url:
                     try:

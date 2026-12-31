@@ -60,6 +60,14 @@ let appSettings = {
   omdb_api_key: '',
   youtube_api_key: '',
   allow_ai_web_search: false,
+  streaming_channels_last_updated: '',
+  streaming_domain_order: ['streamingcommunity', 'cineblog001', 'ilgeniodellostreaming_cam', 'altadefinizione01'],
+  streaming_enabled_domains: {
+    streamingcommunity: true,
+    cineblog001: true,
+    ilgeniodellostreaming_cam: true,
+    altadefinizione01: true,
+  },
   streaming_archive_enabled: true,
   streaming_arte_enabled: true,
   streaming_free_official: {
@@ -911,8 +919,10 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
     ? ' style="margin:6px 0 0;padding:6px 10px;font-size:0.78rem;flex-wrap:wrap;"'
     : '';
   const origLabel = btn ? btn.textContent : 'Vedi in streaming free';
+  const activeFreeOrder = getStreamingFreeOrder(getDynamicFallbackDomainsObject(), getStreamingFreeEnabledMap());
+  const firstActiveLabel = activeFreeOrder.length ? formatStreamSourceLabel(activeFreeOrder[0]) : 'StreamingCommunity';
   const setSearching = (msg) => {
-    const label = msg || 'Controllo StreamingCommunity...';
+    const label = msg || `Controllo ${firstActiveLabel}...`;
     if (btn && btn.isConnected) {
       btn.disabled = true;
       btn.textContent = label;
@@ -922,7 +932,7 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
       slot.innerHTML = `<div class="streaming-status-box is-loading"${compactStyle}><span>${escHtml(label)}</span></div>`;
     }
   };
-  setSearching('Controllo StreamingCommunity...');
+  setSearching(`Controllo ${firstActiveLabel}...`);
 
   try {
     const resp = await fetch(API_ENDPOINTS.streamingOpen || '/api/streaming/open', {
@@ -980,6 +990,13 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
     if (!res) {
       throw new Error('Risposta vuota dal server');
     }
+    if (res.channels_updated_at) {
+      appSettings.streaming_channels_last_updated = String(res.channels_updated_at);
+      const tsEl = document.getElementById('cfgStreamJsonLastUpdated');
+      if (tsEl) {
+        tsEl.textContent = `Ultimo aggiornamento: ${formatStreamingJsonUpdated(appSettings.streaming_channels_last_updated)}`;
+      }
+    }
     const targetUrl = (res.ok && (res.open_url || res.search_url)) ? (res.open_url || res.search_url) : '';
     const failedList = (Array.isArray(res.skipped) && res.skipped.length)
       ? res.skipped
@@ -1003,7 +1020,7 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
     slot.innerHTML = `
       <div class="streaming-status-box is-offline"${compactStyle}>
         <div class="streaming-status-content">
-          <div><strong>Nessun sito free raggiungibile al momento</strong></div>
+          <div><strong>Servizi streaming free al momento non raggiungibili</strong></div>
           ${reportHtml}
         </div>
       </div>
@@ -1014,7 +1031,7 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
     slot.innerHTML = `
       <div class="streaming-status-box is-offline"${compactStyle}>
         <div class="streaming-status-content">
-          <div><strong>Nessun sito free raggiungibile al momento</strong></div>
+          <div><strong>Servizi streaming free al momento non raggiungibili</strong></div>
           <div class="streaming-attempts-box">Errore di rete durante la verifica</div>
         </div>
       </div>
@@ -4418,7 +4435,14 @@ window.startImdbSync = async function() {
 
 const DEFAULT_STREAMING_HUB_URL = 'https://www.streaming-community.meme/';
 const DEFAULT_STREAMING_CHANNELS_URL = 'https://raw.githubusercontent.com/Stream4me/addon/master/channels.json';
+const DEFAULT_ACTIVE_FREE_KEYS = [
+  'streamingcommunity',
+  'cineblog001',
+  'ilgeniodellostreaming_cam',
+  'altadefinizione01',
+];
 const KNOWN_STREAMING_LABELS = {
+  streamingcommunity: 'StreamingCommunity',
   cineblog001: 'Cineblog01',
   cb01: 'CB01',
   ilgeniodellostreaming_cam: 'IlGenioDelloStreaming',
@@ -4441,6 +4465,15 @@ function formatStreamSourceLabel(key) {
   const low = k.toLowerCase();
   if (KNOWN_STREAMING_LABELS[low]) return KNOWN_STREAMING_LABELS[low];
   return k.replace(/[_-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+}
+
+function formatStreamingJsonUpdated(isoStr) {
+  const raw = String(isoStr || '').trim();
+  if (!raw) return 'Mai aggiornato';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return 'Mai aggiornato';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 const EXCLUDED_FREE_JSON_TOKENS = [
@@ -4489,87 +4522,183 @@ function getDynamicFallbackDomainsObject() {
   return out;
 }
 
-function renderDynamicDomainRowsHtml(domains, enabledMap, domainOrder = null) {
-  const validEntries = Object.entries(domains || {}).filter(([k, v]) => !isExcludedFreeJsonKey(k) && String(v || '').trim());
-  if (!validEntries.length) {
-    return `<div style="font-size:0.8rem;color:#64748b;">Nessun dominio caricato dal JSON. Premi <strong>Aggiorna dal JSON ora</strong> per rilevare automaticamente tutti i siti reali.</div>`;
-  }
-  const byKey = new Map(validEntries);
-  const orderList = Array.isArray(domainOrder) && domainOrder.length
-    ? domainOrder
-    : (Array.isArray(appSettings.streaming_domain_order) ? appSettings.streaming_domain_order : []);
-  const orderedEntries = [];
-  const seen = new Set();
-  for (const k of orderList) {
-    if (byKey.has(k) && !seen.has(k)) {
-      orderedEntries.push([k, byKey.get(k)]);
-      seen.add(k);
+function getStreamingFreeEnabledMap() {
+  const raw = (appSettings.streaming_enabled_domains && typeof appSettings.streaming_enabled_domains === 'object')
+    ? appSettings.streaming_enabled_domains
+    : {};
+  const hasSaved = Object.keys(raw).length > 0;
+  const out = {};
+  if (hasSaved) {
+    for (const [k, v] of Object.entries(raw)) {
+      const key = String(k || '').trim();
+      if (!key) continue;
+      if (key !== 'streamingcommunity' && isExcludedFreeJsonKey(key)) continue;
+      out[key] = v === true;
     }
-  }
-  for (const [k, v] of validEntries) {
-    if (!seen.has(k)) {
-      orderedEntries.push([k, v]);
-      seen.add(k);
+    if (!Object.prototype.hasOwnProperty.call(out, 'streamingcommunity')) {
+      out.streamingcommunity = true;
     }
+    return out;
   }
+  for (const k of DEFAULT_ACTIVE_FREE_KEYS) {
+    out[k] = true;
+  }
+  return out;
+}
 
-  const hasSavedSelection = Boolean(enabledMap && Object.keys(enabledMap).length > 0);
-  return orderedEntries.map(([key, urlVal], idx) => {
-    const isChecked = hasSavedSelection ? enabledMap[key] === true : true;
+function getStreamingFreeOrder(domains, enabledMap) {
+  const rawOrder = Array.isArray(appSettings.streaming_domain_order) ? appSettings.streaming_domain_order : [];
+  const enabled = enabledMap || getStreamingFreeEnabledMap();
+  const ordered = [];
+  const seen = new Set();
+
+  for (const rawK of rawOrder) {
+    const k = String(rawK || '').trim();
+    if (!k || seen.has(k)) continue;
+    if (k !== 'streamingcommunity' && isExcludedFreeJsonKey(k)) continue;
+    if (enabled[k] === true) {
+      ordered.push(k);
+      seen.add(k);
+    }
+  }
+  if (enabled.streamingcommunity === true && !seen.has('streamingcommunity')) {
+    ordered.unshift('streamingcommunity');
+    seen.add('streamingcommunity');
+  }
+  for (const k of DEFAULT_ACTIVE_FREE_KEYS) {
+    if (enabled[k] === true && !seen.has(k)) {
+      ordered.push(k);
+      seen.add(k);
+    }
+  }
+  for (const k of Object.keys(enabled)) {
+    if (enabled[k] === true && !seen.has(k)) {
+      if (k === 'streamingcommunity' || !isExcludedFreeJsonKey(k)) {
+        ordered.push(k);
+        seen.add(k);
+      }
+    }
+  }
+  return ordered;
+}
+
+function renderSimplifiedActiveStreamingHtml(activeOrder) {
+  const list = Array.isArray(activeOrder) ? activeOrder : [];
+  if (!list.length) {
+    return `<div style="font-size:0.8rem;color:#64748b;">Nessun servizio streaming free attivo. Apri <strong>Opzioni avanzate</strong> per attivarne almeno uno.</div>`;
+  }
+  return list.map((key, idx) => {
     const label = formatStreamSourceLabel(key);
     const isFirst = idx === 0;
-    const isLast = idx === orderedEntries.length - 1;
+    const isLast = idx === list.length - 1;
     return `
-      <div class="streaming-domain-item" data-stream-key="${escHtml(key)}">
+      <div class="streaming-active-item" data-stream-key="${escHtml(key)}">
+        <span class="streaming-rank-pill">#${idx + 1}</span>
+        <span style="flex:1;font-size:0.85rem;font-weight:700;color:var(--ink-teal-dark);">${escHtml(label)}</span>
         <span class="streaming-move-btns">
-          <button type="button" class="btn-move-order" title="Sposta su" ${isFirst ? 'disabled' : ''} onclick="moveStreamingDomain('${escHtml(key)}', -1)">↑</button>
-          <button type="button" class="btn-move-order" title="Sposta giù" ${isLast ? 'disabled' : ''} onclick="moveStreamingDomain('${escHtml(key)}', 1)">↓</button>
+          <button type="button" class="btn-move-order" title="Sposta su" ${isFirst ? 'disabled' : ''} onclick="moveActiveStreamingService('${escHtml(key)}', -1)">↑</button>
+          <button type="button" class="btn-move-order" title="Sposta giù" ${isLast ? 'disabled' : ''} onclick="moveActiveStreamingService('${escHtml(key)}', 1)">↓</button>
         </span>
-        <label style="display:flex;align-items:center;gap:6px;min-width:155px;font-size:0.82rem;font-weight:600;color:var(--ink-teal-dark);cursor:pointer;">
-          <input type="checkbox" class="cfg-stream-dom-toggle" data-key="${escHtml(key)}" ${isChecked ? 'checked' : ''} />
-          <span>${escHtml(label)}</span>
-        </label>
-        <input type="url" class="cfg-stream-dom-url" data-key="${escHtml(key)}" value="${escHtml(urlVal)}" placeholder="https://..." style="flex:1;min-width:180px;padding:5px 9px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.8rem;background:#ffffff;color:var(--ink-teal-dark);" />
       </div>
     `;
   }).join('');
 }
 
-window.moveStreamingDomain = function(key, delta) {
-  const listEl = document.getElementById('cfgStreamDynamicList');
+function renderAdvancedDomainRowsHtml(domains, enabledMap, hubUrl) {
+  const scChecked = enabledMap.streamingcommunity === true;
+  const rows = [];
+
+  rows.push(`
+    <div class="streaming-domain-item" data-stream-key="streamingcommunity">
+      <label style="display:flex;align-items:center;gap:6px;min-width:165px;font-size:0.82rem;font-weight:700;color:var(--ink-teal-dark);cursor:pointer;">
+        <input type="checkbox" class="cfg-stream-dom-toggle" data-key="streamingcommunity" ${scChecked ? 'checked' : ''} onchange="syncSimplifiedStreamingFromAdvanced()" />
+        <span>StreamingCommunity</span>
+      </label>
+      <input id="cfgStreamHubUrl" type="url" value="${escHtml(hubUrl || DEFAULT_STREAMING_HUB_URL)}" placeholder="${escHtml(DEFAULT_STREAMING_HUB_URL)}" style="flex:1;min-width:180px;padding:5px 9px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.8rem;background:#ffffff;color:var(--ink-teal-dark);" />
+    </div>
+  `);
+
+  const mergedDomains = {};
+  for (const defKey of DEFAULT_ACTIVE_FREE_KEYS) {
+    if (defKey !== 'streamingcommunity') {
+      mergedDomains[defKey] = String((domains && domains[defKey]) || '').trim();
+    }
+  }
+  for (const [k, v] of Object.entries(domains || {})) {
+    const key = String(k || '').trim();
+    const val = String(v || '').trim();
+    if (isExcludedFreeJsonKey(key) || !val) continue;
+    mergedDomains[key] = val;
+  }
+
+  for (const [key, urlVal] of Object.entries(mergedDomains)) {
+    const isChecked = enabledMap[key] === true;
+    const label = formatStreamSourceLabel(key);
+    rows.push(`
+      <div class="streaming-domain-item" data-stream-key="${escHtml(key)}">
+        <label style="display:flex;align-items:center;gap:6px;min-width:165px;font-size:0.82rem;font-weight:600;color:var(--ink-teal-dark);cursor:pointer;">
+          <input type="checkbox" class="cfg-stream-dom-toggle" data-key="${escHtml(key)}" ${isChecked ? 'checked' : ''} onchange="syncSimplifiedStreamingFromAdvanced()" />
+          <span>${escHtml(label)}</span>
+        </label>
+        <input type="url" class="cfg-stream-dom-url" data-key="${escHtml(key)}" value="${escHtml(urlVal)}" placeholder="Scaricato automaticamente dal JSON" style="flex:1;min-width:180px;padding:5px 9px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.8rem;background:#ffffff;color:var(--ink-teal-dark);" />
+      </div>
+    `);
+  }
+
+  return rows.join('');
+}
+
+window.moveActiveStreamingService = function(key, delta) {
+  const listEl = document.getElementById('cfgStreamActiveList');
   if (!listEl) return;
-  const rows = Array.from(listEl.querySelectorAll('.streaming-domain-item'));
-  const idx = rows.findIndex(r => r.getAttribute('data-stream-key') === key);
+  const keys = Array.from(listEl.querySelectorAll('.streaming-active-item'))
+    .map(r => String(r.getAttribute('data-stream-key') || '').trim())
+    .filter(Boolean);
+  const idx = keys.indexOf(key);
   if (idx < 0) return;
   const targetIdx = idx + delta;
-  if (targetIdx < 0 || targetIdx >= rows.length) return;
-
-  const domains = {};
-  const enabledMap = {};
-  const keys = [];
-  for (const row of rows) {
-    const k = String(row.getAttribute('data-stream-key') || '').trim();
-    const urlInp = row.querySelector('.cfg-stream-dom-url');
-    const toggleInp = row.querySelector('.cfg-stream-dom-toggle');
-    domains[k] = (urlInp ? urlInp.value : '').trim();
-    enabledMap[k] = toggleInp ? Boolean(toggleInp.checked) : false;
-    keys.push(k);
-  }
+  if (targetIdx < 0 || targetIdx >= keys.length) return;
   const [moved] = keys.splice(idx, 1);
   keys.splice(targetIdx, 0, moved);
-  listEl.innerHTML = renderDynamicDomainRowsHtml(domains, enabledMap, keys);
+  listEl.innerHTML = renderSimplifiedActiveStreamingHtml(keys);
+};
+
+window.syncSimplifiedStreamingFromAdvanced = function() {
+  const activeListEl = document.getElementById('cfgStreamActiveList');
+  if (!activeListEl) return;
+  const currentOrder = Array.from(activeListEl.querySelectorAll('.streaming-active-item'))
+    .map(r => String(r.getAttribute('data-stream-key') || '').trim())
+    .filter(Boolean);
+
+  const checkedKeys = [];
+  const checkedSet = new Set();
+  document.querySelectorAll('#cfgStreamDynamicList .cfg-stream-dom-toggle').forEach(inp => {
+    const k = String(inp.getAttribute('data-key') || '').trim();
+    if (k && inp.checked) {
+      checkedKeys.push(k);
+      checkedSet.add(k);
+    }
+  });
+
+  const nextOrder = currentOrder.filter(k => checkedSet.has(k));
+  for (const k of checkedKeys) {
+    if (!nextOrder.includes(k)) {
+      nextOrder.push(k);
+    }
+  }
+  activeListEl.innerHTML = renderSimplifiedActiveStreamingHtml(nextOrder);
 };
 
 function renderStreamingSettingsPanelHtml() {
   const hubUrl = String(appSettings.streaming_hub_url || DEFAULT_STREAMING_HUB_URL);
   const channelsUrl = String(appSettings.streaming_channels_url || DEFAULT_STREAMING_CHANNELS_URL);
+  const channelsUpdatedLabel = formatStreamingJsonUpdated(appSettings.streaming_channels_last_updated);
   const fallbackEnabled = appSettings.streaming_fallback_enabled !== false;
   const archiveEnabled = appSettings.streaming_archive_enabled !== false;
   const arteEnabled = appSettings.streaming_arte_enabled !== false;
   const domains = getDynamicFallbackDomainsObject();
-  const enabledMap = (appSettings.streaming_enabled_domains && typeof appSettings.streaming_enabled_domains === 'object')
-    ? appSettings.streaming_enabled_domains
-    : {};
+  const enabledMap = getStreamingFreeEnabledMap();
+  const activeOrder = getStreamingFreeOrder(domains, enabledMap);
   const freeMap = (appSettings.streaming_free_official && typeof appSettings.streaming_free_official === 'object')
     ? appSettings.streaming_free_official
     : {};
@@ -4605,34 +4734,42 @@ function renderStreamingSettingsPanelHtml() {
       </p>
 
       <div class="streaming-subsection">
-        <div class="streaming-subsection-title">A) Streaming free (non ufficiali)</div>
-        <div class="streaming-domain-pinned">
-          <span class="streaming-rank-pill">#1</span>
-          <strong style="font-size:0.84rem;color:var(--ink-teal-dark);min-width:145px;">StreamingCommunity</strong>
-          <input id="cfgStreamHubUrl" type="url" value="${escHtml(hubUrl)}" style="flex:1;min-width:200px;padding:6px 10px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.82rem;background:#ffffff;color:var(--ink-teal-dark);" />
+        <div class="streaming-subsection-title">Streaming free (non ufficiali)</div>
+        <div style="font-size:0.78rem;color:#475569;margin:0 0 8px;">
+          Servizi attivi provati a scalare dal #1 in giù (riordina con ↑ / ↓):
         </div>
-        <div style="margin-bottom:10px;">
-          <label for="cfgStreamChannelsUrl" style="display:block;font-size:0.82rem;font-weight:700;color:var(--ink-teal-dark);margin-bottom:4px;">URL JSON remoto domini (Stream4Me)</label>
-          <input id="cfgStreamChannelsUrl" type="url" value="${escHtml(channelsUrl)}" style="width:100%;padding:7px 10px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.84rem;background:#ffffff;color:var(--ink-teal-dark);" />
+        <div id="cfgStreamActiveList" class="streaming-active-list">
+          ${renderSimplifiedActiveStreamingHtml(activeOrder)}
         </div>
-        <label style="display:flex;align-items:center;gap:8px;font-size:0.84rem;color:var(--ink-teal-dark);margin-bottom:8px;cursor:pointer;">
-          <input type="checkbox" id="cfgStreamFallbackEnabled" ${fallbackEnabled ? 'checked' : ''} />
-          Usa i siti selezionati sotto nell'ordine indicato se #1 StreamingCommunity fallisce
-        </label>
-        <div style="font-size:0.78rem;font-weight:700;color:var(--ink-teal-dark);margin-bottom:6px;">
-          Siti dal JSON remoto (spunta e riordina con ↑ / ↓; esclusi RaiPlay, YouTube, ARTE.tv e piattaforme ufficiali)
-        </div>
-        <div id="cfgStreamDynamicList" class="streaming-domain-list" style="margin-bottom:10px;">
-          ${renderDynamicDomainRowsHtml(domains, enabledMap)}
-        </div>
-        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-          <button type="button" class="btn-std" id="btnRefreshStreamJson" onclick="refreshStreamingJsonNow()">Aggiorna dal JSON ora</button>
-          <button type="button" class="btn-outline-cream" onclick="resetStreamingDefaults()">Ripristina predefiniti</button>
-        </div>
+
+        <details id="cfgStreamAdvancedDetails" class="streaming-advanced-details">
+          <summary>Opzioni avanzate</summary>
+          <div class="streaming-advanced-body">
+            <div style="margin-bottom:10px;">
+              <label for="cfgStreamChannelsUrl" style="display:block;font-size:0.82rem;font-weight:700;color:var(--ink-teal-dark);margin-bottom:4px;">URL JSON remoto domini (Stream4Me)</label>
+              <input id="cfgStreamChannelsUrl" type="url" value="${escHtml(channelsUrl)}" style="width:100%;padding:7px 10px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.84rem;background:#ffffff;color:var(--ink-teal-dark);" />
+            </div>
+            <label style="display:flex;align-items:center;gap:8px;font-size:0.82rem;color:var(--ink-teal-dark);margin-bottom:10px;cursor:pointer;">
+              <input type="checkbox" id="cfgStreamFallbackEnabled" ${fallbackEnabled ? 'checked' : ''} />
+              Abilita fallback automatico sui siti del JSON remoto
+            </label>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;">
+              <button type="button" class="btn-std" id="btnRefreshStreamJson" onclick="refreshStreamingJsonNow()">Aggiorna dal JSON ora</button>
+              <span id="cfgStreamJsonLastUpdated" class="streaming-json-updated">Ultimo aggiornamento: ${escHtml(channelsUpdatedLabel)}</span>
+              <button type="button" class="btn-outline-cream" style="margin-left:auto;" onclick="resetStreamingDefaults()">Ripristina predefiniti</button>
+            </div>
+            <div style="font-size:0.78rem;font-weight:700;color:var(--ink-teal-dark);margin-bottom:6px;">
+              Attiva o modifica i singoli siti (esclusi RaiPlay, YouTube, ARTE.tv e piattaforme ufficiali)
+            </div>
+            <div id="cfgStreamDynamicList" class="streaming-domain-list">
+              ${renderAdvancedDomainRowsHtml(domains, enabledMap, hubUrl)}
+            </div>
+          </div>
+        </details>
       </div>
 
       <div class="streaming-subsection">
-        <div class="streaming-subsection-title">B) Piattaforme gratuite ufficiali</div>
+        <div class="streaming-subsection-title">Piattaforme gratuite ufficiali</div>
         <div style="font-size:0.78rem;color:#475569;margin:0 0 8px;">
           Via TMDB (<code>results.IT</code> in <code>free</code> / <code>ads</code>):
         </div>
@@ -4669,9 +4806,9 @@ function renderStreamingSettingsPanelHtml() {
       </div>
 
       <div class="streaming-subsection">
-        <div class="streaming-subsection-title">C) Servizi in abbonamento (TMDB IT <code>flatrate</code>)</div>
+        <div class="streaming-subsection-title">Servizi in abbonamento</div>
         <p style="font-size:0.78rem;color:#475569;margin:0 0 8px;">
-          Tutti attivi di default. Togli la spunta ai servizi che vuoi nascondere dalle card e dalla scheda dettaglio.
+          Disponibilità TMDB IT (<code>flatrate</code>), tutti attivi di default. Togli la spunta ai servizi che vuoi nascondere dalle card e dalla scheda dettaglio.
         </p>
         <div class="streaming-subs-grid">
           ${paidGridHtml}
@@ -4698,16 +4835,22 @@ window.saveStreamingSettings = async function() {
 
   const domains = {};
   const enabledDomains = {};
-  const domainOrder = [];
   document.querySelectorAll('#cfgStreamDynamicList .streaming-domain-item').forEach(row => {
     const key = String(row.getAttribute('data-stream-key') || '').trim();
-    if (isExcludedFreeJsonKey(key)) return;
-    const urlInp = row.querySelector('.cfg-stream-dom-url');
+    if (!key) return;
+    if (key !== 'streamingcommunity' && isExcludedFreeJsonKey(key)) return;
     const toggleInp = row.querySelector('.cfg-stream-dom-toggle');
-    domains[key] = (urlInp ? urlInp.value : '').trim();
     enabledDomains[key] = toggleInp ? Boolean(toggleInp.checked) : false;
-    domainOrder.push(key);
+    if (key !== 'streamingcommunity') {
+      const urlInp = row.querySelector('.cfg-stream-dom-url');
+      const val = (urlInp ? urlInp.value : '').trim();
+      if (val) domains[key] = val;
+    }
   });
+
+  const domainOrder = Array.from(document.querySelectorAll('#cfgStreamActiveList .streaming-active-item'))
+    .map(r => String(r.getAttribute('data-stream-key') || '').trim())
+    .filter(k => k && enabledDomains[k] === true);
 
   const freeOfficial = {};
   document.querySelectorAll('.cfg-free-official-toggle').forEach(inp => {
@@ -4765,7 +4908,18 @@ window.refreshStreamingJsonNow = async function() {
   const msgEl = document.getElementById('streamingSettingsMsg');
   const btn = document.getElementById('btnRefreshStreamJson');
   const listEl = document.getElementById('cfgStreamDynamicList');
+  const tsEl = document.getElementById('cfgStreamJsonLastUpdated');
+  const hubUrl = (document.getElementById('cfgStreamHubUrl')?.value || '').trim() || DEFAULT_STREAMING_HUB_URL;
   const channelsUrl = (document.getElementById('cfgStreamChannelsUrl')?.value || '').trim() || DEFAULT_STREAMING_CHANNELS_URL;
+
+  // Preserve current checkbox state in the UI before replacing the list
+  const uiEnabled = {};
+  document.querySelectorAll('#cfgStreamDynamicList .cfg-stream-dom-toggle').forEach(inp => {
+    const k = String(inp.getAttribute('data-key') || '').trim();
+    if (k) uiEnabled[k] = Boolean(inp.checked);
+  });
+  const effectiveEnabled = Object.keys(uiEnabled).length ? uiEnabled : getStreamingFreeEnabledMap();
+
   if (btn) btn.disabled = true;
   if (msgEl) { msgEl.style.color = '#475569'; msgEl.textContent = 'Download live del JSON in corso (no-cache)...'; }
   try {
@@ -4780,13 +4934,17 @@ window.refreshStreamingJsonNow = async function() {
       return;
     }
     if (data.settings) appSettings = data.settings;
-    const domains = data.domains || {};
-    const enabledMap = (appSettings.streaming_enabled_domains && typeof appSettings.streaming_enabled_domains === 'object')
-      ? appSettings.streaming_enabled_domains
-      : {};
-    if (listEl) {
-      listEl.innerHTML = renderDynamicDomainRowsHtml(domains, enabledMap);
+    if (data.updated_at) {
+      appSettings.streaming_channels_last_updated = String(data.updated_at);
     }
+    if (tsEl) {
+      tsEl.textContent = `Ultimo aggiornamento: ${formatStreamingJsonUpdated(appSettings.streaming_channels_last_updated)}`;
+    }
+    const domains = data.domains || {};
+    if (listEl) {
+      listEl.innerHTML = renderAdvancedDomainRowsHtml(domains, effectiveEnabled, hubUrl);
+    }
+    window.syncSimplifiedStreamingFromAdvanced();
     if (msgEl) { msgEl.style.color = '#166534'; msgEl.textContent = data.message || 'Domini aggiornati correttamente.'; }
   } catch (err) {
     if (msgEl) { msgEl.style.color = '#991b1b'; msgEl.textContent = `Errore di rete: ${err.message}`; }
@@ -4802,14 +4960,22 @@ window.resetStreamingDefaults = function() {
   const archEl = document.getElementById('cfgStreamArchiveEnabled');
   const arteEl = document.getElementById('cfgStreamArteEnabled');
   const listEl = document.getElementById('cfgStreamDynamicList');
+  const activeEl = document.getElementById('cfgStreamActiveList');
   if (hubEl) hubEl.value = DEFAULT_STREAMING_HUB_URL;
   if (chEl) chEl.value = DEFAULT_STREAMING_CHANNELS_URL;
   if (fbEl) fbEl.checked = true;
   if (archEl) archEl.checked = true;
   if (arteEl) arteEl.checked = true;
   document.querySelectorAll('.cfg-free-official-toggle, .cfg-paid-sub-toggle').forEach(inp => { inp.checked = true; });
+  const defaultEnabled = {};
+  for (const k of DEFAULT_ACTIVE_FREE_KEYS) defaultEnabled[k] = true;
+  appSettings.streaming_domain_order = [...DEFAULT_ACTIVE_FREE_KEYS];
+  appSettings.streaming_enabled_domains = { ...defaultEnabled };
+  if (activeEl) {
+    activeEl.innerHTML = renderSimplifiedActiveStreamingHtml(DEFAULT_ACTIVE_FREE_KEYS);
+  }
   if (listEl) {
-    listEl.innerHTML = renderDynamicDomainRowsHtml({}, {});
+    listEl.innerHTML = renderAdvancedDomainRowsHtml({}, defaultEnabled, DEFAULT_STREAMING_HUB_URL);
   }
   const msgEl = document.getElementById('streamingSettingsMsg');
   if (msgEl) { msgEl.style.color = '#0f5f5a'; msgEl.textContent = 'Valori predefiniti ripristinati. Scarico i domini reali dal JSON...'; }

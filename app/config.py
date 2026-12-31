@@ -69,6 +69,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "imdb_stale_dismissed_until": "",
     "streaming_hub_url": "https://www.streaming-community.meme/",
     "streaming_channels_url": "https://raw.githubusercontent.com/Stream4me/addon/master/channels.json",
+    "streaming_channels_last_updated": "",
     "streaming_fallback_enabled": True,
     "streaming_raiplay_enabled": True,
     "streaming_archive_enabled": True,
@@ -82,8 +83,18 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "plex": True,
     },
     "streaming_fallback_domains": {},
-    "streaming_domain_order": [],
-    "streaming_enabled_domains": {},
+    "streaming_domain_order": [
+        "streamingcommunity",
+        "cineblog001",
+        "ilgeniodellostreaming_cam",
+        "altadefinizione01",
+    ],
+    "streaming_enabled_domains": {
+        "streamingcommunity": True,
+        "cineblog001": True,
+        "ilgeniodellostreaming_cam": True,
+        "altadefinizione01": True,
+    },
     "streaming_paid_subscriptions": {
         "netflix": True,
         "prime_video": True,
