@@ -5,18 +5,19 @@
 
 ## Git & Version State
 <!-- SNAPSHOT_GIT_START -->
-- **Ultimo aggiornamento:** `2026-12-31 23:26 UTC`
+- **Ultimo aggiornamento:** `2026-12-31 23:32 UTC`
 - **Branch attivo:** `dev`
 - **Versione:** `1.0.39 (stable, from app/__init__.py)`
 - **Stato Git (`git status --short`):**
   - `M STATO_PROGETTO.md`
   - ` M app/ui/app.js`
+  - ` M app/ui/index.html`
 - **Ultimi commit:**
+  - `e4441c9 fix: hide export bar in discover mode detail modal`
   - `9e05c41 fix: unify recommended modal template, clean TMDB pills and IMDb rating chips`
   - `90942b8 fix: restore 2:3 poster aspect ratio in list cards`
   - `73b802a chore(release): bump version to 1.0.39`
   - `8cee3f1 feat: restyle Sfoglia e scopri with 2-column grid, OR genres, distribution filter, dynamic sorting, and summary caches (v1.0.39-beta.1)`
-  - `79d53e6 chore(release): merge dev into main and release v1.0.38`
 - **Ultimi tag:** `v1.0.39`, `v1.0.39-beta.1`, `v1.0.38`, `v1.0.38-beta.1`, `v1.0.37-beta.1`
 <!-- SNAPSHOT_GIT_END -->
 

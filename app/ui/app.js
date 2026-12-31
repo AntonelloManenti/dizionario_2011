@@ -36,7 +36,11 @@ const API_ENDPOINTS = Object.freeze({
 
 const form = document.getElementById('searchForm');
 const input = document.getElementById('q');
-const resultsEl = document.getElementById('results');
+const resultsRootEl = document.getElementById('results');
+const resultsSearchEl = document.getElementById('resultsSearch') || resultsRootEl;
+const resultsDiscoverMovieEl = document.getElementById('resultsDiscoverMovie') || resultsRootEl;
+const resultsDiscoverTvEl = document.getElementById('resultsDiscoverTv') || resultsRootEl;
+let resultsEl = resultsSearchEl;
 const heroEl = document.getElementById('hero');
 const advToggle = document.getElementById('advToggle');
 const advPanel = document.getElementById('advPanel');
@@ -1173,6 +1177,126 @@ let novitaLoadingMore = false;
 let novitaRequestId = 0;
 let novitaNextKeyIdx = 0;
 let novitaDistChecking = false;
+
+function createEmptyDiscoverState() {
+  return {
+    initialized: false,
+    scrollY: 0,
+    selectedGenres: new Set(),
+    selectedYears: new Set(),
+    selectedDecade: '',
+    yearFrom: '',
+    yearTo: '',
+    voteMin: '',
+    voteMax: '',
+    selectedCountries: new Set(),
+    distribution: 'both',
+    userSort: 'latest',
+    lastItems: [],
+    mode: 'latest60',
+    sortBy: '',
+    page: 1,
+    totalPages: 1,
+    totalResults: 0,
+    hasMore: false,
+    loadingMore: false,
+    nextKeyIdx: 0,
+    distChecking: false,
+  };
+}
+
+const searchTabState = {
+  mediaType: 'movie',
+  searchSource: 'all',
+  scrollY: 0,
+};
+let discoverMediaType = 'movie';
+const discoverStates = {
+  movie: createEmptyDiscoverState(),
+  tv: createEmptyDiscoverState(),
+};
+
+function getDiscoverResultsEl(mtype) {
+  return mtype === 'tv' ? resultsDiscoverTvEl : resultsDiscoverMovieEl;
+}
+
+function showActiveResultsPane() {
+  const activeEl = appMode === 'discover'
+    ? getDiscoverResultsEl(discoverMediaType)
+    : resultsSearchEl;
+  if (resultsSearchEl && resultsSearchEl !== resultsRootEl) {
+    resultsSearchEl.style.display = (activeEl === resultsSearchEl) ? '' : 'none';
+  }
+  if (resultsDiscoverMovieEl && resultsDiscoverMovieEl !== resultsRootEl) {
+    resultsDiscoverMovieEl.style.display = (activeEl === resultsDiscoverMovieEl) ? '' : 'none';
+  }
+  if (resultsDiscoverTvEl && resultsDiscoverTvEl !== resultsRootEl) {
+    resultsDiscoverTvEl.style.display = (activeEl === resultsDiscoverTvEl) ? '' : 'none';
+  }
+  resultsEl = activeEl;
+  return activeEl;
+}
+
+function saveCurrentDiscoverState(mtype) {
+  const target = mtype === 'tv' ? 'tv' : 'movie';
+  const st = discoverStates[target];
+  if (!st) return;
+  st.selectedGenres = new Set(novitaSelectedGenres);
+  st.selectedYears = new Set(novitaSelectedYears);
+  st.selectedDecade = novitaSelectedDecade;
+  st.yearFrom = novitaYearFrom;
+  st.yearTo = novitaYearTo;
+  st.voteMin = novitaVoteMin;
+  st.voteMax = novitaVoteMax;
+  st.selectedCountries = new Set(novitaSelectedCountries);
+  st.distribution = novitaDistribution;
+  st.userSort = novitaUserSort;
+  st.lastItems = novitaLastItems;
+  st.mode = novitaMode;
+  st.sortBy = novitaSortBy;
+  st.page = novitaPage;
+  st.totalPages = novitaTotalPages;
+  st.totalResults = novitaTotalResults;
+  st.hasMore = novitaHasMore;
+  st.loadingMore = novitaLoadingMore;
+  st.nextKeyIdx = novitaNextKeyIdx;
+  st.distChecking = novitaDistChecking;
+}
+
+function loadDiscoverStateIntoGlobals(mtype) {
+  const target = mtype === 'tv' ? 'tv' : 'movie';
+  const st = discoverStates[target];
+  if (!st) return;
+  novitaMediaType = target;
+  novitaGenresList = novitaGenresByType[target] || [];
+  novitaSelectedGenres = new Set(st.selectedGenres);
+  novitaSelectedYears = new Set(st.selectedYears);
+  novitaSelectedDecade = st.selectedDecade;
+  novitaYearFrom = st.yearFrom;
+  novitaYearTo = st.yearTo;
+  novitaVoteMin = st.voteMin;
+  novitaVoteMax = st.voteMax;
+  novitaSelectedCountries = new Set(st.selectedCountries);
+  novitaDistribution = st.distribution;
+  novitaUserSort = st.userSort;
+  novitaLastItems = st.lastItems;
+  novitaMode = st.mode;
+  novitaSortBy = st.sortBy;
+  novitaPage = st.page;
+  novitaTotalPages = st.totalPages;
+  novitaTotalResults = st.totalResults;
+  novitaHasMore = st.hasMore;
+  novitaLoadingMore = st.loadingMore;
+  novitaNextKeyIdx = st.nextKeyIdx;
+  novitaDistChecking = st.distChecking;
+}
+
+function restoreScrollPosition(y) {
+  const targetY = Number(y) || 0;
+  requestAnimationFrame(() => {
+    window.scrollTo({ top: targetY, behavior: 'auto' });
+  });
+}
 let isOffline = false;
 let omdbQuotaStatus = { count: 0, limit: 1000, rate_limited: false, rate_limited_until: '' };
 const OMDB_RATE_LIMIT_TOOLTIP = 'Limite giornaliero OMDb raggiunto (1.000/1.000). Si riattiva a mezzanotte UTC.';
@@ -1370,32 +1494,52 @@ function syncSourceButtonsAndFilters() {
 
 window.setAppMode = function(nextMode) {
   const target = nextMode === 'discover' ? 'discover' : 'search';
+  if (appMode === target) {
+    if (target === 'discover' && !(appSettings.tmdb_api_key || '').trim()) {
+      renderMissingApiKeyPrompt('tmdb');
+    }
+    return;
+  }
+
+  // Save state & scroll position of the tab we are leaving
+  if (appMode === 'discover') {
+    discoverStates[discoverMediaType].scrollY = window.scrollY;
+    saveCurrentDiscoverState(discoverMediaType);
+  } else {
+    searchTabState.scrollY = window.scrollY;
+    searchTabState.mediaType = mediaType;
+    searchTabState.searchSource = searchSource;
+  }
+
   if (target === 'discover') {
+    appMode = 'discover';
+    searchSource = 'novita';
+    mediaType = discoverMediaType;
+    loadDiscoverStateIntoGlobals(discoverMediaType);
+    showActiveResultsPane();
+    syncSourceButtonsAndFilters();
+    updateAdvToggleVisibility();
     if (!(appSettings.tmdb_api_key || '').trim()) {
-      appMode = 'discover';
-      searchSource = 'novita';
-      syncSourceButtonsAndFilters();
-      updateAdvToggleVisibility();
       renderMissingApiKeyPrompt('tmdb');
       return;
     }
-    appMode = 'discover';
-    searchSource = 'novita';
-    novitaMediaType = mediaType === 'tv' ? 'tv' : 'movie';
-    syncSourceButtonsAndFilters();
-    updateAdvToggleVisibility();
-    loadNovita(false);
+    if (!discoverStates[discoverMediaType].initialized) {
+      loadNovita(false, false);
+    } else {
+      restoreScrollPosition(discoverStates[discoverMediaType].scrollY);
+    }
     return;
   }
+
   appMode = 'search';
-  if (searchSource === 'novita') searchSource = 'all';
+  mediaType = searchTabState.mediaType || 'movie';
+  searchSource = (searchTabState.searchSource && searchTabState.searchSource !== 'novita')
+    ? searchTabState.searchSource
+    : 'all';
+  showActiveResultsPane();
   syncSourceButtonsAndFilters();
   updateAdvToggleVisibility();
-  if (input.value.trim()) {
-    runSearch(false);
-  } else if (resultsEl) {
-    resultsEl.innerHTML = '';
-  }
+  restoreScrollPosition(searchTabState.scrollY);
 };
 
 window.toggleNovita = function() {
@@ -2958,15 +3102,32 @@ function hasActiveNovitaFilters() {
 
 window.setMediaType = function(nextType) {
   const next = nextType === 'tv' ? 'tv' : 'movie';
+  if (appMode === 'discover') {
+    if (discoverMediaType === next) return;
+    discoverStates[discoverMediaType].scrollY = window.scrollY;
+    saveCurrentDiscoverState(discoverMediaType);
+    discoverMediaType = next;
+    mediaType = next;
+    loadDiscoverStateIntoGlobals(next);
+    showActiveResultsPane();
+    syncSourceButtonsAndFilters();
+    updateAdvToggleVisibility();
+    if (!(appSettings.tmdb_api_key || '').trim()) {
+      renderMissingApiKeyPrompt('tmdb');
+      return;
+    }
+    if (!discoverStates[next].initialized) {
+      loadNovita(false, false);
+    } else {
+      restoreScrollPosition(discoverStates[next].scrollY);
+    }
+    return;
+  }
+
   if (mediaType === next) return;
   mediaType = next;
-  novitaMediaType = next;
-  // Reset incompatible genre chips and residual advanced filters on mode switch
-  novitaSelectedGenres.clear();
-  if (next !== 'tv' && (novitaUserSort === 'seasons' || novitaUserSort === 'episodes')) {
-    novitaUserSort = 'latest';
-  }
-  novitaGenresList = novitaGenresByType[next] || [];
+  searchTabState.mediaType = next;
+  // Reset incompatible residual advanced filters on search media switch
   ['allYearMin', 'allYearMax', 'allTmdbGenre', 'allTmdbVoteMin', 'allTmdbPerson', 'allPaese',
     'tmdbYearMin', 'tmdbYearMax', 'tmdbGenre', 'tmdbCountry', 'tmdbVoteMin', 'tmdbPerson', 'tmdbDurMin', 'tmdbDurMax',
   ].forEach(id => {
@@ -2976,15 +3137,14 @@ window.setMediaType = function(nextType) {
   if (next === 'tv' && (searchSource === 'local' || searchSource === 'omdb')) {
     searchSource = 'all';
   }
+  searchTabState.searchSource = searchSource;
+  showActiveResultsPane();
   syncSourceButtonsAndFilters();
   updateAdvToggleVisibility();
-  novitaRequestId++;
-  if (searchSource === 'novita') {
-    loadNovita(false, false);
-  } else if (input.value.trim()) {
+  if (input.value.trim()) {
     runSearch(false);
   } else {
-    resultsEl.innerHTML = '';
+    resultsSearchEl.innerHTML = '';
   }
 };
 
@@ -3448,7 +3608,7 @@ function renderNovitaView(items, options = {}) {
 
   let cardsHtml = '';
   for (const f of visibleItems) {
-    const key = 'item_' + (novitaNextKeyIdx++);
+    const key = `novita_${novitaMediaType}_` + (novitaNextKeyIdx++);
     cardsHtml += buildNovitaCardHtml(f, key, options);
   }
   html += `<div class="novita-cards-grid">${cardsHtml}</div>`;
@@ -3681,7 +3841,7 @@ async function hydrateAndLoadMoreNovitaTv(reqId, initialMissingIds, initialHasMo
         const gridEl = resultsEl.querySelector('.novita-cards-grid');
         const frag = document.createElement('div');
         for (const item of pageValid) {
-          const key = 'item_' + (novitaNextKeyIdx++);
+          const key = `novita_${novitaMediaType}_` + (novitaNextKeyIdx++);
           frag.insertAdjacentHTML('beforeend', buildNovitaCardHtml(item, key, { skipAutoHydrate: true }));
           novitaLastItems.push(item);
         }
@@ -3702,14 +3862,16 @@ async function hydrateAndLoadMoreNovitaTv(reqId, initialMissingIds, initialHasMo
 }
 
 async function loadNovita(keepScroll = false, append = false) {
-  if (searchSource !== 'novita') return;
+  if (appMode !== 'discover' || searchSource !== 'novita') return;
+  const reqMediaType = novitaMediaType;
+  const reqResultsEl = getDiscoverResultsEl(reqMediaType);
   const reqId = ++novitaRequestId;
   const targetPage = append ? (novitaPage + 1) : 1;
   const hasFilters = hasActiveNovitaFilters();
   const activeSort = hasFilters ? normalizeNovitaUserSort() : 'latest';
-  const isUnfilteredTvFast = !append && novitaMediaType === 'tv' && !hasFilters;
+  const isUnfilteredTvFast = !append && reqMediaType === 'tv' && !hasFilters;
   const params = new URLSearchParams();
-  params.set('media_type', novitaMediaType);
+  params.set('media_type', reqMediaType);
   params.set('page', String(targetPage));
   if (isUnfilteredTvFast) params.set('fast', '1');
   if (hasFilters && activeSort && activeSort !== 'latest') params.set('sort_by', activeSort);
@@ -3726,7 +3888,7 @@ async function loadNovita(keepScroll = false, append = false) {
 
   if (append) {
     novitaLoadingMore = true;
-    const moreBtn = document.getElementById('novitaLoadMoreBtn');
+    const moreBtn = reqResultsEl.querySelector('#novitaLoadMoreBtn');
     if (moreBtn) {
       moreBtn.disabled = true;
       moreBtn.textContent = 'Caricamento...';
@@ -3739,25 +3901,25 @@ async function loadNovita(keepScroll = false, append = false) {
     const loadingMsg = hasFilters
       ? 'Ricerca titoli filtrati su TMDB...'
       : (isUnfilteredTvFast ? 'Caricamento prime Serie TV da TMDB...' : 'Caricamento delle ultime 60 novità da TMDB...');
-    resultsEl.innerHTML = boxHtml + `<div class="empty-msg">${loadingMsg}</div>`;
+    reqResultsEl.innerHTML = boxHtml + `<div class="empty-msg">${loadingMsg}</div>`;
   }
 
   try {
     const resp = await fetch(`${API_ENDPOINTS.tmdbNovita}?${params.toString()}`);
     const data = await resp.json();
-    if (reqId !== novitaRequestId || searchSource !== 'novita') return;
+    if (reqId !== novitaRequestId || appMode !== 'discover' || searchSource !== 'novita' || reqMediaType !== novitaMediaType) return;
     if (!resp.ok || data.error) {
       if (data.missing_key) {
         renderMissingApiKeyPrompt('tmdb', data.error);
         return;
       }
       if (!append) {
-        resultsEl.innerHTML = renderNovitaFilterBoxHtml() + `<div class="error-msg">${escHtml(data.error || 'Errore caricamento novità')}</div>`;
+        reqResultsEl.innerHTML = renderNovitaFilterBoxHtml() + `<div class="error-msg">${escHtml(data.error || 'Errore caricamento novità')}</div>`;
       }
       return;
     }
     if (Array.isArray(data.genres) && data.genres.length > 0) {
-      novitaGenresByType[novitaMediaType] = data.genres;
+      novitaGenresByType[reqMediaType] = data.genres;
       novitaGenresList = data.genres;
     }
     novitaMode = data.mode || (hasFilters ? 'filtered' : 'latest60');
@@ -3771,19 +3933,21 @@ async function loadNovita(keepScroll = false, append = false) {
     const combined = append ? novitaLastItems.concat(newItems) : newItems;
     novitaLoadingMore = false;
 
-    if (novitaMediaType === 'tv' && (activeSort === 'seasons' || activeSort === 'episodes')) {
+    if (reqMediaType === 'tv' && (activeSort === 'seasons' || activeSort === 'episodes')) {
       sortNovitaItemsByMetric(combined, activeSort);
     }
 
     renderNovitaView(combined, { skipAutoHydrate: true });
+    discoverStates[reqMediaType].initialized = true;
+    saveCurrentDiscoverState(reqMediaType);
     if (!keepScroll && !append) window.scrollTo({ top: 0, behavior: 'smooth' });
 
     const missingIds = Array.isArray(data.missing_summary_ids) ? data.missing_summary_ids : [];
     if (isUnfilteredTvFast) {
       hydrateAndLoadMoreNovitaTv(reqId, missingIds, novitaHasMore, novitaTotalPages);
-    } else if (novitaMediaType === 'tv') {
+    } else if (reqMediaType === 'tv') {
       hydrateNovitaTvFilteredSummaries(reqId, missingIds, (activeSort === 'seasons' || activeSort === 'episodes') ? activeSort : '');
-    } else if (novitaMediaType === 'movie' && missingIds.length > 0) {
+    } else if (reqMediaType === 'movie' && missingIds.length > 0) {
       hydrateNovitaMovieSummaries(reqId, missingIds);
     }
 
@@ -3792,9 +3956,9 @@ async function loadNovita(keepScroll = false, append = false) {
     }
   } catch (err) {
     novitaLoadingMore = false;
-    if (reqId !== novitaRequestId || searchSource !== 'novita') return;
+    if (reqId !== novitaRequestId || appMode !== 'discover' || searchSource !== 'novita' || reqMediaType !== novitaMediaType) return;
     if (!append) {
-      resultsEl.innerHTML = renderNovitaFilterBoxHtml() + `<div class="error-msg">Errore locale: ${escHtml(err.message)}</div>`;
+      reqResultsEl.innerHTML = renderNovitaFilterBoxHtml() + `<div class="error-msg">Errore locale: ${escHtml(err.message)}</div>`;
     }
   }
 }
