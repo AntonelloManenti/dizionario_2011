@@ -5,18 +5,19 @@
 
 ## Git & Version State
 <!-- SNAPSHOT_GIT_START -->
-- **Ultimo aggiornamento:** `2026-12-31 22:34 UTC`
+- **Ultimo aggiornamento:** `2026-12-31 23:24 UTC`
 - **Branch attivo:** `dev`
 - **Versione:** `1.0.39 (stable, from app/__init__.py)`
 - **Stato Git (`git status --short`):**
   - `M STATO_PROGETTO.md`
+  - ` M app/ui/app.js`
   - ` M app/ui/styles.css`
 - **Ultimi commit:**
+  - `90942b8 fix: restore 2:3 poster aspect ratio in list cards`
   - `73b802a chore(release): bump version to 1.0.39`
   - `8cee3f1 feat: restyle Sfoglia e scopri with 2-column grid, OR genres, distribution filter, dynamic sorting, and summary caches (v1.0.39-beta.1)`
   - `79d53e6 chore(release): merge dev into main and release v1.0.38`
   - `52654d1 chore(release): bump version to 1.0.38-beta.1`
-  - `07ad8b7 feat: add simplified/advanced views for official free and subscription streaming settings with TMDB provider catalog`
 - **Ultimi tag:** `v1.0.39`, `v1.0.39-beta.1`, `v1.0.38`, `v1.0.38-beta.1`, `v1.0.37-beta.1`
 <!-- SNAPSHOT_GIT_END -->
 

@@ -2435,6 +2435,9 @@ body.mode-discover .source-toggle {
   align-items: center;
   margin: 8px 0 10px;
 }
+.unified-ratings-row:empty {
+  display: none;
+}
 .unified-rating-chip {
   display: inline-flex;
   align-items: center;

@@ -2036,20 +2036,35 @@ function renderDiscrepanciesHtml(discrepancies) {
   return `<div class="unified-discrepancies">${lines}</div>`;
 }
 
-function renderUnifiedRatingsHtml(ratings) {
+function renderUnifiedRatingsHtml(ratings, opts = {}) {
   if (!Array.isArray(ratings) || ratings.length === 0) return '';
+  const hideTmdbBadge = Boolean(opts && opts.hideTmdbBadge);
   const chips = ratings.map(r => {
     if (!r) return '';
     const hasStarVal = r.kind === 'stars' && r.value !== undefined && r.value !== null && r.value !== '';
     const displayText = String(r.display || '').trim();
-    const extraLbl = (r.source === 'omdb' && r.label && r.label !== 'OMDb')
-      ? `<span style="color:var(--muted);font-size:0.76rem;">${escHtml(r.label.replace(/^OMDb\s*·\s*/i, ''))}</span>`
+    const rawLabel = String(r.label || '').trim();
+    const isImdb = r.source === 'imdb' || /imdb/i.test(rawLabel);
+    if (isImdb) {
+      if (!displayText && !hasStarVal) return '';
+      const normDisp = displayText
+        ? displayText.replace(/\s*\/\s*10/i, ' / 10')
+        : formatStars(r.value);
+      const votesNum = Number(r.votes);
+      const votesTxt = (Number.isFinite(votesNum) && votesNum > 0 && !/voti/i.test(normDisp))
+        ? ` (${formatImdbVotesCompact(votesNum)} voti)`
+        : '';
+      return `<span class="unified-rating-chip"><strong>IMDb ${escHtml(normDisp + votesTxt)}</strong></span>`;
+    }
+    const extraLbl = (r.source === 'omdb' && rawLabel && rawLabel !== 'OMDb')
+      ? `<span style="color:var(--muted);font-size:0.76rem;">${escHtml(rawLabel.replace(/^OMDb\s*·\s*/i, ''))}</span>`
       : '';
     if (!hasStarVal && !displayText && !extraLbl) return '';
     const valHtml = hasStarVal
       ? `<strong>${escHtml(formatStars(r.value))}</strong>`
       : (displayText ? `<strong>${escHtml(displayText)}</strong>` : '');
-    return `<span class="unified-rating-chip">${renderSourceBadge(r.source)} ${extraLbl} ${valHtml}</span>`;
+    const badgeHtml = (r.source === 'tmdb' && hideTmdbBadge) ? '' : `${renderSourceBadge(r.source)} `;
+    return `<span class="unified-rating-chip">${badgeHtml}${extraLbl}${extraLbl && valHtml ? ' ' : ''}${valHtml}</span>`;
   }).filter(Boolean).join('');
   if (!chips) return '';
   return `<div class="unified-ratings-row">${chips}</div>`;
@@ -3966,14 +3981,9 @@ window.modalGoBack = function() {
 
 window.openRecommendedItem = async function(newId, mtype) {
   const normType = mtype === 'tv' ? 'tv' : 'movie';
-  if (activeKey && currentItemsMap[activeKey]) {
-    modalHistory.push({ key: activeKey, item: currentItemsMap[activeKey] });
-  }
+  modalHistory = [];
   const newKey = `rec_${normType}_${newId}`;
-  modalBody.innerHTML = `
-    <div class="modal-top-actions">${renderModalBackButtonHtml()}</div>
-    <div class="empty-msg">Caricamento scheda in corso...</div>
-  `;
+  modalBody.innerHTML = `<div class="empty-msg">Caricamento scheda in corso...</div>`;
   modal.classList.add('open');
   modal.scrollTop = 0;
 
@@ -3984,27 +3994,45 @@ window.openRecommendedItem = async function(newId, mtype) {
     const resp = await fetch(endpoint);
     const data = await resp.json();
     if (!resp.ok || !data.ok || !data.film) {
-      modalBody.innerHTML = `
-        <div class="modal-top-actions">${renderModalBackButtonHtml()}</div>
-        <div class="error-msg">${escHtml((data && data.error) || 'Impossibile caricare la scheda selezionata.')}</div>
-      `;
+      modalBody.innerHTML = `<div class="error-msg">${escHtml((data && data.error) || 'Impossibile caricare la scheda selezionata.')}</div>`;
       return;
     }
     const film = data.film;
+    const normRatings = Array.isArray(film.ratings) ? film.ratings.slice() : [];
+    const hasImdbChip = normRatings.some(r => r && (r.source === 'imdb' || /imdb/i.test(String(r.label || ''))));
+    if (!hasImdbChip && film.imdb_rating !== null && film.imdb_rating !== undefined && film.imdb_rating !== '') {
+      const numRating = Number(film.imdb_rating);
+      if (Number.isFinite(numRating)) {
+        normRatings.push({
+          source: 'imdb',
+          label: 'IMDb',
+          kind: 'score',
+          display: `${numRating.toFixed(1)} / 10`,
+          votes: film.imdb_votes || null,
+        });
+      }
+    }
+    const normReviews = Array.isArray(film.reviews) && film.reviews.length
+      ? film.reviews
+      : (film.recensione ? [{
+          source: 'tmdb',
+          label: 'Sinossi',
+          text: String(film.recensione).trim(),
+          url: film.tmdb_url || '',
+        }] : []);
     currentItemsMap[newKey] = {
       ...film,
-      source: 'tmdb',
+      source: 'unified',
       sources: ['tmdb'],
       media_type: normType,
+      ratings: normRatings,
+      reviews: normReviews,
       _tvDetailsLoaded: normType === 'tv',
       _movieDetailsLoaded: normType === 'movie',
     };
     renderModalView(newKey);
   } catch (err) {
-    modalBody.innerHTML = `
-      <div class="modal-top-actions">${renderModalBackButtonHtml()}</div>
-      <div class="error-msg">Errore caricamento scheda: ${escHtml(err.message)}</div>
-    `;
+    modalBody.innerHTML = `<div class="error-msg">Errore caricamento scheda: ${escHtml(err.message)}</div>`;
   }
 };
 
@@ -4019,12 +4047,13 @@ function renderModalView(itemKey) {
   const isWiki = f.source === 'wikipedia';
 
   if (isUnified) {
-    const badges = (f.sources || []).map(renderSourceBadge).join('');
+    const isDiscoverOnly = (appMode === 'discover') && Array.isArray(f.sources) && f.sources.length === 1 && f.sources[0] === 'tmdb';
+    const badges = isDiscoverOnly ? '' : (f.sources || []).map(renderSourceBadge).join('');
     const posterHtml = renderModalPosterHtml(f);
     const fs = f.field_sources || {};
     const isTvItem = f.media_type === 'tv';
     const metaLines = [];
-    if (f.titolo_orig) metaLines.push(`<span>${escHtml(f.titolo_orig)} ${fs.titolo_orig ? `<span class="filter-src-badge">${escHtml(fs.titolo_orig)}</span>` : ''}</span>`);
+    if (f.titolo_orig) metaLines.push(`<span>${escHtml(f.titolo_orig)}${(!isDiscoverOnly && fs.titolo_orig) ? ` <span class="filter-src-badge">${escHtml(fs.titolo_orig)}</span>` : ''}</span>`);
     if (f.paese) metaLines.push(`<span>${escHtml(f.paese)}</span>`);
     if (f.release_date && isTvItem) metaLines.push(`<span>${escHtml(String(f.release_date))}</span>`);
     else if (f.anno) metaLines.push(`<span>${escHtml(String(f.anno))}</span>`);
@@ -4046,9 +4075,13 @@ function renderModalView(itemKey) {
       const revAlert = (rev.dubious && f.dubious_alert)
         ? `<div class="match-alert-dubious" style="margin:4px 0 6px;">⚠ ${escHtml(f.dubious_alert)}</div>`
         : '';
+      const revBadge = (isDiscoverOnly && rev.source === 'tmdb') ? '' : `${renderSourceBadge(rev.source)} `;
+      const revLabel = (isDiscoverOnly && rev.source === 'tmdb' && /^Sinossi\s*TMDB$/i.test(String(rev.label || '').trim()))
+        ? 'Sinossi'
+        : String(rev.label || '');
       return `
         <div class="unified-review-block">
-          <div class="unified-review-header">${renderSourceBadge(rev.source)} <span>${escHtml(rev.label || '')}</span>${revLink}</div>
+          <div class="unified-review-header">${revBadge}<span>${escHtml(revLabel)}</span>${revLink}</div>
           ${revAlert}
           <div class="unified-review-text">${highlight(rev.text || '', q)}</div>
         </div>
@@ -4068,7 +4101,8 @@ function renderModalView(itemKey) {
     if (f.tmdb_url) extLinks.push(`<a class="btn-std" style="text-decoration:none;" href="${escHtml(f.tmdb_url)}" target="_blank" rel="noopener">TMDB</a>`);
     if (f.omdb_url) extLinks.push(`<a class="btn-std" style="text-decoration:none;" href="${escHtml(f.omdb_url)}" target="_blank" rel="noopener">IMDb</a>`);
     if (f.wiki_url) extLinks.push(`<a class="btn-std" style="text-decoration:none;" href="${escHtml(f.wiki_url)}" target="_blank" rel="noopener">Wikipedia</a>`);
-    if (f.imdb_rating) {
+    const hasImdbInRatings = Array.isArray(f.ratings) && f.ratings.some(r => r && (r.source === 'imdb' || /imdb/i.test(String(r.label || ''))));
+    if (f.imdb_rating && !hasImdbInRatings) {
       const imdbDet = formatImdbBadgeHtml(f, true);
       if (imdbDet && !extLinks.some(l => l.includes('>IMDb<'))) {
         extLinks.push(imdbDet);
@@ -4077,18 +4111,17 @@ function renderModalView(itemKey) {
     const detailsReady = Boolean(f._tvDetailsLoaded || f._movieDetailsLoaded || f.trailer);
     const trailerBtnHtml = renderTrailerButtonHtml(f, detailsReady);
 
-    const backBtnHtml = renderModalBackButtonHtml();
     const localFilmBtnHtml = f.local_film ? `<button type="button" class="btn-wiki" onclick="openLocalFromUnified('${itemKey}')">Apri scheda Mereghetti (Verifica / Edit)</button>` : '';
 
     modalBody.innerHTML = `
-      ${(backBtnHtml || localFilmBtnHtml) ? `<div class="modal-utility-actions">${backBtnHtml}${localFilmBtnHtml}</div>` : ''}
+      ${localFilmBtnHtml ? `<div class="modal-utility-actions">${localFilmBtnHtml}</div>` : ''}
       <div class="modal-top-actions">
         ${renderStreamingFreeButtonHtml(itemKey, false)}
         ${trailerBtnHtml}
       </div>
       ${renderStreamingBadgesSlotHtml(itemKey, false)}
       <div id="streamingPanel" class="modal-streaming-feedback"></div>
-      <div class="unified-badges-row">${badges}</div>
+      ${badges ? `<div class="unified-badges-row">${badges}</div>` : ''}
       <div class="unified-card-layout" style="margin-bottom:10px;">
         ${posterHtml}
         <div class="unified-card-main">
@@ -4098,7 +4131,7 @@ function renderModalView(itemKey) {
           ${f.cast ? `<div class="modal-meta"><strong>Cast:</strong> ${escHtml(f.cast)}</div>` : ''}
           ${alertHtml}
           ${renderDiscrepanciesHtml(f.discrepancies)}
-          ${renderUnifiedRatingsHtml(f.ratings)}
+          ${renderUnifiedRatingsHtml(f.ratings, { hideTmdbBadge: isDiscoverOnly })}
           ${renderTvSeasonsBoxHtml(f)}
         </div>
       </div>
