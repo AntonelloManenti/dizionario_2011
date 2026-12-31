@@ -4216,40 +4216,50 @@ function renderModalView(itemKey) {
     const posterHtml = renderModalPosterHtml(f);
     const fs = f.field_sources || {};
     const isTvItem = f.media_type === 'tv';
-    const metaRows = [];
-    const normTitleIt = String(f.titolo_it || '').trim().toLowerCase();
-    const normTitleOrig = String(f.titolo_orig || '').trim().toLowerCase();
-    if (normTitleOrig && normTitleOrig !== normTitleIt) {
-      metaRows.push(`<div class="novita-card-meta-row"><strong>Titolo originale:</strong> ${escHtml(f.titolo_orig)}${(!isDiscoverOnly && fs.titolo_orig) ? ` <span class="filter-src-badge">${escHtml(fs.titolo_orig)}</span>` : ''}</div>`);
-    }
-    if (f.paese) {
-      metaRows.push(`<div class="novita-card-meta-row"><strong>Paese di produzione:</strong> ${escHtml(f.paese)}</div>`);
-    }
-    const yearVal = f.anno
-      ? String(f.anno)
-      : (f.release_date ? String(f.release_date).slice(0, 4) : '');
-    if (yearVal) {
-      metaRows.push(`<div class="novita-card-meta-row"><strong>Anno uscita:</strong> ${escHtml(yearVal)}</div>`);
-    }
-    if (f.colore) {
-      metaRows.push(`<div class="novita-card-meta-row"><strong>Colore:</strong> ${escHtml(f.colore)}</div>`);
-    }
-    if (f.durata_min) {
-      const durTxt = formatRuntimeMinutes(f.durata_min);
-      if (durTxt) metaRows.push(`<div class="novita-card-meta-row"><strong>Durata:</strong> ${escHtml(durTxt)}</div>`);
-    }
-    const metaPills = [];
-    if (f.stagioni) {
-      metaPills.push(`<span class="tv-seasons-pill">${escHtml(f.stagioni + (f.stagioni === 1 ? ' stagione' : ' stagioni'))}</span>`);
-    }
-    if (f.episodi) {
-      metaPills.push(`<span class="tv-seasons-pill">${escHtml(f.episodi + ' episodi')}</span>`);
-    }
-    if (metaPills.length) {
-      metaRows.push(`<div class="modal-meta-pills">${metaPills.join('')}</div>`);
-    }
-    if (f.generi) {
-      metaRows.push(`<div class="novita-card-meta-row"><strong>Genere:</strong> ${escHtml(f.generi)}</div>`);
+    const useDiscoverTvMeta = isDiscoverOnly && isTvItem;
+    let metaBlockHtml = '';
+    if (useDiscoverTvMeta) {
+      const metaRows = [];
+      const normTitleIt = String(f.titolo_it || '').trim().toLowerCase();
+      const normTitleOrig = String(f.titolo_orig || '').trim().toLowerCase();
+      if (normTitleOrig && normTitleOrig !== normTitleIt) {
+        metaRows.push(`<div class="novita-card-meta-row"><strong>Titolo originale:</strong> ${escHtml(f.titolo_orig)}</div>`);
+      }
+      if (f.paese) {
+        metaRows.push(`<div class="novita-card-meta-row"><strong>Paese di produzione:</strong> ${escHtml(f.paese)}</div>`);
+      }
+      const yearVal = f.anno
+        ? String(f.anno)
+        : (f.release_date ? String(f.release_date).slice(0, 4) : '');
+      if (yearVal) {
+        metaRows.push(`<div class="novita-card-meta-row"><strong>Anno uscita:</strong> ${escHtml(yearVal)}</div>`);
+      }
+      const metaPills = [];
+      if (f.stagioni) {
+        metaPills.push(`<span class="tv-seasons-pill">${escHtml(f.stagioni + (f.stagioni === 1 ? ' stagione' : ' stagioni'))}</span>`);
+      }
+      if (f.episodi) {
+        metaPills.push(`<span class="tv-seasons-pill">${escHtml(f.episodi + ' episodi')}</span>`);
+      }
+      if (metaPills.length) {
+        metaRows.push(`<div class="modal-meta-pills">${metaPills.join('')}</div>`);
+      }
+      if (f.generi) {
+        metaRows.push(`<div class="novita-card-meta-row"><strong>Genere:</strong> ${escHtml(f.generi)}</div>`);
+      }
+      metaBlockHtml = metaRows.length ? `<div class="modal-meta-list">${metaRows.join('')}</div>` : '';
+    } else {
+      const metaLines = [];
+      if (f.titolo_orig) metaLines.push(`<span>${escHtml(f.titolo_orig)}${(!isDiscoverOnly && fs.titolo_orig) ? ` <span class="filter-src-badge">${escHtml(fs.titolo_orig)}</span>` : ''}</span>`);
+      if (f.paese) metaLines.push(`<span>${escHtml(f.paese)}</span>`);
+      if (f.release_date && isTvItem) metaLines.push(`<span>${escHtml(String(f.release_date))}</span>`);
+      else if (f.anno) metaLines.push(`<span>${escHtml(String(f.anno))}</span>`);
+      if (f.colore) metaLines.push(`<span>${escHtml(f.colore)}</span>`);
+      if (f.stagioni) metaLines.push(`<span>${escHtml(f.stagioni + (f.stagioni === 1 ? ' stagione' : ' stagioni'))}</span>`);
+      if (f.episodi) metaLines.push(`<span>${escHtml(f.episodi + ' episodi')}</span>`);
+      if (f.durata_min) metaLines.push(`<span>${escHtml(f.durata_min + "'")}</span>`);
+      if (f.generi) metaLines.push(`<span>${escHtml(f.generi)}</span>`);
+      metaBlockHtml = metaLines.length ? `<div class="modal-meta">${metaLines.join(' &middot; ')}</div>` : '';
     }
 
     const hasDubiousReview = (f.reviews || []).some(rev => rev.dubious);
@@ -4315,8 +4325,8 @@ function renderModalView(itemKey) {
         ${posterHtml}
         <div class="unified-card-main">
           <h2 class="modal-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2>
-          ${metaRows.length ? `<div class="modal-meta-list">${metaRows.join('')}</div>` : ''}
-          ${f.regista ? `<div class="modal-meta" style="margin-top:6px;"><strong>${isTvItem ? 'Creatori' : 'Regia'}:</strong> ${escHtml(f.regista)}</div>` : ''}
+          ${metaBlockHtml}
+          ${f.regista ? `<div class="modal-meta"${useDiscoverTvMeta ? ' style="margin-top:6px;"' : ''}><strong>${isTvItem ? 'Creatori' : 'Regia'}:</strong> ${escHtml(f.regista)}</div>` : ''}
           ${f.cast ? `<div class="modal-meta"><strong>Cast:</strong> ${escHtml(f.cast)}</div>` : ''}
           ${alertHtml}
           ${renderDiscrepanciesHtml(f.discrepancies)}
