@@ -336,6 +336,61 @@ class TestUnifiedSearchMatching(unittest.TestCase):
         finally:
             reset_network_cache_for_tests(online=None)
 
+    def test_ranking_prioritizes_director_over_review_mention_and_exclusive_filters(self) -> None:
+        from pathlib import Path
+        from unittest.mock import patch
+        from app.unified_search import reset_network_cache_for_tests, search_all_sources, unify_results
+
+        # 1) Director match must rank ahead of review-only mention even when both are local
+        directed = {
+            "id": 1,
+            "source": "local",
+            "titolo_it": "Taxi Driver",
+            "anno": 1976,
+            "regista": "Martin Scorsese",
+            "stelle": 4.0,
+            "recensione": "Capolavoro urbano.",
+        }
+        review_mention = {
+            "id": 2,
+            "source": "local",
+            "titolo_it": "Altro film",
+            "anno": 1977,
+            "regista": "Altro Regista",
+            "stelle": 2.5,
+            "recensione": "Un noir che ricorda lo stile di Scorsese.",
+        }
+        unified = unify_results("scorsese", [review_mention, directed], [], [], [])
+        self.assertEqual([c["titolo_it"] for c in unified], ["Taxi Driver", "Altro film"])
+
+        # 2) Source-exclusive filters on 'all' must skip incompatible sources & imdb_min works without query
+        reset_network_cache_for_tests(online=True)
+        try:
+            db = Path("data/db/mereghetti_full.db")
+            if db.is_file():
+                with patch("app.unified_search.search_tmdb", side_effect=AssertionError("Must not call TMDB on local-only stars_min")), \
+                     patch("app.unified_search.search_omdb", side_effect=AssertionError("Must not call OMDb on local-only stars_min")):
+                    res_stars = search_all_sources(
+                        db,
+                        "eastwood",
+                        {"stars_min": "3"},
+                        {"tmdb_api_key": "k1", "omdb_api_key": "k2"},
+                    )
+                self.assertEqual(res_stars["sources_status"]["tmdb"]["reason"], "filter_incompatible")
+                self.assertEqual(res_stars["sources_status"]["omdb"]["reason"], "filter_incompatible")
+                self.assertGreater(len(res_stars["items"]), 0)
+
+                # imdb_min alone (empty query) should still query local DB instead of returning empty early
+                res_imdb = search_all_sources(
+                    db,
+                    "",
+                    {"imdb_min": "7.5"},
+                    {"tmdb_api_key": "", "omdb_api_key": ""},
+                )
+                self.assertGreater(len(res_imdb["items"]), 0)
+        finally:
+            reset_network_cache_for_tests(online=None)
+
 
 if __name__ == "__main__":
     unittest.main()

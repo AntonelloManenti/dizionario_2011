@@ -1150,6 +1150,93 @@ class TestTmdbSearch(unittest.TestCase):
             self.assertTrue(res_talk["capped"])
             self.assertEqual(res_talk["tmdb_total_results"], 94)
 
+    def test_search_tmdb_director_with_year_range_prefilters_before_slicing(self) -> None:
+        import app.tmdb as tmdb_mod
+
+        # Director has 20 super-popular movies in 2000-2024 and 2 classic movies in 1973-1976
+        # Plus 1 high-popularity cameo in 1975 (cast only)
+        modern_crew = [
+            {
+                "id": 1000 + i,
+                "title": f"Modern Film {i}",
+                "original_title": f"Modern Film {i}",
+                "release_date": f"{2000 + i}-05-01",
+                "popularity": 200.0 - i,
+                "vote_count": 5000,
+                "vote_average": 8.0,
+                "genre_ids": [18],
+                "job": "Director",
+            }
+            for i in range(20)
+        ]
+        classic_crew = [
+            {
+                "id": 701,
+                "title": "Mean Streets",
+                "original_title": "Mean Streets",
+                "release_date": "1973-10-02",
+                "popularity": 25.0,
+                "vote_count": 1500,
+                "vote_average": 7.3,
+                "genre_ids": [80, 18],
+                "job": "Director",
+            },
+            {
+                "id": 702,
+                "title": "Taxi Driver",
+                "original_title": "Taxi Driver",
+                "release_date": "1976-02-09",
+                "popularity": 45.0,
+                "vote_count": 12000,
+                "vote_average": 8.2,
+                "genre_ids": [80, 18],
+                "job": "Director",
+            },
+        ]
+        cameo_cast = [
+            {
+                "id": 703,
+                "title": "Cameo Doc 1975",
+                "original_title": "Cameo Doc 1975",
+                "release_date": "1975-03-01",
+                "popularity": 90.0,
+                "vote_count": 100,
+                "vote_average": 6.5,
+                "genre_ids": [99],
+            }
+        ]
+
+        def fake_tmdb(path: str, api_key: str, extra_params: dict | None = None) -> dict:
+            if path == "/search/movie":
+                return {"total_pages": 1, "total_results": 0, "results": []}
+            if path == "/search/person":
+                return {"results": [{"id": 1032, "name": "Martin Scorsese"}]}
+            if path == "/person/1032/movie_credits":
+                return {"crew": modern_crew + classic_crew, "cast": cameo_cast}
+            if path.startswith("/movie/"):
+                mid = int(path.split("/")[-1])
+                for stub in classic_crew + cameo_cast + modern_crew:
+                    if stub["id"] == mid:
+                        return {
+                            **stub,
+                            "runtime": 114,
+                            "production_countries": [{"iso_3166_1": "US", "name": "United States"}],
+                            "credits": {
+                                "crew": [{"job": "Director", "name": "Martin Scorsese"}] if mid in (701, 702) else [{"job": "Director", "name": "Other Director"}],
+                                "cast": [{"name": "Martin Scorsese"}] if mid == 703 else [{"name": "Robert De Niro"}],
+                            },
+                        }
+            return {}
+
+        with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb):
+            res = tmdb_mod.search_tmdb("Scorsese", "k", filters={"year_min": "1970", "year_max": "1980"})
+        groups = res.get("groups") or []
+        self.assertEqual(len(groups), 1)
+        ids = [it["id"] for it in groups[0]["items"]]
+        # Both 1970s directed films MUST be found (not truncated out by 20 modern films)
+        # AND directed films (702, 701) MUST rank ahead of the higher-popularity cast cameo (703)
+        self.assertEqual(ids, [702, 701, 703])
+
 
 if __name__ == "__main__":
     unittest.main()

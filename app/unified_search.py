@@ -844,12 +844,20 @@ def unify_results(
             if isinstance(mf, (set, list, tuple)):
                 local_fields.update(mf)
         card["match_categories"] = compute_match_categories(card, query, local_fields=local_fields)
-        # Compute simple sort score so closest / multi-source matches appear first
+        # Compute simple sort score so closest / primary-field / multi-source matches appear first
         src_count = len(cl["items"])
         t_sim = title_similarity(card.get("titolo_it") or "", q_norm) if q_norm else 0.0
         has_local = 1 if "local" in cl["items"] else 0
+        cats = card.get("match_categories") or []
+        if any(c in ("titolo", "regista", "cast") for c in cats):
+            cat_tier = 2
+        elif any(c in ("recensione", "trama") for c in cats):
+            cat_tier = 1
+        else:
+            cat_tier = 0
         card["_sort_key"] = (
             1 if t_sim >= 0.9 else 0,
+            cat_tier,
             src_count,
             round(t_sim, 3),
             has_local,
@@ -930,7 +938,7 @@ def search_all_sources(
 
     if not q and not any(
         str(flt.get(k) or "").strip()
-        for k in ("stars_min", "stars_max", "year_min", "year_max", "dur_min", "dur_max", "colore", "paese", "genre", "vote_min", "person")
+        for k in ("stars_min", "stars_max", "year_min", "year_max", "dur_min", "dur_max", "colore", "paese", "genre", "vote_min", "person", "imdb_min")
     ):
         return {
             "items": [],
@@ -967,8 +975,8 @@ def search_all_sources(
             omdb_params[k] = v
 
     def _run_local() -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        if tmdb_only_filters and not q and not local_only_filters:
-            return [], {"active": False, "count": 0}
+        if tmdb_only_filters and not local_only_filters:
+            return [], {"active": False, "reason": "filter_incompatible", "count": 0}
         try:
             groups = search_films(db_path, local_params, readonly=True)
             items = _flatten_group_items(groups, max_items=30)
@@ -982,6 +990,8 @@ def search_all_sources(
             return [], {"active": False, "reason": "missing_key", "count": 0}
         if not online:
             return [], {"active": False, "reason": "offline", "offline": True, "count": 0}
+        if local_only_filters and not tmdb_only_filters:
+            return [], {"active": False, "reason": "filter_incompatible", "count": 0}
         if not q and not any(tmdb_params.get(k) for k in ("year_min", "year_max", "dur_min", "dur_max", "genre", "vote_min", "person", "country")):
             return [], {"active": True, "count": 0}
         ckey = ("tmdb", q.lower(), tuple(sorted(tmdb_params.items())))
@@ -1014,6 +1024,8 @@ def search_all_sources(
             }
         if not online:
             return [], {"active": False, "reason": "offline", "offline": True, "count": 0}
+        if local_only_filters or tmdb_only_filters or any(str(flt.get(k) or "").strip() for k in ("dur_min", "dur_max", "paese")):
+            return [], {"active": False, "reason": "filter_incompatible", "count": 0, "quota": get_omdb_quota_status()}
         if not q:
             return [], {"active": True, "count": 0, "quota": get_omdb_quota_status()}
         ckey = ("omdb", q.lower(), tuple(sorted(omdb_params.items())))

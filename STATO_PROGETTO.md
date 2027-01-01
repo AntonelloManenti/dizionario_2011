@@ -1,13 +1,13 @@
 # STATO PROGETTO: MESTOLO 2011
-Ultimo aggiornamento: 01/01/2027 03:23
+Ultimo aggiornamento: 01/01/2027 03:41
 
 ## 0. Regola di priorità
 Questo documento riflette lo stato reale del codice e ha priorità assoluta su tutte le vecchie conversazioni o appunti precedenti in caso di contrasto.
 
 ## 1. Struttura file e architettura
-- **Stack tecnico:** Python (stdlib HTTP server `ThreadingHTTPServer`, `sqlite3`, `urllib`, `gzip`, `csv`), `pywebview>=5.3`, `certifi>=2024.8.30`, `openpyxl>=3.1.2`, `fpdf2>=2.8.1`, `python-docx>=1.1.2`; frontend vanilla HTML/CSS/JS; target desktop Windows x64 e macOS Apple Silicon (arm64) via `.github/workflows/build.yml`. Versione corrente: `1.0.40`.
+- **Stack tecnico:** Python (stdlib HTTP server `ThreadingHTTPServer`, `sqlite3`, `urllib`, `gzip`, `csv`), `pywebview>=5.3`, `certifi>=2024.8.30`, `openpyxl>=3.1.2`, `fpdf2>=2.8.1`, `python-docx>=1.1.2`; frontend vanilla HTML/CSS/JS; target desktop Windows x64 e macOS Apple Silicon (arm64) via `.github/workflows/build.yml`. Versione corrente: `1.0.41`.
 - **File principali:**
-  - `app/__init__.py` — versione pacchetto (`1.0.40`).
+  - `app/__init__.py` — versione pacchetto (`1.0.41`).
   - `app/main.py` — entry point `pywebview` e bridge HTTP locale (`/api/*`).
   - `app/config.py` — percorsi OS scrivibili, SSL/CA bundle e `settings.json` (`DEFAULT_SETTINGS` con merge dict annidati).
   - `app/db.py` — copy-once del DB locale, ricerca FTS5/LIKE, `editato`/`verificato`.
@@ -22,7 +22,7 @@ Questo documento riflette lo stato reale del codice e ha priorità assoluta su t
   - `app/updater.py` — auto-update da GitHub Releases (SHA-256, preserva `mereghetti_full.db`, annullamento download in corso via `/api/app-update/cancel`).
   - `app/ui/index.html`, `app/ui/styles.css`, `app/ui/app.js` (+ sfondo risograph, watermark, font `AmaticSC-Bold.ttf`) — UI unificata.
   - `data/db/mereghetti_full.db` — DB SQLite principale (copy-once, mai sovrascritto lato utente).
-  - `tests/test_*.py` — 84 test unitari Python.
+  - `tests/test_*.py` — 86 test unitari Python.
 
 ## 2. Interfaccia e UX attuale
 - **Palette e intestazione:** sfondo carta risograph `#f7edd4` (`--bg-paper`), card `#fdf8eb`, testi/accenti teal `#0e4d52`/`#115e63` e rosso primario `#c82348`. Intestazione con titolo **"Mestolo 2011"** (renderizzato uppercase in `Amatic SC`) e sottotitolo **"Film e serie tv"**.
@@ -47,5 +47,5 @@ Questo documento riflette lo stato reale del codice e ha priorità assoluta su t
 - **Cache condivisa, whitelist e fallback estero:** `/api/streaming/check-services-batch` interroga le piattaforme supportate e i provider dinamici IT/non-IT abilitati (`include_all_supported=True`) e restituisce `available` + `foreign_availability`. La cache frontend (`streamingAutoBadgesCache`, firmata con gli ID dei provider dinamici) è condivisa tra card e scheda dettaglio; il toggle opt-out filtra i badge in fase di rendering (`refreshAllVisibleStreamingBadges`) senza rifare chiamate API. Se nessun servizio abilitato è disponibile in `IT`, la card mostra il pill `Solo estero (N)` e la scheda dettaglio il riquadro con paesi e piattaforme esteri.
 
 ## 5. Funzionalità completate vs Bug aperti / TODO
-- **Funzionanti / Completate:** ricerca locale/multi-fonte/novità/serie TV (caricamento progressivo veloce pagina 1 + batch `tv-summaries` + cache su disco `tv_summary.json` TTL 12h + pagine 2–3 in background, ordinamento ultimo episodio uscito, badge stagioni asincrono e box riepilogativo stagioni uscite); esportazione Excel/PDF/Word; auto-update da GitHub Releases; sync incrementale IMDb con controllo `HEAD`, diff riga per riga, data/ora e riepilogo visibili; info inline API Key (aperte se vuote, nascoste se salvate) per TMDB/OMDb/YouTube con icona occhio mostra/nascondi; Gestione streaming riorganizzata in viste semplificate + `Opzioni avanzate` per tutte e 3 le sezioni (4 default free, 2 default free ufficiali + YouTube flaggabile, 5 default abbonamenti + catalogo TMDB IT e non-IT con apertura home diretta, timestamp JSON, auto-refresh cooldown 5 min, cache condivisa); modale dettaglio a 3 righe fisse e mini-report streaming free; 84 test unitari verdi.
+- **Funzionanti / Completate:** ricerca locale/multi-fonte/novità/serie TV (caricamento progressivo veloce pagina 1 + batch `tv-summaries` + cache su disco `tv_summary.json` TTL 12h + pagine 2–3 in background, ordinamento ultimo episodio uscito, badge stagioni asincrono e box riepilogativo stagioni uscite); esportazione Excel/PDF/Word; auto-update da GitHub Releases; sync incrementale IMDb con controllo `HEAD`, diff riga per riga, data/ora e riepilogo visibili; info inline API Key (aperte se vuote, nascoste se salvate) per TMDB/OMDb/YouTube con icona occhio mostra/nascondi; Gestione streaming riorganizzata in viste semplificate + `Opzioni avanzate` per tutte e 3 le sezioni (4 default free, 2 default free ufficiali + YouTube flaggabile, 5 default abbonamenti + catalogo TMDB IT e non-IT con apertura home diretta, timestamp JSON, auto-refresh cooldown 5 min, cache condivisa); modale dettaglio a 3 righe fisse e mini-report streaming free; 86 test unitari verdi.
 - **Bug aperti / TODO / In sospeso:** nessun commento `TODO`/`FIXME` attivo rilevato; `node` non installato localmente nell'ambiente di sviluppo (controllo sintattico `node --check` su `app/ui/app.js` non eseguito in locale).

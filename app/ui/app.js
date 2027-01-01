@@ -1693,6 +1693,7 @@ window.setSearchSource = function(src) {
 
   if (
     input.value.trim()
+    || (searchSource === 'local' && hasActiveAllFilters())
     || (searchSource === 'tmdb' && hasActiveTmdbFilters())
     || (searchSource === 'all' && hasActiveAllFilters())
   ) {
@@ -2586,6 +2587,10 @@ function renderUnifiedResults(data, q, resetCategory = true) {
   const allItems = Array.isArray(data.items) ? data.items : [];
   const st = data.sources_status || {};
   const isTvSearch = mediaType === 'tv';
+  const showCategoryBand = Boolean(String(q || '').trim());
+  const showSourceBand = (searchSource === 'all' && !isTvSearch);
+  if (!showCategoryBand) activeUnifiedCategory = 'all';
+  if (!showSourceBand) activeUnifiedSourceFilter = 'all';
   if (typeof data.offline === 'boolean' && data.offline !== isOffline) {
     isOffline = data.offline;
     syncSourceButtonsAndFilters();
@@ -2595,26 +2600,28 @@ function renderUnifiedResults(data, q, resetCategory = true) {
     syncSourceButtonsAndFilters();
   }
 
-  // Compute category counts (use backend summary if present, else compute client-side)
+  // Cross-filtered item subsets so TROVATO IN and FONTE counts stay in sync
+  const itemsForCatCounts = activeUnifiedSourceFilter === 'all'
+    ? allItems
+    : allItems.filter(f => Array.isArray(f.sources) && f.sources.includes(activeUnifiedSourceFilter));
+  const itemsForSrcCounts = activeUnifiedCategory === 'all'
+    ? allItems
+    : allItems.filter(f => Array.isArray(f.match_categories) && f.match_categories.includes(activeUnifiedCategory));
+
+  // Compute category counts dynamically over the currently selected source
   const catCounts = {};
   for (const cat of UNIFIED_CATEGORY_ORDER) catCounts[cat] = 0;
-  if (data.category_counts && typeof data.category_counts === 'object') {
-    for (const [k, v] of Object.entries(data.category_counts)) {
-      if (UNIFIED_CATEGORY_ORDER.includes(k)) catCounts[k] = Number(v || 0);
-    }
-  } else {
-    for (const f of allItems) {
-      const cats = Array.isArray(f.match_categories) ? f.match_categories : [];
-      for (const c of cats) {
-        if (UNIFIED_CATEGORY_ORDER.includes(c)) catCounts[c] += 1;
-      }
+  for (const f of itemsForCatCounts) {
+    const cats = Array.isArray(f.match_categories) ? f.match_categories : [];
+    for (const c of cats) {
+      if (UNIFIED_CATEGORY_ORDER.includes(c)) catCounts[c] += 1;
     }
   }
 
-  // Compute per-source counts from loaded items
+  // Compute per-source counts dynamically over the currently selected category
   const srcCounts = {};
   for (const sKey of UNIFIED_SOURCE_ORDER) srcCounts[sKey] = 0;
-  for (const f of allItems) {
+  for (const f of itemsForSrcCounts) {
     const srcs = Array.isArray(f.sources) ? f.sources : [];
     for (const sKey of srcs) {
       if (UNIFIED_SOURCE_ORDER.includes(sKey)) srcCounts[sKey] += 1;
@@ -2637,9 +2644,9 @@ function renderUnifiedResults(data, q, resetCategory = true) {
   };
 
   const catPillsHtml = [
-    `<button type="button" class="search-pill${activeUnifiedCategory === 'all' ? ' active' : ''}" onclick="setUnifiedCategory('all')">Tutte <span class="search-pill-count">${allItems.length}</span></button>`,
+    `<button type="button" class="search-pill${activeUnifiedCategory === 'all' ? ' active' : ''}" onclick="setUnifiedCategory('all')">Tutte <span class="search-pill-count">${itemsForCatCounts.length}</span></button>`,
     ...UNIFIED_CATEGORY_ORDER
-      .filter(cat => (catCounts[cat] || 0) > 0)
+      .filter(cat => (catCounts[cat] || 0) > 0 || activeUnifiedCategory === cat)
       .map(cat => `<button type="button" class="search-pill${activeUnifiedCategory === cat ? ' active' : ''}" onclick="setUnifiedCategory('${cat}')">${escHtml(catLabelFor(cat))} <span class="search-pill-count">${catCounts[cat]}</span></button>`),
   ].join('');
 
@@ -2652,7 +2659,7 @@ function renderUnifiedResults(data, q, resetCategory = true) {
   });
 
   const srcPillsHtml = [
-    `<button type="button" class="search-pill${activeUnifiedSourceFilter === 'all' ? ' active' : ''}" onclick="setUnifiedSourceFilter('all')">Tutte <span class="search-pill-count">${allItems.length}</span></button>`,
+    `<button type="button" class="search-pill${activeUnifiedSourceFilter === 'all' ? ' active' : ''}" onclick="setUnifiedSourceFilter('all')">Tutte <span class="search-pill-count">${itemsForSrcCounts.length}</span></button>`,
     ...primarySourcesToShow.map(sKey => {
       const lbl = SOURCE_BADGE_MAP[sKey] ? SOURCE_BADGE_MAP[sKey].label : sKey;
       const cnt = srcCounts[sKey] || 0;
@@ -2662,7 +2669,7 @@ function renderUnifiedResults(data, q, resetCategory = true) {
       const isZero = !isErr && cnt === 0;
       const isActive = activeUnifiedSourceFilter === sKey;
       const cls = `search-pill${isActive ? ' active' : ''}${isErr ? ' is-error' : (isZero ? ' is-zero' : '')}`;
-      const disabledAttr = (isErr || isZero) ? ' disabled' : '';
+      const disabledAttr = (isErr || (isZero && !isActive)) ? ' disabled' : '';
       const titleAttr = isErr
         ? ` title="${escHtml(lbl + ': ' + errMsg)}"`
         : (isZero ? ` title="${escHtml(lbl + ': nessun risultato')}"` : '');
@@ -2699,23 +2706,27 @@ function renderUnifiedResults(data, q, resetCategory = true) {
        </div>`
     : '';
 
-  const panelHtml = `
-    <div class="search-filter-panel">
-      <div class="search-filter-top">
-        <div class="search-filter-group is-section">
+  const topBandsHtml = (showCategoryBand || showSourceBand || offlineBadgeHtml)
+    ? `<div class="search-filter-top">
+        ${showCategoryBand ? `<div class="search-filter-group is-section">
           <div class="search-filter-group-head">
             <span class="search-filter-label">TROVATO IN</span>
           </div>
           <div class="search-filter-pills">${catPillsHtml}</div>
-        </div>
-        <div class="search-filter-group is-source">
+        </div>` : ''}
+        ${(showSourceBand || offlineBadgeHtml) ? `<div class="search-filter-group is-source">
           <div class="search-filter-group-head">
-            <span class="search-filter-label">FONTE</span>
+            ${showSourceBand ? '<span class="search-filter-label">FONTE</span>' : ''}
             ${offlineBadgeHtml}
           </div>
-          <div class="search-filter-pills">${srcPillsHtml}</div>
-        </div>
-      </div>
+          ${showSourceBand ? `<div class="search-filter-pills">${srcPillsHtml}</div>` : ''}
+        </div>` : ''}
+      </div>`
+    : '';
+
+  const panelHtml = `
+    <div class="search-filter-panel">
+      ${topBandsHtml}
       <div class="search-filter-bottom">
         <div class="search-filter-bottom-group">
           <span class="search-filter-label">ORDINA PER</span>
@@ -3054,6 +3065,7 @@ async function runSearch(keepScroll = false) {
   const q = input.value.trim();
   lastQuery = q;
   setFiltersDirty(false);
+  setAdvPanelOpen(false);
 
   if (searchSource === 'tmdb' && !(appSettings.tmdb_api_key || '').trim()) {
     renderMissingApiKeyPrompt('tmdb');
