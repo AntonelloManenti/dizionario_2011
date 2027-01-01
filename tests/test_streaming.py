@@ -1430,6 +1430,287 @@ class TestStreaming(unittest.TestCase):
         self.assertTrue(loaded["streaming_anime_enabled_domains"]["animeworld"])
         self.assertEqual(loaded["streaming_anime_custom_sources"], [])
 
+    def test_animeunity_json_resolver_exact_ambiguous_not_found_and_degradation(self) -> None:
+        import json
+
+        # 1) Exact match via /api/search?q=... -> direct /anime/<id>-<slug> URL
+        au_exact_json = json.dumps({
+            "data": [
+                {"id": 4934, "slug": "the-apothecary-diaries", "title": "The Apothecary Diaries", "title_it": "Il monologo della speziale", "year": 2023, "type": "tv"},
+                {"id": 5802, "slug": "the-apothecary-diaries-2", "title": "The Apothecary Diaries 2", "title_it": "Il monologo della speziale 2", "year": 2025, "type": "tv"},
+            ],
+            "count": 2,
+            "hasMore": False,
+        })
+        seen_urls: list[str] = []
+
+        def fake_au_exact(url: str, timeout: float = 2.5):
+            seen_urls.append(url)
+            return True, 200, url, au_exact_json
+
+        with patch("app.streaming._http_get_html_probe", side_effect=fake_au_exact):
+            res = resolve_live_streaming_search(
+                "Il monologo della Speziale",
+                title_orig="薬屋のひとりごと",
+                year=2023,
+                media_type="anime",
+                fallback_domains={"animeunity": "https://au.example/"},
+                anime_domain_order=["animeunity"],
+                anime_enabled_domains={"streamingcommunity": False, "animeunity": True},
+            )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["source_id"], "animeunity")
+        self.assertEqual(res["outcome"], "exact_match")
+        self.assertEqual(res["match_mode"], "direct")
+        self.assertEqual(res["open_url"], "https://au.example/anime/4934-the-apothecary-diaries")
+        self.assertTrue(seen_urls[0].startswith("https://au.example/api/search?q="))
+
+        # 2) Ambiguous match (2 exact titles same year) -> opens /archive?query=...
+        au_amb_json = json.dumps({
+            "data": [
+                {"id": 100, "slug": "frieren", "title": "Frieren", "title_it": "Frieren", "year": 2023},
+                {"id": 101, "slug": "frieren-ita", "title": "Frieren (ITA)", "title_it": "Frieren (ITA)", "year": 2023},
+            ],
+            "count": 2,
+            "hasMore": False,
+        })
+        with patch("app.streaming._http_get_html_probe", return_value=(True, 200, "https://au.example/api/search?q=Frieren", au_amb_json)):
+            res_amb = resolve_live_streaming_search(
+                "Frieren",
+                year=2023,
+                media_type="anime",
+                fallback_domains={"animeunity": "https://au.example/"},
+                anime_domain_order=["animeunity"],
+                anime_enabled_domains={"streamingcommunity": False, "animeunity": True},
+            )
+        self.assertTrue(res_amb["ok"])
+        self.assertEqual(res_amb["outcome"], "ambiguous_match")
+        self.assertEqual(res_amb["match_mode"], "search")
+        self.assertEqual(res_amb["open_url"], "https://au.example/archive?query=Frieren")
+
+        # 3) Fuzzy unrelated results from /api/search -> rejected as not_found
+        au_fuzzy_json = json.dumps({
+            "data": [
+                {"id": 2740, "slug": "anime-gataris", "title": "Anime-Gataris", "title_it": None, "year": 2017},
+            ],
+            "count": 1,
+            "hasMore": False,
+        })
+        with patch("app.streaming._http_get_html_probe", return_value=(True, 200, "https://au.example/api/search?q=Inesistente", au_fuzzy_json)):
+            res_nf = resolve_live_streaming_search(
+                "Anime Inesistente XYZ",
+                media_type="anime",
+                fallback_domains={"animeunity": "https://au.example/"},
+                anime_domain_order=["animeunity"],
+                anime_enabled_domains={"streamingcommunity": False, "animeunity": True},
+            )
+        self.assertFalse(res_nf["ok"])
+        self.assertEqual(res_nf["attempts"][0]["outcome"], "not_found")
+
+        # 4) Cloudflare 403 or HTML SPA response -> degrades cleanly to unverifiable and continues to AnimeSaturn
+        as_hit = '<html><body><a href="/anime/akira-xyz12">TV 8.50 Akira 1988</a></body></html>'
+
+        def fake_au_cf_then_as(url: str, timeout: float = 2.5):
+            if "au.example" in url:
+                return False, 403, url, "HTTP 403 Cloudflare"
+            if "as.example" in url:
+                return True, 200, url, as_hit
+            return False, 404, url, "HTTP 404"
+
+        with patch("app.streaming._http_get_html_probe", side_effect=fake_au_cf_then_as):
+            res_deg = resolve_live_streaming_search(
+                "Akira",
+                year=1988,
+                media_type="anime",
+                fallback_domains={"animeunity": "https://au.example/", "animesaturn": "https://as.example/"},
+                anime_domain_order=["animeunity", "animesaturn"],
+                anime_enabled_domains={"streamingcommunity": False, "animeunity": True, "animesaturn": True},
+            )
+        self.assertTrue(res_deg["ok"])
+        self.assertEqual(res_deg["source_id"], "animesaturn")
+        self.assertEqual(res_deg["skipped"][0]["source_id"], "animeunity")
+        self.assertEqual(res_deg["skipped"][0]["outcome"], "unverifiable")
+
+    def test_tmdb_anime_latin_titles_fallback_cap_dedup_and_saturn_world_match(self) -> None:
+        from app.streaming import _build_anime_search_queries
+        from app.tmdb import _ANIME_LATIN_TITLES_CACHE, get_tmdb_anime_latin_titles
+
+        _ANIME_LATIN_TITLES_CACHE.clear()
+        tmdb_payload = {
+            "id": 220542,
+            "name": "The Apothecary Diaries",
+            "original_name": "薬屋のひとりごと",
+            "alternative_titles": {
+                "results": [
+                    {"iso_3166_1": "CN", "title": "药屋少女的呢喃", "type": ""},
+                    {"iso_3166_1": "JP", "title": "Kusuriya no Hitorigoto", "type": "Romaji"},
+                    {"iso_3166_1": "JP", "title": "Kusuriya no Hitorigoto 2nd Season", "type": ""},
+                    {"iso_3166_1": "US", "title": "The Apothecary Diaries", "type": ""},
+                    {"iso_3166_1": "US", "title": "AD", "type": "acronym"},
+                    {"iso_3166_1": "US", "title": "Apothecary's Soliloquy", "type": "literal translation"},
+                    {"iso_3166_1": "FR", "title": "Les Carnets de l'apothicaire", "type": ""},
+                ]
+            },
+        }
+        with patch("app.tmdb._http_get_json", return_value=tmdb_payload) as mock_tmdb:
+            latin_titles = get_tmdb_anime_latin_titles("Il monologo della Speziale", year=2023, tmdb_id=220542, api_key="fake-key")
+            # Second call hits 12h TTL cache
+            latin_cached = get_tmdb_anime_latin_titles("Il monologo della Speziale", year=2023, tmdb_id=220542, api_key="fake-key")
+        self.assertEqual(mock_tmdb.call_count, 1)
+        self.assertEqual(latin_titles, latin_cached)
+        self.assertEqual(latin_titles[:3], ["The Apothecary Diaries", "Kusuriya no Hitorigoto", "Apothecary's Soliloquy"])
+        self.assertNotIn("AD", latin_titles)
+        self.assertNotIn("Kusuriya no Hitorigoto 2nd Season", latin_titles)
+
+        # Query builder caps at 4 distinct queries and deduplicates normalized titles
+        queries, targets = _build_anime_search_queries(
+            "Il monologo della Speziale",
+            "薬屋のひとりごと",
+            extra_latin_titles=latin_titles,
+            max_queries=4,
+        )
+        self.assertEqual(len(queries), 4)
+        self.assertEqual(queries[:3], ["Il monologo della Speziale", "The Apothecary Diaries", "Kusuriya no Hitorigoto"])
+        self.assertGreaterEqual(len(targets), 4)
+
+        # Live-like AnimeSaturn fallback: title_it -> 0 hits, en-US -> SUB + ITA 2023 -> ambiguous_match
+        as_queries: list[str] = []
+
+        def fake_saturn(url: str, timeout: float = 2.5):
+            as_queries.append(url)
+            if "The%20Apothecary%20Diaries" in url:
+                return (
+                    True,
+                    200,
+                    url,
+                    (
+                        '<html><body>'
+                        '<a href="/anime/the-apothecary-diaries-UybcL">TV The Apothecary Diaries 22 Ottobre 2023 · 24 ep</a>'
+                        '<a href="/anime/the-apothecary-diaries-ita-GQEVt">TV The Apothecary Diaries (ITA) 22 Ottobre 2023 · 24 ep</a>'
+                        '<a href="/anime/the-apothecary-diaries-2-MuLL4">TV The Apothecary Diaries 2 10 Gennaio 2025 · 24 ep</a>'
+                        '</body></html>'
+                    ),
+                )
+            return True, 200, url, "<html><body>Nessun risultato</body></html>"
+
+        with patch("app.tmdb._http_get_json", return_value=tmdb_payload), \
+             patch("app.streaming._http_get_html_probe", side_effect=fake_saturn):
+            res_as = resolve_live_streaming_search(
+                "Il monologo della Speziale",
+                title_orig="薬屋のひとりごと",
+                year=2023,
+                media_type="anime",
+                tmdb_api_key="fake-key",
+                tmdb_id=220542,
+                fallback_domains={"animesaturn": "https://as.example/"},
+                anime_domain_order=["animesaturn"],
+                anime_enabled_domains={"streamingcommunity": False, "animesaturn": True},
+            )
+        self.assertTrue(res_as["ok"])
+        self.assertEqual(res_as["outcome"], "ambiguous_match")
+        self.assertEqual(res_as["match_mode"], "search")
+        self.assertEqual(res_as["open_url"], "https://as.example/filter?key=The%20Apothecary%20Diaries")
+        self.assertEqual(len(as_queries), 2)
+
+        # AnimeWorld fallback: title_it -> unrelated sidebar, en-US -> exact single match via data-jtitle
+        def fake_world(url: str, timeout: float = 2.5):
+            if "The%20Apothecary%20Diaries" in url:
+                return (
+                    True,
+                    200,
+                    url,
+                    '<html><body><a class="name" href="/play/the-apothecary-diaries.3KzbH" data-jtitle="Kusuriya no Hitorigoto">The Apothecary Diaries</a></body></html>',
+                )
+            return True, 200, url, '<html><body><a class="name" href="/play/one-piece.1">One Piece</a></body></html>'
+
+        with patch("app.tmdb._http_get_json", return_value=tmdb_payload), \
+             patch("app.streaming._http_get_html_probe", side_effect=fake_world):
+            res_aw = resolve_live_streaming_search(
+                "Il monologo della Speziale",
+                title_orig="薬屋のひとりごと",
+                year=2023,
+                media_type="anime",
+                tmdb_api_key="fake-key",
+                tmdb_id=220542,
+                fallback_domains={"animeworld": "https://aw.example/"},
+                anime_domain_order=["animeworld"],
+                anime_enabled_domains={"streamingcommunity": False, "animeworld": True},
+            )
+        self.assertTrue(res_aw["ok"])
+        self.assertEqual(res_aw["outcome"], "exact_match")
+        self.assertEqual(res_aw["open_url"], "https://aw.example/play/the-apothecary-diaries.3KzbH")
+
+    def test_http_410_404_5xx_parked_labels_and_dns_hint_isolation(self) -> None:
+        from app.config import DEFAULT_SETTINGS
+
+        # Confirm StreamingCommunity remains #1 default across Film/TV AND Anime
+        self.assertEqual(DEFAULT_SETTINGS["streaming_domain_order"][0], "streamingcommunity")
+        self.assertEqual(DEFAULT_SETTINGS["streaming_anime_domain_order"][0], "streamingcommunity")
+        self.assertEqual(
+            DEFAULT_SETTINGS["streaming_anime_domain_order"],
+            ["streamingcommunity", "animeunity", "animesaturn", "animeforce", "animeworld"],
+        )
+
+        # HTTP 410, 404, 502, parked -> specific Italian labels and dns_hint=False
+        def fake_http_errors(url: str, timeout: float = 2.5):
+            if "af.example" in url:
+                return False, 410, url, "HTTP 410"
+            if "as.example" in url:
+                return False, 404, url, "HTTP 404"
+            if "aw.example" in url:
+                return False, 502, url, "HTTP 502"
+            if "park.example" in url:
+                return True, 200, "https://sedo.com/park", "<html><title>Buy this domain - Sedo</title><body>Domain for sale</body></html>"
+            return False, 404, url, "HTTP 404"
+
+        with patch("app.streaming._http_get_html_probe", side_effect=fake_http_errors), \
+             patch("app.streaming._fetch_stream4me_channels_live", return_value={}):
+            res = resolve_live_streaming_search(
+                "Akira",
+                media_type="anime",
+                fallback_domains={
+                    "animeforce": "https://af.example/",
+                    "animesaturn": "https://as.example/",
+                    "animeworld": "https://aw.example/",
+                    "animealtadefinizione": "https://park.example/",
+                },
+                anime_domain_order=["animeforce", "animesaturn", "animeworld", "animealtadefinizione"],
+                anime_enabled_domains={
+                    "streamingcommunity": False,
+                    "animeforce": True,
+                    "animesaturn": True,
+                    "animeworld": True,
+                    "animealtadefinizione": True,
+                },
+            )
+        self.assertFalse(res["ok"])
+        self.assertFalse(res["dns_hint"])
+        self.assertNotIn("1.1.1.1", res["message"])
+        by_id = {a["source_id"]: a for a in res["attempts"]}
+        self.assertEqual(by_id["animeforce"]["reason"], "sito dismesso (HTTP 410)")
+        self.assertFalse(by_id["animeforce"]["is_network_error"])
+        self.assertEqual(by_id["animesaturn"]["reason"], "non raggiungibile (HTTP 404)")
+        self.assertFalse(by_id["animesaturn"]["is_network_error"])
+        self.assertEqual(by_id["animeworld"]["reason"], "errore server (HTTP 502)")
+        self.assertFalse(by_id["animeworld"]["is_network_error"])
+        self.assertEqual(by_id["animealtadefinizione"]["reason"], "dominio scaduto o parcheggiato")
+        self.assertFalse(by_id["animealtadefinizione"]["is_network_error"])
+
+        # Timeout error -> dns_hint=True
+        with patch("app.streaming._http_get_html_probe", return_value=(False, 0, "", "Timeout")), \
+             patch("app.streaming._fetch_stream4me_channels_live", return_value={}):
+            res_to = resolve_live_streaming_search(
+                "Akira",
+                media_type="anime",
+                fallback_domains={"animeforce": "https://af.example/"},
+                anime_domain_order=["animeforce"],
+                anime_enabled_domains={"streamingcommunity": False, "animeforce": True},
+            )
+        self.assertFalse(res_to["ok"])
+        self.assertTrue(res_to["dns_hint"])
+        self.assertTrue(res_to["attempts"][0]["is_network_error"])
+        self.assertIn("1.1.1.1", res_to["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

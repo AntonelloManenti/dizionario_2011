@@ -5,25 +5,21 @@
 
 ## Git & Version State
 <!-- SNAPSHOT_GIT_START -->
-- **Ultimo aggiornamento:** `2027-01-01 21:21 UTC`
+- **Ultimo aggiornamento:** `2027-01-01 21:54 UTC`
 - **Branch attivo:** `dev`
 - **Versione:** `1.0.42-beta.1 (beta, from app/__init__.py)`
 - **Stato Git (`git status --short`):**
-  - `M PROJECT_MAP.md`
-  - ` M STATO_PROGETTO.md`
-  - ` M app/__init__.py`
-  - ` M app/main.py`
-  - ` M app/ui/app.js`
-  - ` M app/ui/styles.css`
-  - `?? app/favorites.py`
-  - `?? tests/test_favorites.py`
+  - `M STATO_PROGETTO.md`
+  - ` M app/streaming.py`
+  - ` M app/tmdb.py`
+  - ` M tests/test_streaming.py`
 - **Ultimi commit:**
+  - `eb96032 feat(discover): add persistent Favorites for Film/Serie TV/Anime and release v1.0.42-beta.1`
   - `8c8a1ed feat(ui): add anime free streaming settings, shared channels.json block, and ordered mini-report`
   - `0f13b52 feat(streaming): add dedicated anime free streaming backend with ordered exact-title resolver`
   - `ce2d446 feat(ui): complete 3-mode Film/Serie TV/Anime frontend, Tecnica filter, and TV/Anime export fix`
   - `6a3b42e feat(backend): add 3-mode movie/tv/anime domain separation and tecnica filter`
-  - `da6245c refactor(discover): harden preset shuffle hash finalizer and contiguous page fetch`
-- **Ultimi tag:** `v1.0.41`, `v1.0.41-beta.1`, `v1.0.40`, `v1.0.40-beta.6`, `v1.0.40-beta.5`
+- **Ultimi tag:** `v1.0.42-beta.1`, `v1.0.41`, `v1.0.41-beta.1`, `v1.0.40`, `v1.0.40-beta.6`
 <!-- SNAPSHOT_GIT_END -->
 
 ## Governance Files

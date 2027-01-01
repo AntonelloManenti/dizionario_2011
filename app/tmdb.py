@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 import json
 import os
+import re
 import threading
 import time
 from typing import Any
@@ -3479,3 +3480,138 @@ def get_tmdb_creator_tv_shows(
         _CREATOR_WORKS_CACHE[cache_key] = (time.monotonic(), [dict(x) for x in out])
 
     return _filter_for_caller(out)
+
+
+_ANIME_LATIN_TITLES_TTL_SEC: float = 12 * 3600.0
+_ANIME_LATIN_TITLES_CACHE: dict[int, tuple[float, list[str]]] = {}
+_ANIME_LATIN_TITLES_LOCK = threading.Lock()
+_ANIME_SEASON_VARIANT_RE = re.compile(
+    r"\b(?:season\s*\d+|\d+(?:st|nd|rd|th)\s+season|part\s*\d+|cour\s*\d+|stagione\s*\d+|parte\s*\d+)\b",
+    re.IGNORECASE,
+)
+
+
+def _norm_latin_dedup_key(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(text or "").strip().lower()).strip()
+
+
+def _is_usable_latin_anime_title(text: str) -> bool:
+    s = str(text or "").strip()
+    if not s or not re.search(r"[A-Za-z]", s):
+        return False
+    # Skip non-Latin-heavy strings (e.g., Kanji/Kana with a stray ASCII token)
+    latin_cnt = len(re.findall(r"[A-Za-z]", s))
+    non_latin_letters = len(re.findall(r"[^\x00-\x7F\u00C0-\u024F]", s))
+    if non_latin_letters > latin_cnt:
+        return False
+    norm = _norm_latin_dedup_key(s)
+    if len(norm.replace(" ", "")) < 3:
+        return False
+    if _ANIME_SEASON_VARIANT_RE.search(s):
+        return False
+    return True
+
+
+def get_tmdb_anime_latin_titles(
+    title_it: str,
+    *,
+    year: int | str | None = None,
+    tmdb_id: int | str | None = None,
+    api_key: str = "",
+    timeout: float = 4.0,
+) -> list[str]:
+    """Fetch on-demand Latin titles (en-US + alternative_titles) for an anime from TMDB with 12h TTL cache."""
+    key = (api_key or "").strip()
+    if not key:
+        return []
+
+    resolved_id: int | None = None
+    if tmdb_id not in (None, ""):
+        try:
+            cand = int(str(tmdb_id).strip())
+            if cand > 0:
+                resolved_id = cand
+        except (ValueError, TypeError):
+            resolved_id = None
+
+    if resolved_id is None:
+        q_title = str(title_it or "").strip()
+        if not q_title:
+            return []
+        try:
+            resolved_id = find_tmdb_id_for_title(q_title, year=year, media_type="tv", api_key=key)
+        except Exception:
+            resolved_id = None
+
+    if resolved_id is None:
+        return []
+
+    now = time.monotonic()
+    with _ANIME_LATIN_TITLES_LOCK:
+        cached = _ANIME_LATIN_TITLES_CACHE.get(resolved_id)
+        if cached and (now - cached[0]) < _ANIME_LATIN_TITLES_TTL_SEC:
+            return list(cached[1])
+
+    params = urllib.parse.urlencode(
+        {
+            "api_key": key,
+            "language": "en-US",
+            "append_to_response": "alternative_titles",
+        }
+    )
+    url = f"{TMDB_API_BASE}/tv/{resolved_id}?{params}"
+    try:
+        data = _http_get_json(url, timeout=timeout)
+    except Exception:
+        return []
+
+    if not isinstance(data, dict):
+        return []
+
+    out: list[str] = []
+    seen_norm: set[str] = set()
+
+    def _add(raw_title: Any) -> None:
+        s = str(raw_title or "").strip()
+        if not _is_usable_latin_anime_title(s):
+            return
+        nk = _norm_latin_dedup_key(s)
+        if not nk or nk in seen_norm:
+            return
+        seen_norm.add(nk)
+        out.append(s)
+
+    # 1. Primary en-US title first
+    _add(data.get("name"))
+
+    # 2. Alternative titles prioritized: JP Romaji -> JP Latin -> US/GB -> IT -> others
+    alt_block = data.get("alternative_titles")
+    alt_results = alt_block.get("results") if isinstance(alt_block, dict) else []
+    if isinstance(alt_results, list):
+        scored: list[tuple[int, int, str]] = []
+        for idx, item in enumerate(alt_results):
+            if not isinstance(item, dict):
+                continue
+            cand_title = str(item.get("title") or "").strip()
+            if not _is_usable_latin_anime_title(cand_title):
+                continue
+            cc = str(item.get("iso_3166_1") or "").strip().upper()
+            ttype = str(item.get("type") or "").strip().lower()
+            if cc == "JP" and "romaji" in ttype:
+                prio = 0
+            elif cc == "JP":
+                prio = 1
+            elif cc in ("US", "GB"):
+                prio = 2
+            elif cc == "IT":
+                prio = 3
+            else:
+                prio = 4
+            scored.append((prio, idx, cand_title))
+        scored.sort(key=lambda x: (x[0], x[1]))
+        for _, _, cand_title in scored:
+            _add(cand_title)
+
+    with _ANIME_LATIN_TITLES_LOCK:
+        _ANIME_LATIN_TITLES_CACHE[resolved_id] = (time.monotonic(), list(out))
+    return out
