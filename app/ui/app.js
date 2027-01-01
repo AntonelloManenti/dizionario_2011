@@ -2010,17 +2010,76 @@ async function ensureTmdbGenresLoaded(forMedia = null) {
   } catch { /* fallback static genres used */ }
 }
 
+const SEARCH_SOURCE_LABELS = {
+  all: 'Tutte le fonti',
+  local: 'Mereghetti 2011',
+  tmdb: 'TMDB',
+  omdb: 'OMDb',
+};
+
+function closeAllSearchDropdowns() {
+  for (const id of ['searchSourceDropdown', 'searchExportDropdown']) {
+    const dd = document.getElementById(id);
+    if (!dd) continue;
+    dd.classList.remove('open');
+    const btn = dd.querySelector('.search-dropdown-btn');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  }
+}
+
+window.toggleSearchSourceMenu = function(ev) {
+  if (ev) ev.stopPropagation();
+  const dd = document.getElementById('searchSourceDropdown');
+  if (!dd) return;
+  const willOpen = !dd.classList.contains('open');
+  closeAllSearchDropdowns();
+  if (willOpen) {
+    dd.classList.add('open');
+    const btn = document.getElementById('searchSourceBtn');
+    if (btn) btn.setAttribute('aria-expanded', 'true');
+  }
+};
+
+window.selectSearchSourceFromMenu = function(src) {
+  closeAllSearchDropdowns();
+  window.setSearchSource(src);
+};
+
+window.toggleSearchExportMenu = function(ev) {
+  if (ev) ev.stopPropagation();
+  const dd = document.getElementById('searchExportDropdown');
+  if (!dd) return;
+  const willOpen = !dd.classList.contains('open');
+  closeAllSearchDropdowns();
+  if (willOpen) {
+    dd.classList.add('open');
+    const btn = document.getElementById('searchExportBtn');
+    if (btn) btn.setAttribute('aria-expanded', 'true');
+  }
+};
+
+window.selectSearchExportFormat = function(fmt) {
+  closeAllSearchDropdowns();
+  window.exportResults(fmt);
+};
+
+document.addEventListener('click', (e) => {
+  if (!e.target || !e.target.closest || !e.target.closest('.search-dropdown')) {
+    closeAllSearchDropdowns();
+  }
+});
+
 function syncSourceButtonsAndFilters() {
   const hasTmdb = Boolean((appSettings.tmdb_api_key || '').trim());
   const hasOmdb = Boolean((appSettings.omdb_api_key || '').trim());
-  const hasImdb = Boolean(imdbStatus && imdbStatus.available);
 
   const modeSearchBtn = document.getElementById('modeSearchBtn');
   const modeDiscoverBtn = document.getElementById('modeDiscoverBtn');
   const searchBarRowEl = document.getElementById('searchBarRow');
   const searchFormEl = document.getElementById('searchForm');
-  const searchFiltersRowEl = document.getElementById('searchFiltersRow');
-  const searchSourcesToggleEl = document.getElementById('searchSourcesToggle');
+  const searchSourceDropdownEl = document.getElementById('searchSourceDropdown');
+  const searchSourceLabelEl = document.getElementById('searchSourceLabel');
+  const searchSourceMenuEl = document.getElementById('searchSourceMenu');
   const isDiscover = appMode === 'discover';
   document.body.classList.toggle('mode-discover', isDiscover);
   document.body.classList.toggle('mode-search', !isDiscover);
@@ -2040,20 +2099,9 @@ function syncSourceButtonsAndFilters() {
   if (searchFormEl) {
     searchFormEl.style.display = isDiscover ? 'none' : '';
   }
-  if (searchFiltersRowEl) {
-    searchFiltersRowEl.style.display = isDiscover ? 'none' : '';
+  if (isDiscover) {
+    closeAllSearchDropdowns();
   }
-  if (searchSourcesToggleEl) {
-    searchSourcesToggleEl.style.display = isDiscover ? 'none' : '';
-  }
-
-  const allBtn = document.getElementById('sourceAllBtn');
-  const novitaBtn = document.getElementById('sourceNovitaBtn');
-  const localBtn = document.getElementById('sourceLocalBtn');
-  const tmdbBtn = document.getElementById('sourceTmdbBtn');
-  const omdbBtn = document.getElementById('sourceOmdbBtn');
-  const imdbBtn = document.getElementById('sourceImdbBtn');
-  const wikiBtn = document.getElementById('sourceWikiBtn');
 
   const filmModeBtn = document.getElementById('mediaFilmBtn');
   const tvModeBtn = document.getElementById('mediaTvBtn');
@@ -2075,71 +2123,47 @@ function syncSourceButtonsAndFilters() {
   }
 
   const isTvMode = isTvLikeMediaType(mediaType);
-  if (localBtn) {
-    localBtn.style.display = isTvMode ? 'none' : '';
-    localBtn.disabled = isTvMode;
-    localBtn.title = isTvMode ? 'Solo per Film' : '';
-  }
-  if (allBtn) {
-    allBtn.style.display = '';
-    allBtn.disabled = false;
-    allBtn.title = mediaType === 'anime'
-      ? 'Tutte le fonti Anime attive (TMDB)'
-      : (isTvMode ? 'Tutte le fonti Serie TV attive (TMDB)' : '');
-  }
-  if (novitaBtn) {
-    novitaBtn.disabled = !hasTmdb || isOffline;
-    novitaBtn.title = isOffline ? OFFLINE_TOOLTIP : (hasTmdb ? (mediaType === 'anime' ? 'Ultime 60 novità Anime da TMDB' : (isTvMode ? 'Ultime 60 novità Serie TV da TMDB' : 'Ultime 60 novità Film da TMDB')) : 'Richiede chiave TMDB');
-  }
-  if (tmdbBtn) {
-    tmdbBtn.disabled = !hasTmdb || isOffline;
-    tmdbBtn.title = isOffline ? OFFLINE_TOOLTIP : (hasTmdb ? '' : 'Richiede chiave TMDB');
-  }
-  if (omdbBtn) {
-    const omdbLimited = hasOmdb && Boolean(omdbQuotaStatus && omdbQuotaStatus.rate_limited);
-    omdbBtn.style.display = isTvMode ? 'none' : '';
-    omdbBtn.disabled = isTvMode || !hasOmdb || omdbLimited || isOffline;
-    omdbBtn.title = isTvMode
-      ? 'Solo per Film'
-      : (isOffline ? OFFLINE_TOOLTIP : (!hasOmdb ? 'Richiede chiave OMDb' : (omdbLimited ? OMDB_RATE_LIMIT_TOOLTIP : '')));
-  }
-  if (imdbBtn) {
-    imdbBtn.disabled = !hasImdb;
-    imdbBtn.title = hasImdb ? `Dataset locale (${Number(imdbStatus.count || 0).toLocaleString('it-IT')} film)` : 'Scarica IMDb Datasets da Impostazioni → Database';
-  }
-  if (wikiBtn) {
-    wikiBtn.disabled = isOffline;
-    wikiBtn.title = isOffline ? OFFLINE_TOOLTIP : '';
-  }
+  const omdbLimited = hasOmdb && Boolean(omdbQuotaStatus && omdbQuotaStatus.rate_limited);
 
-  // If currently on a source unavailable in TV mode, switch to 'all' (which routes to active TV sources)
+  // If currently on a source unavailable in TV/Anime mode, switch to 'all' (routes to active TV source: TMDB)
   if (isTvMode && (searchSource === 'local' || searchSource === 'omdb')) {
     searchSource = 'all';
   }
   // If currently on a source whose key was removed, OMDb rate-limited, or offline, fall back gracefully
   if (searchSource === 'novita' && (!hasTmdb || isOffline)) searchSource = isOffline ? 'local' : 'all';
   if (searchSource === 'tmdb' && (!hasTmdb || isOffline)) searchSource = isOffline ? 'local' : 'all';
-  if (searchSource === 'omdb' && (!hasOmdb || isOffline || (omdbQuotaStatus && omdbQuotaStatus.rate_limited))) searchSource = isOffline ? 'local' : 'all';
+  if (searchSource === 'omdb' && (!hasOmdb || isOffline || omdbLimited)) searchSource = isOffline ? 'local' : 'all';
   if (searchSource === 'imdb' || searchSource === 'wiki') searchSource = isOffline ? 'local' : 'all';
 
-  const map = [
-    [novitaBtn, 'novita'],
-    [allBtn, 'all'],
-    [localBtn, 'local'],
-    [tmdbBtn, 'tmdb'],
-    [omdbBtn, 'omdb'],
-    [imdbBtn, 'imdb'],
-    [wikiBtn, 'wiki'],
-  ];
-  for (const [btn, key] of map) {
-    if (!btn) continue;
-    const isActive = (searchSource === key);
-    btn.classList.toggle('active', isActive);
-    if (btn === novitaBtn) {
-      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
-    } else {
+  // Hide pre-search source dropdown on Serie TV / Anime (single active source: TMDB)
+  if (searchSourceDropdownEl) {
+    searchSourceDropdownEl.style.display = (isDiscover || isTvMode) ? 'none' : '';
+  }
+  if (searchSourceLabelEl) {
+    searchSourceLabelEl.textContent = SEARCH_SOURCE_LABELS[searchSource] || 'Tutte le fonti';
+  }
+  if (searchSourceMenuEl) {
+    const itemConfig = {
+      all: { disabled: false, title: '' },
+      local: { disabled: false, title: '' },
+      tmdb: {
+        disabled: !hasTmdb || isOffline,
+        title: isOffline ? OFFLINE_TOOLTIP : (hasTmdb ? '' : 'Richiede chiave TMDB'),
+      },
+      omdb: {
+        disabled: !hasOmdb || omdbLimited || isOffline,
+        title: isOffline ? OFFLINE_TOOLTIP : (!hasOmdb ? 'Richiede chiave OMDb' : (omdbLimited ? OMDB_RATE_LIMIT_TOOLTIP : '')),
+      },
+    };
+    searchSourceMenuEl.querySelectorAll('.search-dropdown-item[data-source]').forEach((btn) => {
+      const key = btn.getAttribute('data-source') || 'all';
+      const cfg = itemConfig[key] || { disabled: false, title: '' };
+      const isActive = (searchSource === key);
+      btn.classList.toggle('active', isActive);
       btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
-    }
+      btn.disabled = Boolean(cfg.disabled);
+      btn.title = cfg.title || '';
+    });
   }
 
   const tmdbAvailable = hasTmdb && !isOffline;
@@ -2340,6 +2364,11 @@ modal.addEventListener('click', (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    const openDd = document.querySelector('.search-dropdown.open');
+    if (openDd) {
+      closeAllSearchDropdowns();
+      return;
+    }
     if (isPosterLightboxOpen()) {
       closePosterLightbox();
       return;
@@ -3711,58 +3740,23 @@ function renderUnifiedResults(data, q, resetCategory = true) {
     ? `<span class="role-badge role-best" title="${escHtml(OFFLINE_TOOLTIP)}">Offline — solo Mereghetti 2011</span>`
     : '';
 
-  const exportControlsHtml = items.length > 0
-    ? `<span class="search-filter-divider" aria-hidden="true"></span>
-       <div class="search-filter-bottom-group">
-         <span class="search-filter-label">ESPORTA ELENCO</span>
-         <button type="button" class="search-export-pill" onclick="exportResults('xlsx')">Excel (.xlsx)</button>
-         <button type="button" class="search-export-pill" onclick="exportResults('pdf')">PDF (.pdf)</button>
-         <button type="button" class="search-export-pill" onclick="exportResults('docx')">Word (.docx)</button>
-         <span id="exportListStatus" class="export-status"></span>
-       </div>`
-    : '';
-
   const topBandsHtml = (showCategoryBand || showSourceBand || offlineBadgeHtml)
-    ? `<div class="search-filter-top">
-        ${showCategoryBand ? `<div class="search-filter-group is-section">
-          <div class="search-filter-group-head">
+    ? `<div class="search-filter-panel">
+        <div class="search-filter-top">
+          ${showCategoryBand ? `<div class="search-filter-group is-section">
             <span class="search-filter-label">TROVATO IN</span>
-          </div>
-          <div class="search-filter-pills">${catPillsHtml}</div>
-        </div>` : ''}
-        ${(showSourceBand || offlineBadgeHtml) ? `<div class="search-filter-group is-source">
-          <div class="search-filter-group-head">
+            <div class="search-filter-pills">${catPillsHtml}</div>
+          </div>` : ''}
+          ${(showSourceBand || offlineBadgeHtml) ? `<div class="search-filter-group is-source">
             ${showSourceBand ? '<span class="search-filter-label">FONTE</span>' : ''}
             ${offlineBadgeHtml}
-          </div>
-          ${showSourceBand ? `<div class="search-filter-pills">${srcPillsHtml}</div>` : ''}
-        </div>` : ''}
+            ${showSourceBand ? `<div class="search-filter-pills">${srcPillsHtml}</div>` : ''}
+          </div>` : ''}
+        </div>
       </div>`
     : '';
 
-  const panelHtml = `
-    <div class="search-filter-panel">
-      ${topBandsHtml}
-      <div class="search-filter-bottom">
-        <div class="search-filter-bottom-group">
-          <span class="search-filter-label">ORDINA PER</span>
-          <select id="unifiedSortSelect" class="search-sort-select" aria-label="Ordina per" onchange="setUnifiedSort(this.value)">
-            <option value="relevance"${activeUnifiedSortField === 'relevance' ? ' selected' : ''}>Rilevanza</option>
-            <option value="title"${activeUnifiedSortField === 'title' ? ' selected' : ''}>Titolo</option>
-            <option value="year"${activeUnifiedSortField === 'year' ? ' selected' : ''}>Anno</option>
-            <option value="rating"${activeUnifiedSortField === 'rating' ? ' selected' : ''}>Voto</option>
-            <option value="imdb_rating"${activeUnifiedSortField === 'imdb_rating' ? ' selected' : ''}>Voto IMDb</option>
-            <option value="imdb_votes"${activeUnifiedSortField === 'imdb_votes' ? ' selected' : ''}>Numero voti IMDb</option>
-            <option value="duration"${activeUnifiedSortField === 'duration' ? ' selected' : ''}>Durata</option>
-          </select>
-          <button type="button" id="unifiedSortDirBtn" class="search-sort-dir-btn" ${activeUnifiedSortField === 'relevance' ? 'disabled' : ''} title="${escHtml(sortDirTitle)}" aria-label="${escHtml(sortDirTitle)}" onclick="toggleUnifiedSortDir()">${sortDirArrow}</button>
-        </div>
-        ${exportControlsHtml}
-      </div>
-    </div>
-  `;
-
-  let html = dymHtml + panelHtml;
+  let html = dymHtml + topBandsHtml;
 
   if (items.length === 0) {
     lastSearchGroups = [];
@@ -3797,7 +3791,7 @@ function renderUnifiedResults(data, q, resetCategory = true) {
   const appliedAdv = dictAdvAppliedByMedia[mediaType];
   const advSummaryTxt = appliedAdv ? formatDictAdvSummaryText(appliedAdv, mediaType) : '';
   const isLocallyNarrowed = (activeUnifiedCategory !== 'all' || activeUnifiedSourceFilter !== 'all') && items.length !== allItems.length;
-  const countDisplay = (appliedAdv || isLocallyNarrowed)
+  const countDisplay = isLocallyNarrowed
     ? `Mostrati ${items.length.toLocaleString('it-IT')} di ${allItems.length.toLocaleString('it-IT')} risultati`
     : `${items.length.toLocaleString('it-IT')} ${items.length === 1 ? 'titolo' : 'titoli'}`;
   const advSummaryHtml = appliedAdv && advSummaryTxt
@@ -3808,13 +3802,45 @@ function renderUnifiedResults(data, q, resetCategory = true) {
     ? `<button type="button" class="search-results-clear-btn" onclick="clearActiveDictAdvSearch()" title="Azzera criteri di ricerca avanzata">× Azzera</button>`
     : '';
 
+  const exportDropdownHtml = `
+    <span class="search-filter-divider" aria-hidden="true"></span>
+    <div id="searchExportDropdown" class="search-dropdown">
+      <button type="button" id="searchExportBtn" class="search-dropdown-btn search-export-btn" aria-haspopup="menu" aria-expanded="false" onclick="toggleSearchExportMenu(event)">
+        <span>Esporta</span>
+        <span class="search-dropdown-caret" aria-hidden="true">▾</span>
+      </button>
+      <div id="searchExportMenu" class="search-dropdown-menu" role="menu" aria-label="Esporta elenco">
+        <button type="button" class="search-dropdown-item" role="menuitem" onclick="selectSearchExportFormat('xlsx')">Excel (.xlsx)</button>
+        <button type="button" class="search-dropdown-item" role="menuitem" onclick="selectSearchExportFormat('pdf')">PDF (.pdf)</button>
+        <button type="button" class="search-dropdown-item" role="menuitem" onclick="selectSearchExportFormat('docx')">Word (.docx)</button>
+      </div>
+    </div>
+    <span id="exportListStatus" class="export-status"></span>
+  `;
+
   html += `
-    <div class="search-results-count-row">
-      <strong>Titoli trovati:</strong>
-      <span>${escHtml(countDisplay)}</span>
-      ${advSummaryHtml}
-      ${availNoteHtml}
-      ${clearAdvBtnHtml}
+    <div class="search-utility-row">
+      <div class="search-results-count-row">
+        <strong>Titoli trovati:</strong>
+        <span>${escHtml(countDisplay)}</span>
+        ${advSummaryHtml}
+        ${availNoteHtml}
+        ${clearAdvBtnHtml}
+      </div>
+      <div class="search-utility-right">
+        <span class="search-filter-label">ORDINA PER</span>
+        <select id="unifiedSortSelect" class="search-sort-select" aria-label="Ordina per" onchange="setUnifiedSort(this.value)">
+          <option value="relevance"${activeUnifiedSortField === 'relevance' ? ' selected' : ''}>Rilevanza</option>
+          <option value="title"${activeUnifiedSortField === 'title' ? ' selected' : ''}>Titolo</option>
+          <option value="year"${activeUnifiedSortField === 'year' ? ' selected' : ''}>Anno</option>
+          <option value="rating"${activeUnifiedSortField === 'rating' ? ' selected' : ''}>Voto</option>
+          <option value="imdb_rating"${activeUnifiedSortField === 'imdb_rating' ? ' selected' : ''}>Voto IMDb</option>
+          <option value="imdb_votes"${activeUnifiedSortField === 'imdb_votes' ? ' selected' : ''}>Numero voti IMDb</option>
+          <option value="duration"${activeUnifiedSortField === 'duration' ? ' selected' : ''}>Durata</option>
+        </select>
+        <button type="button" id="unifiedSortDirBtn" class="search-sort-dir-btn" ${activeUnifiedSortField === 'relevance' ? 'disabled' : ''} title="${escHtml(sortDirTitle)}" aria-label="${escHtml(sortDirTitle)}" onclick="toggleUnifiedSortDir()">${sortDirArrow}</button>
+        ${exportDropdownHtml}
+      </div>
     </div>
   `;
 

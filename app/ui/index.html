@@ -29,31 +29,41 @@
         </svg>
       </button>
     </div>
-    <div id="searchBarRow" class="search-bar-row">
-      <form id="searchForm" class="search-box" autocomplete="off">
-        <input id="q" type="text" placeholder="Scrivi un titolo, un regista, un attore o una parola..." autofocus />
-        <button type="button" id="dictAdvOpenBtn" class="search-adv-btn" aria-haspopup="dialog" aria-expanded="false" onclick="openDictAdvModal()">Ricerca avanzata</button>
-        <span class="search-box-divider" aria-hidden="true"></span>
-        <button type="submit" class="btn-primary-gold">Cerca</button>
-      </form>
+    <div class="media-toggle-row">
+      <div class="source-toggle" role="tablist" aria-label="Tipo di contenuto">
+        <button type="button" id="mediaFilmBtn" class="source-btn active" role="tab" aria-selected="true" onclick="setMediaType('movie')">Film</button>
+        <button type="button" id="mediaTvBtn" class="source-btn" role="tab" aria-selected="false" onclick="setMediaType('tv')">Serie TV</button>
+        <button type="button" id="mediaAnimeBtn" class="source-btn" role="tab" aria-selected="false" onclick="setMediaType('anime')">Anime</button>
+      </div>
     </div>
 
-    <div class="adv-toggle-row">
-      <div class="media-toggle-row">
-        <div class="source-toggle" role="tablist" aria-label="Tipo di contenuto">
-          <button type="button" id="mediaFilmBtn" class="source-btn active" role="tab" aria-selected="true" onclick="setMediaType('movie')">Film</button>
-          <button type="button" id="mediaTvBtn" class="source-btn" role="tab" aria-selected="false" onclick="setMediaType('tv')">Serie TV</button>
-          <button type="button" id="mediaAnimeBtn" class="source-btn" role="tab" aria-selected="false" onclick="setMediaType('anime')">Anime</button>
+    <div id="searchBarRow" class="search-bar-row">
+      <form id="searchForm" class="search-box" autocomplete="off">
+        <span class="search-box-icon" aria-hidden="true">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="7.5"></circle>
+            <line x1="20.5" y1="20.5" x2="16.4" y2="16.4"></line>
+          </svg>
+        </span>
+        <input id="q" type="text" placeholder="Scrivi un titolo, un regista, un attore o una parola..." autofocus />
+        <span class="search-box-divider" aria-hidden="true"></span>
+        <div class="search-box-controls">
+          <div id="searchSourceDropdown" class="search-dropdown">
+            <button type="button" id="searchSourceBtn" class="search-dropdown-btn" aria-haspopup="listbox" aria-expanded="false" onclick="toggleSearchSourceMenu(event)">
+              <span id="searchSourceLabel">Tutte le fonti</span>
+              <span class="search-dropdown-caret" aria-hidden="true">▾</span>
+            </button>
+            <div id="searchSourceMenu" class="search-dropdown-menu" role="listbox" aria-label="Fonti di ricerca">
+              <button type="button" class="search-dropdown-item active" data-source="all" role="option" aria-selected="true" onclick="selectSearchSourceFromMenu('all')">Tutte le fonti</button>
+              <button type="button" class="search-dropdown-item" data-source="local" role="option" aria-selected="false" onclick="selectSearchSourceFromMenu('local')"><span class="search-src-dot local" aria-hidden="true"></span>Mereghetti 2011</button>
+              <button type="button" class="search-dropdown-item" data-source="tmdb" role="option" aria-selected="false" onclick="selectSearchSourceFromMenu('tmdb')"><span class="search-src-dot tmdb" aria-hidden="true"></span>TMDB</button>
+              <button type="button" class="search-dropdown-item" data-source="omdb" role="option" aria-selected="false" onclick="selectSearchSourceFromMenu('omdb')"><span class="search-src-dot omdb" aria-hidden="true"></span>OMDb</button>
+            </div>
+          </div>
+          <button type="button" id="dictAdvOpenBtn" class="search-adv-btn" aria-haspopup="dialog" aria-expanded="false" onclick="openDictAdvModal()">Ricerca avanzata</button>
+          <button type="submit" class="btn-primary-gold">Cerca</button>
         </div>
-      </div>
-      <div id="searchFiltersRow" class="search-filters-row">
-        <div id="searchSourcesToggle" class="source-toggle" role="tablist" aria-label="Fonti di ricerca">
-          <button type="button" id="sourceAllBtn" class="source-btn active" role="tab" aria-selected="true" onclick="setSearchSource('all')">Tutte le fonti</button>
-          <button type="button" id="sourceLocalBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('local')">Mereghetti 2011</button>
-          <button type="button" id="sourceTmdbBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('tmdb')">TMDB</button>
-          <button type="button" id="sourceOmdbBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('omdb')">OMDb</button>
-        </div>
-      </div>
+      </form>
     </div>
   </div>
 
