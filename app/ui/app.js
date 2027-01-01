@@ -1060,13 +1060,39 @@ function isFavoriteItem(mtype, tmdbId) {
   return Boolean(favoriteIdsByType[norm] && favoriteIdsByType[norm].has(num));
 }
 
+function normalizeDiscoverFavoriteItem(it, mtype) {
+  const normType = normalizeMediaType(mtype);
+  const isTv = isTvLikeMediaType(normType);
+  const tmdbId = getItemTmdbId(it);
+  const tmdbUrl = (it && it.tmdb_url)
+    ? String(it.tmdb_url)
+    : (tmdbId ? `https://www.themoviedb.org/${isTv ? 'tv' : 'movie'}/${tmdbId}` : '');
+  const overview = String((it && (it.recensione || it.overview)) || '').trim();
+  const existingReviews = Array.isArray(it && it.reviews) && it.reviews.length > 0 ? it.reviews : null;
+  const reviews = existingReviews || (overview ? [{
+    source: 'tmdb',
+    label: 'Sinossi',
+    text: overview,
+    url: tmdbUrl,
+  }] : []);
+  return {
+    ...it,
+    media_type: normType,
+    source: 'unified',
+    sources: ['tmdb'],
+    tmdb_url: tmdbUrl,
+    ratings: Array.isArray(it && it.ratings) ? it.ratings : [],
+    reviews,
+  };
+}
+
 function applyFavoritesPayload(favs) {
   const next = { movie: [], tv: [], anime: [] };
   const nextIds = { movie: new Set(), tv: new Set(), anime: new Set() };
   if (favs && typeof favs === 'object') {
     for (const mtype of ['movie', 'tv', 'anime']) {
       const list = Array.isArray(favs[mtype]) ? favs[mtype] : [];
-      next[mtype] = list.map(it => ({ ...it, media_type: mtype, source: 'tmdb' }));
+      next[mtype] = list.map(it => normalizeDiscoverFavoriteItem(it, mtype));
       for (const it of next[mtype]) {
         const tid = getItemTmdbId(it);
         if (tid) nextIds[mtype].add(tid);
@@ -1244,7 +1270,7 @@ window.selectNovitaFavorites = function() {
   closeNovitaSimilarPopover();
   closeNovitaSearchPopover();
 
-  const itemsCopy = favItems.map(it => ({ ...it, media_type: mtype, source: 'tmdb' }));
+  const itemsCopy = favItems.map(it => normalizeDiscoverFavoriteItem(it, mtype));
   renderNovitaView(itemsCopy, { skipAutoHydrate: false });
   discoverStates[mtype].initialized = true;
   saveCurrentDiscoverState(mtype);
@@ -1323,7 +1349,7 @@ window.toggleFavoriteFromUi = async function(ev, itemKey, isModal = false) {
         }
       } else {
         // User re-starred an item from the open modal while still on Preferiti view
-        const itemsCopy = remaining.map(it => ({ ...it, media_type: mtype, source: 'tmdb' }));
+        const itemsCopy = remaining.map(it => normalizeDiscoverFavoriteItem(it, mtype));
         novitaTotalResults = itemsCopy.length;
         renderNovitaView(itemsCopy, { skipAutoHydrate: false });
         saveCurrentDiscoverState(mtype);
@@ -6245,7 +6271,10 @@ window.modalGoBack = function() {
 window.openRecommendedItem = async function(newId, mtype) {
   const normType = normalizeMediaType(mtype);
   const isTvLike = isTvLikeMediaType(normType);
-  modalHistory = [];
+  const prevItem = activeKey ? getModalOrMapItem(activeKey, true) : null;
+  if (activeKey && prevItem) {
+    modalHistory.push({ key: activeKey, item: prevItem });
+  }
   const newKey = `rec_${normType}_${newId}`;
   modalBody.innerHTML = `<div class="empty-msg">Caricamento scheda in corso...</div>`;
   modal.classList.add('open');
@@ -6300,7 +6329,7 @@ window.openRecommendedItem = async function(newId, mtype) {
   }
 };
 
-function renderModalCoreMetaHtml(f, isTvItem) {
+function renderModalCoreMetaHtml(f, isTvItem, resolvedMediaType = '') {
   const metaRows = [];
   const metaPills = [];
   if (isTvItem) {
@@ -6339,7 +6368,8 @@ function renderModalCoreMetaHtml(f, isTvItem) {
   if (f.regista) {
     metaRows.push(`<div class="novita-card-meta-row"><strong>${isTvItem ? 'Creatori' : 'Regia'}:</strong> ${escHtml(f.regista)}</div>`);
   }
-  if (f.cast) {
+  const effectiveMediaType = normalizeMediaType(resolvedMediaType || resolveItemMediaType(f));
+  if (f.cast && effectiveMediaType !== 'anime') {
     metaRows.push(`<div class="novita-card-meta-row"><strong>Cast:</strong> ${escHtml(f.cast)}</div>`);
   }
   return metaRows.length ? `<div class="modal-meta-list">${metaRows.join('')}</div>` : '';
@@ -6642,6 +6672,7 @@ function renderModalView(itemKey) {
   activeKey = itemKey;
   activeModalItem = f;
   activeModalItemKey = itemKey;
+  const resolvedMediaType = resolveItemMediaType(f, itemKey);
   const modalFavStarHtml = renderFavoriteStarButtonHtml(f, itemKey, true);
   const q = input.value.trim() ? lastQuery : '';
   const isTmdb = f.source === 'tmdb';
@@ -6649,19 +6680,33 @@ function renderModalView(itemKey) {
   const isUnified = f.source === 'unified';
   const isWiki = f.source === 'wikipedia';
 
-  if (isUnified) {
-    const isDiscoverOnly = (appMode === 'discover') && Array.isArray(f.sources) && f.sources.length === 1 && f.sources[0] === 'tmdb';
-    const badges = isDiscoverOnly ? '' : (f.sources || []).map(renderSourceBadge).join('');
+  if (isUnified || (appMode === 'discover' && isTmdb)) {
+    const effectiveSources = (Array.isArray(f.sources) && f.sources.length)
+      ? f.sources
+      : (isTmdb ? ['tmdb'] : []);
+    const isDiscoverOnly = (appMode === 'discover') && effectiveSources.length === 1 && effectiveSources[0] === 'tmdb';
+    const badges = isDiscoverOnly ? '' : effectiveSources.map(renderSourceBadge).join('');
     const posterHtml = renderModalPosterHtml(f);
-    const isTvItem = isTvLikeMediaType(f.media_type);
-    const metaBlockHtml = renderModalCoreMetaHtml(f, isTvItem);
+    const isTvItem = isTvLikeMediaType(resolvedMediaType);
+    const metaBlockHtml = renderModalCoreMetaHtml(f, isTvItem, resolvedMediaType);
 
-    const hasDubiousReview = (f.reviews || []).some(rev => rev.dubious);
+    const effectiveReviews = (Array.isArray(f.reviews) && f.reviews.length)
+      ? f.reviews
+      : (isTmdb && String(f.recensione || '').trim()
+          ? [{
+              source: 'tmdb',
+              label: isDiscoverOnly ? 'Sinossi' : 'Sinossi TMDB',
+              text: String(f.recensione).trim(),
+              url: f.tmdb_url || '',
+            }]
+          : []);
+
+    const hasDubiousReview = effectiveReviews.some(rev => rev.dubious);
     const alertHtml = (f.local_match_status === 'dubious' && f.dubious_alert && !hasDubiousReview)
       ? `<div class="match-alert-dubious">⚠ ${escHtml(f.dubious_alert)}</div>`
       : '';
 
-    const reviewsHtml = (f.reviews || []).map(rev => {
+    const reviewsHtml = effectiveReviews.map(rev => {
       const revLink = rev.url
         ? `<a href="${escHtml(rev.url)}" target="_blank" rel="noopener" style="margin-left:auto;font-size:0.78rem;font-weight:600;color:var(--ink-teal);">Apri fonte</a>`
         : '';
@@ -6704,10 +6749,11 @@ function renderModalView(itemKey) {
     const detailsReady = Boolean(f._tvDetailsLoaded || f._movieDetailsLoaded || f.trailer);
     const trailerBtnHtml = renderTrailerButtonHtml(f, detailsReady);
 
+    const backBtnHtml = renderModalBackButtonHtml();
     const localFilmBtnHtml = f.local_film ? `<button type="button" class="btn-wiki" onclick="openLocalFromUnified('${itemKey}')">Apri scheda Mereghetti (Verifica / Edit)</button>` : '';
 
     modalBody.innerHTML = `
-      ${localFilmBtnHtml ? `<div class="modal-utility-actions">${localFilmBtnHtml}</div>` : ''}
+      ${(backBtnHtml || localFilmBtnHtml) ? `<div class="modal-utility-actions">${backBtnHtml}${localFilmBtnHtml}</div>` : ''}
       <div class="modal-top-actions">
         ${renderStreamingFreeButtonHtml(itemKey, false)}
         ${trailerBtnHtml}
@@ -6754,14 +6800,25 @@ function renderModalView(itemKey) {
       const cachedTv = tmdbTvDetailsCache.get(tvIdStr);
       const applyTvDetail = (det) => {
         if (!det || activeKey !== itemKey) return;
+        const nextOverview = String(det.recensione || f.recensione || '').trim();
+        const nextReviews = effectiveReviews.length
+          ? effectiveReviews
+          : (nextOverview
+              ? [{
+                  source: 'tmdb',
+                  label: isDiscoverOnly ? 'Sinossi' : 'Sinossi TMDB',
+                  text: nextOverview,
+                  url: det.tmdb_url || f.tmdb_url || '',
+                }]
+              : []);
         const mergedTv = {
           ...f,
           ...det,
-          media_type: resolveItemMediaType(f, itemKey),
-          source: f.source,
-          sources: f.sources,
-          ratings: f.ratings,
-          reviews: f.reviews,
+          media_type: resolvedMediaType,
+          source: isUnified ? f.source : 'unified',
+          sources: effectiveSources.length ? effectiveSources : ['tmdb'],
+          ratings: Array.isArray(f.ratings) ? f.ratings : [],
+          reviews: nextReviews,
           _tvDetailsLoaded: true,
         };
         currentItemsMap[itemKey] = mergedTv;
@@ -6783,7 +6840,7 @@ function renderModalView(itemKey) {
       }
     }
     // Lazy-load full movie details (trailer, HD poster, director_ids) when a TMDB movie id is present
-    const tmdbMovieId = (!isTvItem && Array.isArray(f.sources) && f.sources.includes('tmdb') && f.tmdb_url)
+    const tmdbMovieId = (!isTvItem && effectiveSources.includes('tmdb') && f.tmdb_url)
       ? (String(f.tmdb_url).match(/\/movie\/(\d+)/) || [])[1]
       : '';
     if (!isTvItem && tmdbMovieId && !f._movieDetailsLoaded && (!f.trailer || !f.cast || !Array.isArray(f.director_ids) || !f.director_ids.length)) {
@@ -6793,8 +6850,24 @@ function renderModalView(itemKey) {
         .then(d => {
           if (!d || !d.ok || !d.film || activeKey !== itemKey) return;
           const det = d.film;
-          currentItemsMap[itemKey] = {
+          const nextOverview = String(det.recensione || f.recensione || '').trim();
+          const nextReviews = effectiveReviews.length
+            ? effectiveReviews
+            : (nextOverview
+                ? [{
+                    source: 'tmdb',
+                    label: isDiscoverOnly ? 'Sinossi' : 'Sinossi TMDB',
+                    text: nextOverview,
+                    url: det.tmdb_url || f.tmdb_url || '',
+                  }]
+                : []);
+          const mergedMovie = {
             ...f,
+            media_type: resolvedMediaType,
+            source: isUnified ? f.source : 'unified',
+            sources: effectiveSources.length ? effectiveSources : ['tmdb'],
+            ratings: Array.isArray(f.ratings) ? f.ratings : [],
+            reviews: nextReviews,
             titolo_orig: f.titolo_orig || det.titolo_orig || '',
             paese: f.paese || det.paese || '',
             durata_min: f.durata_min || det.durata_min || null,
@@ -6807,6 +6880,8 @@ function renderModalView(itemKey) {
             poster_hd_url: det.poster_hd_url || f.poster_hd_url || '',
             _movieDetailsLoaded: true,
           };
+          currentItemsMap[itemKey] = mergedMovie;
+          activeModalItem = mergedMovie;
           renderModalView(itemKey);
         })
         .catch(() => {});
@@ -6843,9 +6918,9 @@ function renderModalView(itemKey) {
   }
 
   if (isTmdb || isOmdb) {
-    const isTvTmdb = isTmdb && isTvLikeMediaType(f.media_type);
+    const isTvTmdb = isTmdb && isTvLikeMediaType(resolvedMediaType);
     const posterHtml = renderModalPosterHtml(f);
-    const metaBlockHtml = renderModalCoreMetaHtml(f, isTvTmdb);
+    const metaBlockHtml = renderModalCoreMetaHtml(f, isTvTmdb, resolvedMediaType);
     const ratingText = isTmdb ? formatFilmRating(f, true) : (f.tmdb_vote ? `★ ${Number(f.tmdb_vote).toFixed(1)}/10 (IMDb)` : '');
     const sourceBadgeHtml = renderSourceBadge(isTmdb ? 'tmdb' : 'omdb');
     const extUrl = isTmdb ? (f.tmdb_url || 'https://www.themoviedb.org/') : (f.omdb_url || 'https://www.omdbapi.com/');
