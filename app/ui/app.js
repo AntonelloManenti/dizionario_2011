@@ -1214,6 +1214,53 @@ let novitaSearchSuggestTimer = null;
 let novitaSearchAbortCtrl = null;
 let novitaSearchSuggestions = { titles: [], people: [] };
 
+// In-memory session seed for Discover preset shuffling (regenerated on every app launch)
+const NOVITA_SESSION_SEED = (() => {
+  try {
+    if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+      return window.crypto.getRandomValues(new Uint32Array(1))[0] >>> 0;
+    }
+  } catch {
+    // fallback below
+  }
+  return (Math.floor(Math.random() * 0xFFFFFFFF) >>> 0);
+})();
+const NOVITA_SHUFFLE_PRESETS = new Set(['top_rated', 'hidden_gems', 'short', 'miniseries', 'classics', 'catalog']);
+
+function hashNovitaSeedKey(str) {
+  let h = 0x811c9dc5;
+  const s = String(str || '');
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+function isNovitaShuffleActive(presetOverride = null, sortOverride = null) {
+  if (novitaSimilarTo || novitaDiscoverSearch) return false;
+  const preset = String(presetOverride || novitaActivePreset || 'latest');
+  if (!NOVITA_SHUFFLE_PRESETS.has(preset)) return false;
+  const sort = sortOverride != null ? String(sortOverride) : normalizeNovitaUserSort();
+  return sort === 'preset';
+}
+
+function shuffleNovitaItemsDeterministically(items, mediaType, preset) {
+  if (!Array.isArray(items) || items.length <= 1) return Array.isArray(items) ? items.slice() : [];
+  const prefix = `${NOVITA_SESSION_SEED}|${mediaType}|${preset}|`;
+  return items
+    .map((item, idx) => {
+      const idPart = (item && item.id != null) ? String(item.id) : String(item && item.titolo_it ? item.titolo_it : idx);
+      return {
+        item,
+        key: hashNovitaSeedKey(prefix + idPart),
+        idx,
+      };
+    })
+    .sort((a, b) => (a.key - b.key) || (a.idx - b.idx))
+    .map(entry => entry.item);
+}
+
 function createEmptyDiscoverState() {
   return {
     initialized: false,
@@ -4577,7 +4624,8 @@ function getNovitaFilterCountLabel() {
   }
   if (novitaMode === 'filtered' || novitaMode === 'preset') {
     const tot = Number(novitaTotalResults || novitaLastItems.length);
-    return `${tot.toLocaleString('it-IT')} ${tot === 1 ? 'titolo' : 'titoli'}`;
+    const baseLabel = `${tot.toLocaleString('it-IT')} ${tot === 1 ? 'titolo' : 'titoli'}`;
+    return isNovitaShuffleActive() ? `${baseLabel} · ordine casuale` : baseLabel;
   }
   if (novitaLastItems.length === 0) return '0 titoli';
   if (novitaMediaType === 'tv') {
@@ -5132,15 +5180,77 @@ async function loadNovita(keepScroll = false, append = false) {
     }
     novitaMode = data.mode || (hasFilters ? 'filtered' : 'latest60');
     novitaSortBy = data.sort_by || '';
-    novitaPage = Number(data.page || targetPage);
+    let maxFetchedPage = Number(data.page || targetPage);
     novitaTotalPages = Number(data.total_pages || 1);
     novitaTotalResults = Number(data.total_results || 0);
     novitaTmdbTotalResults = Number(data.tmdb_total_results || 0);
     novitaCapped = Boolean(data.capped);
-    novitaHasMore = Boolean(data.has_more);
+    let hasMoreNext = Boolean(data.has_more);
 
-    const newItems = Array.isArray(data.items) ? data.items : [];
-    const combined = append ? novitaLastItems.concat(newItems) : newItems;
+    let newItems = Array.isArray(data.items) ? data.items : [];
+    let missingIds = Array.isArray(data.missing_summary_ids) ? data.missing_summary_ids.slice() : [];
+    const shouldShuffleInitial = !append && isNovitaShuffleActive(effectivePreset, activeSort);
+
+    if (shouldShuffleInitial && novitaTotalPages > 1) {
+      const targetMaxInitialPage = Math.min(3, novitaTotalPages);
+      const extraPageNums = [];
+      for (let p = 2; p <= targetMaxInitialPage; p++) extraPageNums.push(p);
+
+      const extraResults = await Promise.all(
+        extraPageNums.map(async (p) => {
+          try {
+            const pParams = buildNovitaDiscoverQueryParams(reqMediaType, p, { fast: false });
+            const pResp = await fetch(`${API_ENDPOINTS.tmdbNovita}?${pParams.toString()}`);
+            if (!pResp.ok) return null;
+            const pData = await pResp.json();
+            if (!pData || !pData.ok) return null;
+            return { page: p, data: pData };
+          } catch {
+            return null;
+          }
+        })
+      );
+      if (reqId !== novitaRequestId || appMode !== 'discover' || searchSource !== 'novita' || reqMediaType !== novitaMediaType) return;
+
+      for (const extra of extraResults) {
+        if (!extra || !extra.data) continue;
+        if (extra.page > maxFetchedPage) maxFetchedPage = extra.page;
+        hasMoreNext = Boolean(extra.data.has_more);
+        if (Array.isArray(extra.data.items) && extra.data.items.length > 0) {
+          newItems = newItems.concat(extra.data.items);
+        }
+        if (Array.isArray(extra.data.missing_summary_ids) && extra.data.missing_summary_ids.length > 0) {
+          missingIds = missingIds.concat(extra.data.missing_summary_ids);
+        }
+      }
+      hasMoreNext = maxFetchedPage < novitaTotalPages;
+    }
+
+    // Deduplicate items by TMDB ID
+    const seenNewIds = new Set();
+    const dedupedNewItems = [];
+    for (const it of newItems) {
+      const idKey = (it && it.id != null) ? String(it.id) : null;
+      if (idKey && seenNewIds.has(idKey)) continue;
+      if (idKey) seenNewIds.add(idKey);
+      dedupedNewItems.push(it);
+    }
+
+    const dedupedMissingIds = Array.from(new Set(missingIds));
+
+    novitaPage = maxFetchedPage;
+    novitaHasMore = hasMoreNext;
+
+    let combined;
+    if (append) {
+      const existingIds = new Set(novitaLastItems.filter(it => it && it.id != null).map(it => String(it.id)));
+      const appendOnly = dedupedNewItems.filter(it => it == null || it.id == null || !existingIds.has(String(it.id)));
+      combined = novitaLastItems.concat(appendOnly);
+    } else if (shouldShuffleInitial) {
+      combined = shuffleNovitaItemsDeterministically(dedupedNewItems, reqMediaType, effectivePreset);
+    } else {
+      combined = dedupedNewItems;
+    }
     novitaLoadingMore = false;
 
     if (reqMediaType === 'tv' && (activeSort === 'seasons' || activeSort === 'episodes')) {
@@ -5152,13 +5262,12 @@ async function loadNovita(keepScroll = false, append = false) {
     saveCurrentDiscoverState(reqMediaType);
     if (!keepScroll && !append) window.scrollTo({ top: 0, behavior: 'smooth' });
 
-    const missingIds = Array.isArray(data.missing_summary_ids) ? data.missing_summary_ids : [];
     if (isTvLatestFast) {
-      hydrateAndLoadMoreNovitaTv(reqId, missingIds, novitaHasMore, novitaTotalPages);
+      hydrateAndLoadMoreNovitaTv(reqId, dedupedMissingIds, novitaHasMore, novitaTotalPages);
     } else if (reqMediaType === 'tv') {
-      hydrateNovitaTvFilteredSummaries(reqId, missingIds, (activeSort === 'seasons' || activeSort === 'episodes') ? activeSort : '');
-    } else if (reqMediaType === 'movie' && missingIds.length > 0) {
-      hydrateNovitaMovieSummaries(reqId, missingIds);
+      hydrateNovitaTvFilteredSummaries(reqId, dedupedMissingIds, (activeSort === 'seasons' || activeSort === 'episodes') ? activeSort : '');
+    } else if (reqMediaType === 'movie' && dedupedMissingIds.length > 0) {
+      hydrateNovitaMovieSummaries(reqId, dedupedMissingIds);
     }
 
     if (novitaDistribution !== 'both') {

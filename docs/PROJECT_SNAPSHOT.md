@@ -5,18 +5,17 @@
 
 ## Git & Version State
 <!-- SNAPSHOT_GIT_START -->
-- **Ultimo aggiornamento:** `2027-01-01 17:13 UTC`
+- **Ultimo aggiornamento:** `2027-01-01 17:22 UTC`
 - **Branch attivo:** `dev`
 - **Versione:** `1.0.41 (stable, from app/__init__.py)`
 - **Stato Git (`git status --short`):**
   - `M app/ui/app.js`
-  - ` M app/ui/styles.css`
 - **Ultimi commit:**
+  - `60e3ea6 ui(discover): emphasize toolbar controls and convert Simili/Cerca/Filtra to centered modals`
   - `27b4d66 chore(ui): rename Discover tab label to Sfoglia e vedi`
   - `645d908 chore(ui): update header subtitle to Film, Serie TV e Anime`
   - `fa32fe8 chore(release): bump version to 1.0.41`
   - `5d924d7 fix(search): pre-filter TMDB stubs before slicing, improve unified ranking/filters, and release v1.0.41-beta.1`
-  - `dc5f0dd chore(release): bump version to 1.0.40`
 - **Ultimi tag:** `v1.0.41`, `v1.0.41-beta.1`, `v1.0.40`, `v1.0.40-beta.6`, `v1.0.40-beta.5`
 <!-- SNAPSHOT_GIT_END -->
 
