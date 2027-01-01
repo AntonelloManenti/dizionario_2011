@@ -1799,7 +1799,21 @@ document.addEventListener('keydown', (e) => {
       closePosterLightbox();
       return;
     }
-    closeModal();
+    if (modal && modal.classList.contains('open')) {
+      closeModal();
+      return;
+    }
+    if (novitaSimilarOpen) {
+      closeNovitaSimilarPopover();
+      return;
+    }
+    if (novitaSearchOpen) {
+      closeNovitaSearchPopover();
+      return;
+    }
+    if (novitaFiltersOpen) {
+      setNovitaFiltersPanelOpen(false);
+    }
   }
 });
 
@@ -3303,19 +3317,6 @@ document.addEventListener('click', (e) => {
   document.querySelectorAll('.country-more-menu.open').forEach(menu => {
     if (!e.target.closest('.country-more-wrap')) menu.classList.remove('open');
   });
-  if (novitaSimilarOpen && !e.target.closest('.novita-similar-only-wrap')) {
-    closeNovitaSimilarPopover();
-  }
-  if (novitaSearchOpen && !e.target.closest('.novita-search-wrap')) {
-    closeNovitaSearchPopover();
-  }
-});
-
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') {
-    if (novitaSimilarOpen) closeNovitaSimilarPopover();
-    if (novitaSearchOpen) closeNovitaSearchPopover();
-  }
 });
 
 const NOVITA_PRESETS_MOVIE = [
@@ -3448,17 +3449,42 @@ function syncNovitaPresetWithManualFilters() {
   return false;
 }
 
+let novitaModalBackdropMouseDown = null;
+
+function syncNovitaModalScrollLock() {
+  const anyOpen = Boolean(novitaFiltersOpen || novitaSimilarOpen || novitaSearchOpen);
+  document.body.classList.toggle('novita-modal-open', anyOpen);
+}
+
+window.onNovitaModalBackdropMouseDown = function(ev, modalKind) {
+  novitaModalBackdropMouseDown = (ev && ev.target === ev.currentTarget) ? modalKind : null;
+};
+
+window.onNovitaModalBackdropClick = function(ev, modalKind) {
+  if (Date.now() < ignoreBackdropClickUntil) return;
+  const matched = ev && ev.target === ev.currentTarget && novitaModalBackdropMouseDown === modalKind;
+  novitaModalBackdropMouseDown = null;
+  if (!matched) return;
+  if (modalKind === 'similar') closeNovitaSimilarPopover(false);
+  else if (modalKind === 'search') closeNovitaSearchPopover(false);
+  else if (modalKind === 'filters') setNovitaFiltersPanelOpen(false);
+};
+
 function setNovitaFiltersPanelOpen(isOpen) {
-  novitaFiltersOpen = Boolean(isOpen);
-  const panel = resultsEl ? resultsEl.querySelector('.novita-filters-collapsible') : null;
+  const nextOpen = Boolean(isOpen);
+  if (nextOpen) {
+    closeNovitaSimilarPopover(true);
+    closeNovitaSearchPopover(true);
+  }
+  novitaFiltersOpen = nextOpen;
+  const panel = resultsEl ? resultsEl.querySelector('.novita-filters-modal') : null;
   const btn = resultsEl ? resultsEl.querySelector('.novita-tool-filter') : null;
   if (panel) panel.classList.toggle('open', novitaFiltersOpen);
   if (btn) {
     btn.classList.toggle('is-open', novitaFiltersOpen);
     btn.setAttribute('aria-expanded', novitaFiltersOpen ? 'true' : 'false');
-    const chevron = btn.querySelector('.novita-filter-chevron');
-    if (chevron) chevron.textContent = novitaFiltersOpen ? '▴' : '▾';
   }
+  syncNovitaModalScrollLock();
   saveCurrentDiscoverState(novitaMediaType);
 }
 
@@ -3480,8 +3506,8 @@ function syncNovitaManualFiltersUiInPlace() {
   const filterBtn = resultsEl.querySelector('.novita-tool-filter');
   if (filterBtn) {
     filterBtn.classList.remove('has-active');
-    const labelSpan = filterBtn.querySelector('span:not(.novita-filter-chevron)');
-    if (labelSpan) labelSpan.textContent = 'Filtra';
+    const badge = filterBtn.querySelector('.novita-filter-badge');
+    if (badge) badge.remove();
   }
 }
 
@@ -3518,8 +3544,9 @@ function closeNovitaSimilarPopover(skipCancelReload = false) {
     try { novitaSimilarAbortCtrl.abort(); } catch {}
     novitaSimilarAbortCtrl = null;
   }
-  document.querySelectorAll('.novita-similar-only-popover.open').forEach(el => el.classList.remove('open'));
+  document.querySelectorAll('.novita-similar-modal.open').forEach(el => el.classList.remove('open'));
   document.querySelectorAll('.novita-tool-similar[aria-expanded="true"]').forEach(el => el.setAttribute('aria-expanded', 'false'));
+  syncNovitaModalScrollLock();
   if (!skipCancelReload) maybeReloadAfterPopoverCancel();
 }
 
@@ -3533,8 +3560,9 @@ function closeNovitaSearchPopover(skipCancelReload = false) {
     try { novitaSearchAbortCtrl.abort(); } catch {}
     novitaSearchAbortCtrl = null;
   }
-  document.querySelectorAll('.novita-search-popover.open').forEach(el => el.classList.remove('open'));
+  document.querySelectorAll('.novita-search-modal.open').forEach(el => el.classList.remove('open'));
   document.querySelectorAll('.novita-tool-search[aria-expanded="true"]').forEach(el => el.setAttribute('aria-expanded', 'false'));
+  syncNovitaModalScrollLock();
   if (!skipCancelReload) maybeReloadAfterPopoverCancel();
 }
 
@@ -3715,10 +3743,11 @@ window.toggleNovitaSimilarPopover = function(ev) {
   closeAndResetNovitaFiltersForPopover();
   if (!resultsEl) return;
   novitaSimilarOpen = true;
-  const pop = resultsEl.querySelector('.novita-similar-only-popover');
+  const pop = resultsEl.querySelector('.novita-similar-modal');
   const btn = resultsEl.querySelector('.novita-tool-similar');
   if (pop) pop.classList.add('open');
   if (btn) btn.setAttribute('aria-expanded', 'true');
+  syncNovitaModalScrollLock();
   const inp = pop ? pop.querySelector('.novita-similar-input') : null;
   if (inp) {
     inp.value = '';
@@ -3740,10 +3769,11 @@ window.toggleNovitaSearchPopover = function(ev) {
   closeAndResetNovitaFiltersForPopover();
   if (!resultsEl) return;
   novitaSearchOpen = true;
-  const pop = resultsEl.querySelector('.novita-search-popover');
+  const pop = resultsEl.querySelector('.novita-search-modal');
   const btn = resultsEl.querySelector('.novita-tool-search');
   if (pop) pop.classList.add('open');
   if (btn) btn.setAttribute('aria-expanded', 'true');
+  syncNovitaModalScrollLock();
   const inp = pop ? pop.querySelector('.novita-search-input') : null;
   if (inp) {
     inp.value = novitaDiscoverSearch && !novitaDiscoverSearch.personId ? String(novitaDiscoverSearch.query || '') : '';
@@ -3754,6 +3784,22 @@ window.toggleNovitaSearchPopover = function(ev) {
       if (inp.value) inp.select();
     }, 10);
   }
+};
+
+window.submitNovitaSearchFromModal = function() {
+  const inp = resultsEl ? resultsEl.querySelector('.novita-search-modal .novita-search-input') : null;
+  const q = String(inp ? inp.value : '').trim();
+  if (!q) {
+    if (inp) inp.focus();
+    return;
+  }
+  novitaPendingFilterResetReload = false;
+  closeNovitaSearchPopover(true);
+  clearNovitaManualFiltersState();
+  novitaActivePreset = '';
+  novitaSimilarTo = null;
+  novitaDiscoverSearch = { query: q, personId: null, personName: '', personRole: '' };
+  loadNovitaDiscoverSearch(novitaDiscoverSearch);
 };
 
 window.onNovitaSearchKeydown = function(ev, rawVal) {
@@ -3958,7 +4004,7 @@ async function loadNovitaDiscoverSearch(searchSpec) {
 
 window.onNovitaSimilarInput = function(rawVal) {
   const q = String(rawVal || '').trim();
-  const listEl = resultsEl ? resultsEl.querySelector('.novita-similar-only-popover .novita-similar-list') : null;
+  const listEl = resultsEl ? resultsEl.querySelector('.novita-similar-modal .novita-similar-list') : null;
   if (novitaSimilarSuggestTimer) {
     clearTimeout(novitaSimilarSuggestTimer);
     novitaSimilarSuggestTimer = null;
@@ -3984,7 +4030,7 @@ window.onNovitaSimilarInput = function(rawVal) {
       const resp = await fetch(`${API_ENDPOINTS.tmdbSuggest}?${params.toString()}`, { signal: ctrl.signal });
       const data = await resp.json();
       if (!novitaSimilarOpen || reqType !== novitaMediaType) return;
-      const targetList = resultsEl ? resultsEl.querySelector('.novita-similar-only-popover .novita-similar-list') : null;
+      const targetList = resultsEl ? resultsEl.querySelector('.novita-similar-modal .novita-similar-list') : null;
       if (!targetList) return;
       if (!resp.ok || !data.ok) {
         targetList.innerHTML = `<div class="novita-similar-status">${escHtml(data.error || 'Errore ricerca suggerimenti')}</div>`;
@@ -4016,7 +4062,7 @@ window.onNovitaSimilarInput = function(rawVal) {
       }).join('');
     } catch (err) {
       if (err && err.name === 'AbortError') return;
-      const targetList = resultsEl ? resultsEl.querySelector('.novita-similar-only-popover .novita-similar-list') : null;
+      const targetList = resultsEl ? resultsEl.querySelector('.novita-similar-modal .novita-similar-list') : null;
       if (targetList) targetList.innerHTML = '<div class="novita-similar-status">Errore di rete</div>';
     }
   }, 300);
@@ -4254,19 +4300,18 @@ function renderNovitaFilterBoxHtml(options = {}) {
 
   const similarActiveCls = novitaSimilarTo ? ' active' : '';
   const searchActiveCls = novitaDiscoverSearch ? ' active' : '';
-  const filterBtnLabel = activeFilterGroups > 0 ? `Filtra (${activeFilterGroups})` : 'Filtra';
   const filterOpenCls = novitaFiltersOpen ? ' is-open' : '';
   const filterActiveCls = activeFilterGroups > 0 ? ' has-active' : '';
-  const chevron = novitaFiltersOpen ? '▴' : '▾';
+  const filterBadgeHtml = activeFilterGroups > 0
+    ? `<span class="novita-filter-badge" aria-label="${activeFilterGroups} ${activeFilterGroups === 1 ? 'filtro attivo' : 'filtri attivi'}">${activeFilterGroups}</span>`
+    : '';
   const similarPlaceholder = novitaMediaType === 'tv'
     ? 'Parti da una serie TV che conosci…'
     : 'Parti da un film che conosci…';
   const searchPlaceholder = novitaMediaType === 'tv'
     ? 'Cerca per titolo, creatore/regista o attore/trice…'
     : 'Cerca per titolo, regista o attore/trice…';
-  const searchHint = novitaMediaType === 'tv'
-    ? 'Solo titolo, creatore/regista e attore/trice · Invio per cercare'
-    : 'Solo titolo, regista e attore/trice · Invio per cercare';
+  const filterModalTitle = novitaMediaType === 'tv' ? 'FILTRA SERIE TV' : 'FILTRA FILM';
 
   const discoverBarHtml = `
     <div class="novita-discover-bar">
@@ -4276,31 +4321,61 @@ function renderNovitaFilterBoxHtml(options = {}) {
       <span class="novita-bar-divider" aria-hidden="true"></span>
       <div class="novita-tools-row">
         <div class="novita-similar-wrap novita-similar-only-wrap">
-          <button type="button" class="novita-tool-btn novita-tool-similar${similarActiveCls}" aria-expanded="${novitaSimilarOpen ? 'true' : 'false'}" onclick="toggleNovitaSimilarPopover(event)">
+          <button type="button" class="novita-tool-btn novita-tool-similar${similarActiveCls}" aria-haspopup="dialog" aria-expanded="${novitaSimilarOpen ? 'true' : 'false'}" onclick="toggleNovitaSimilarPopover(event)">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z"></path><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"></path></svg>
             <span>Simili a…</span>
           </button>
-          <div class="novita-similar-popover novita-similar-only-popover${novitaSimilarOpen ? ' open' : ''}" onclick="event.stopPropagation()">
-            <input type="text" class="novita-similar-input" placeholder="${escHtml(similarPlaceholder)}" oninput="onNovitaSimilarInput(this.value)" autocomplete="off" />
-            <div class="novita-similar-list"></div>
-          </div>
         </div>
         <div class="novita-similar-wrap novita-search-wrap">
-          <button type="button" class="novita-tool-btn novita-tool-search${searchActiveCls}" aria-expanded="${novitaSearchOpen ? 'true' : 'false'}" onclick="toggleNovitaSearchPopover(event)">
+          <button type="button" class="novita-tool-btn novita-tool-search${searchActiveCls}" aria-haspopup="dialog" aria-expanded="${novitaSearchOpen ? 'true' : 'false'}" onclick="toggleNovitaSearchPopover(event)">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
             <span>Cerca</span>
           </button>
-          <div class="novita-similar-popover novita-search-popover${novitaSearchOpen ? ' open' : ''}" onclick="event.stopPropagation()">
-            <input type="text" class="novita-similar-input novita-search-input" placeholder="${escHtml(searchPlaceholder)}" oninput="onNovitaSearchInput(this.value)" onkeydown="onNovitaSearchKeydown(event, this.value)" autocomplete="off" />
-            <div class="novita-search-hint">${escHtml(searchHint)}</div>
-            <div class="novita-similar-list novita-search-list"></div>
-          </div>
         </div>
-        <button type="button" class="novita-tool-btn novita-tool-filter${filterOpenCls}${filterActiveCls}" aria-expanded="${novitaFiltersOpen ? 'true' : 'false'}" onclick="toggleNovitaFiltersPanel()">
+        <button type="button" class="novita-tool-btn novita-tool-filter${filterOpenCls}${filterActiveCls}" aria-haspopup="dialog" aria-expanded="${novitaFiltersOpen ? 'true' : 'false'}" onclick="toggleNovitaFiltersPanel()">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"></line><line x1="4" y1="12" x2="20" y2="12"></line><line x1="4" y1="18" x2="20" y2="18"></line><circle cx="9" cy="6" r="2" fill="var(--card)"></circle><circle cx="15" cy="12" r="2" fill="var(--card)"></circle><circle cx="10" cy="18" r="2" fill="var(--card)"></circle></svg>
-          <span>${escHtml(filterBtnLabel)}</span>
-          <span class="novita-filter-chevron">${chevron}</span>
+          <span>Filtra</span>
+          ${filterBadgeHtml}
         </button>
+      </div>
+    </div>
+  `;
+
+  const similarModalHtml = `
+    <div class="novita-modal-backdrop novita-similar-modal${novitaSimilarOpen ? ' open' : ''}" role="dialog" aria-modal="true" aria-label="Simili a…" onmousedown="onNovitaModalBackdropMouseDown(event, 'similar')" onclick="onNovitaModalBackdropClick(event, 'similar')">
+      <div class="novita-modal-card" onclick="event.stopPropagation()">
+        <div class="novita-modal-header">
+          <h3 class="novita-modal-title">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z"></path><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"></path></svg>
+            <span>SIMILI A…</span>
+          </h3>
+          <button type="button" class="novita-modal-close" aria-label="Chiudi" onclick="closeNovitaSimilarPopover(false)">×</button>
+        </div>
+        <div class="novita-modal-body">
+          <input type="text" class="novita-similar-input" placeholder="${escHtml(similarPlaceholder)}" oninput="onNovitaSimilarInput(this.value)" autocomplete="off" />
+          <div class="novita-similar-list"></div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const searchModalHtml = `
+    <div class="novita-modal-backdrop novita-search-modal${novitaSearchOpen ? ' open' : ''}" role="dialog" aria-modal="true" aria-label="Cerca in Sfoglia e vedi" onmousedown="onNovitaModalBackdropMouseDown(event, 'search')" onclick="onNovitaModalBackdropClick(event, 'search')">
+      <div class="novita-modal-card" onclick="event.stopPropagation()">
+        <div class="novita-modal-header">
+          <h3 class="novita-modal-title">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+            <span>CERCA IN SFOGLIA E VEDI</span>
+          </h3>
+          <button type="button" class="novita-modal-close" aria-label="Chiudi" onclick="closeNovitaSearchPopover(false)">×</button>
+        </div>
+        <div class="novita-modal-body">
+          <div class="novita-search-bar">
+            <input type="text" class="novita-similar-input novita-search-input" placeholder="${escHtml(searchPlaceholder)}" oninput="onNovitaSearchInput(this.value)" onkeydown="onNovitaSearchKeydown(event, this.value)" autocomplete="off" />
+            <button type="button" class="novita-search-submit-btn" onclick="submitNovitaSearchFromModal()">Cerca</button>
+          </div>
+          <div class="novita-similar-list novita-search-list"></div>
+        </div>
       </div>
     </div>
   `;
@@ -4416,36 +4491,47 @@ function renderNovitaFilterBoxHtml(options = {}) {
 
   return `
     ${discoverBarHtml}
-    <div class="novita-filters-collapsible${novitaFiltersOpen ? ' open' : ''}">
-      <div class="novita-filter-drawer">
-        <div class="novita-drawer-band novita-drawer-genres">
-          <div class="novita-drawer-label">GENERE</div>
-          <div class="novita-genre-rows">
-            ${genreRowsHtml}
-          </div>
+    ${similarModalHtml}
+    ${searchModalHtml}
+    <div class="novita-modal-backdrop novita-filters-modal${novitaFiltersOpen ? ' open' : ''}" role="dialog" aria-modal="true" aria-label="${escHtml(filterModalTitle)}" onmousedown="onNovitaModalBackdropMouseDown(event, 'filters')" onclick="onNovitaModalBackdropClick(event, 'filters')">
+      <div class="novita-modal-card is-filters" onclick="event.stopPropagation()">
+        <div class="novita-modal-header">
+          <h3 class="novita-modal-title">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"></line><line x1="4" y1="12" x2="20" y2="12"></line><line x1="4" y1="18" x2="20" y2="18"></line><circle cx="9" cy="6" r="2" fill="var(--surface-soft)"></circle><circle cx="15" cy="12" r="2" fill="var(--surface-soft)"></circle><circle cx="10" cy="18" r="2" fill="var(--surface-soft)"></circle></svg>
+            <span>${escHtml(filterModalTitle)}</span>
+          </h3>
+          <button type="button" class="novita-modal-close" aria-label="Chiudi" onclick="setNovitaFiltersPanelOpen(false)">×</button>
         </div>
-        <div class="novita-drawer-two-col">
-          <div class="novita-drawer-col novita-drawer-col-year">
-            <div class="novita-drawer-label">ANNO</div>
-            <div class="novita-col-rows">
-              <div class="novita-chip-row">${yearPills}</div>
-              <div class="novita-chip-row">${decadePills}</div>
-              <div class="novita-year-range-row">
-                <label class="novita-select-inline">Da
-                  <select data-novita-field="year-from" class="novita-pill-select" onchange="setNovitaYearRange()">${buildYearSelectOpts(novitaYearFrom, true)}</select>
-                </label>
-                <label class="novita-select-inline">A
-                  <select data-novita-field="year-to" class="novita-pill-select" onchange="setNovitaYearRange()">${buildYearSelectOpts(novitaYearTo, false)}</select>
-                </label>
-              </div>
+        <div class="novita-modal-body is-filters">
+          <div class="novita-drawer-band novita-drawer-genres">
+            <div class="novita-drawer-label">GENERE</div>
+            <div class="novita-genre-rows">
+              ${genreRowsHtml}
             </div>
           </div>
-          <div class="novita-drawer-col novita-drawer-col-country">
-            <div class="novita-drawer-label">PAESE</div>
-            <div class="novita-col-rows">
-              <div class="novita-chip-row">${countryRow1Pills}</div>
-              <div class="novita-chip-row">${countryRow2Pills}${extraSelectedPills}</div>
-              <div class="novita-country-more-row">${countryMoreHtml}</div>
+          <div class="novita-drawer-two-col">
+            <div class="novita-drawer-col novita-drawer-col-year">
+              <div class="novita-drawer-label">ANNO</div>
+              <div class="novita-col-rows">
+                <div class="novita-chip-row">${yearPills}</div>
+                <div class="novita-chip-row">${decadePills}</div>
+                <div class="novita-year-range-row">
+                  <label class="novita-select-inline">Da
+                    <select data-novita-field="year-from" class="novita-pill-select" onchange="setNovitaYearRange()">${buildYearSelectOpts(novitaYearFrom, true)}</select>
+                  </label>
+                  <label class="novita-select-inline">A
+                    <select data-novita-field="year-to" class="novita-pill-select" onchange="setNovitaYearRange()">${buildYearSelectOpts(novitaYearTo, false)}</select>
+                  </label>
+                </div>
+              </div>
+            </div>
+            <div class="novita-drawer-col novita-drawer-col-country">
+              <div class="novita-drawer-label">PAESE</div>
+              <div class="novita-col-rows">
+                <div class="novita-chip-row">${countryRow1Pills}</div>
+                <div class="novita-chip-row">${countryRow2Pills}${extraSelectedPills}</div>
+                <div class="novita-country-more-row">${countryMoreHtml}</div>
+              </div>
             </div>
           </div>
         </div>

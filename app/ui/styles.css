@@ -2011,31 +2011,41 @@ body.mode-discover .unified-categories-row {
   background: rgba(15, 95, 90, 0.2);
   flex-shrink: 0;
 }
+body.novita-modal-open {
+  overflow: hidden;
+}
 .novita-tools-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   flex-shrink: 0;
 }
 .novita-tool-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 10px;
+  gap: 6px;
+  height: 32px;
+  padding: 0 13px;
   border-radius: 999px;
-  border: 1px solid var(--border-light);
-  background: var(--card);
+  border: 1.5px solid var(--ink-teal-border);
+  background: var(--surface-soft);
   color: var(--ink-teal-dark);
-  font-size: 0.78rem;
-  font-weight: 700;
+  font-size: 0.8rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+  box-shadow: 0 1px 2px rgba(10, 60, 64, 0.08);
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease;
+}
+.novita-tool-btn svg {
+  flex-shrink: 0;
 }
 .novita-tool-btn:hover:not(:disabled) {
-  background: var(--surface-soft);
-  border-color: var(--ink-teal-border);
+  background: var(--bg-paper-deep);
+  border-color: var(--ink-teal);
+  box-shadow: 0 2px 6px rgba(10, 60, 64, 0.14);
 }
 .novita-tool-btn:disabled {
   opacity: 0.45;
@@ -2046,7 +2056,7 @@ body.mode-discover .unified-categories-row {
   background: var(--ink-teal);
   border-color: var(--ink-teal);
   color: #ffffff;
-  box-shadow: 0 1px 4px rgba(17, 94, 99, 0.25);
+  box-shadow: 0 2px 6px rgba(17, 94, 99, 0.28);
 }
 .novita-tool-similar.active:hover:not(:disabled),
 .novita-tool-search.active:hover:not(:disabled) {
@@ -2055,7 +2065,7 @@ body.mode-discover .unified-categories-row {
 }
 .novita-tool-filter {
   background: var(--surface-chip);
-  border-color: var(--border-mid);
+  border-color: rgba(17, 94, 99, 0.42);
   color: var(--ink-teal-dark);
 }
 .novita-tool-filter:hover:not(:disabled),
@@ -2067,59 +2077,163 @@ body.mode-discover .unified-categories-row {
   background: var(--ink-teal);
   border-color: var(--ink-teal);
   color: #ffffff;
+  box-shadow: 0 2px 6px rgba(17, 94, 99, 0.28);
 }
 .novita-tool-filter.has-active:hover:not(:disabled) {
   background: var(--ink-teal-dark);
   border-color: var(--ink-teal-dark);
 }
-.novita-filter-chevron {
-  font-size: 0.72rem;
+.novita-filter-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 800;
   line-height: 1;
+  background: var(--ink-teal);
+  color: #ffffff;
+}
+.novita-tool-filter.has-active .novita-filter-badge {
+  background: #ffffff;
+  color: var(--ink-teal);
 }
 .novita-similar-wrap {
-  position: relative;
   display: inline-flex;
 }
-.novita-similar-popover {
+/* Discover centered modals (Simili a…, Cerca, Filtra) */
+.novita-modal-backdrop {
   display: none;
-  position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  width: 310px;
-  max-width: calc(100vw - 44px);
-  background: var(--card);
-  border: 1px solid var(--border-mid);
-  border-radius: 12px;
-  box-shadow: 0 10px 26px rgba(10, 60, 64, 0.18);
-  padding: 10px;
-  z-index: 60;
+  position: fixed;
+  inset: 0;
+  z-index: 950;
+  background: rgba(2, 6, 23, 0.72);
+  backdrop-filter: blur(4px);
+  padding: 24px;
+  overflow-y: auto;
+  align-items: center;
+  justify-content: center;
 }
-.novita-similar-popover.open {
-  display: block;
+.novita-modal-backdrop.open {
+  display: flex;
+}
+.novita-modal-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 560px;
+  max-height: calc(100vh - 48px);
+  background: var(--card);
+  color: var(--text);
+  border: 1.5px solid var(--border-mid);
+  border-radius: 18px;
+  box-shadow: 0 24px 56px rgba(10, 60, 64, 0.34);
+  overflow: hidden;
+  text-align: left;
+}
+.novita-modal-card.is-filters {
+  max-width: 960px;
+}
+.novita-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  background: var(--surface-soft);
+  border-bottom: 1px solid #e5dac3;
+  flex-shrink: 0;
+}
+.novita-modal-title {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.94rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-teal-dark);
+}
+.novita-modal-close {
+  position: static;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: var(--border-light);
+  color: var(--text);
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  font-size: 1.3rem;
+  line-height: 1;
+  cursor: pointer;
+  font-weight: 700;
+  transition: background 0.14s ease;
+}
+.novita-modal-close:hover {
+  background: var(--border-mid);
+}
+.novita-modal-card.is-filters .country-more-menu {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+.novita-modal-body {
+  padding: 18px 20px 20px;
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.novita-modal-body.is-filters {
+  padding: 0;
+}
+.novita-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.novita-search-submit-btn {
+  flex: 0 0 auto;
+  height: 38px;
+  padding: 0 18px;
+  border: 1.5px solid var(--ink-teal);
+  border-radius: 10px;
+  background: var(--ink-teal);
+  color: #ffffff;
+  font-size: 0.88rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.novita-search-submit-btn:hover {
+  background: var(--ink-teal-dark);
+  border-color: var(--ink-teal-dark);
 }
 .novita-similar-input {
   width: 100%;
-  padding: 7px 11px;
-  border-radius: 8px;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
   border: 1.5px solid var(--ink-teal-border);
   background: #ffffff;
   color: var(--ink-teal-dark);
-  font-size: 0.84rem;
+  font-size: 0.9rem;
   outline: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 .novita-similar-input:focus {
   border-color: var(--ink-teal);
   box-shadow: 0 0 0 2px var(--ink-teal-soft);
 }
-.novita-search-hint {
-  margin-top: 5px;
-  padding: 0 2px;
-  font-size: 0.72rem;
-  color: var(--muted);
-  line-height: 1.3;
-}
 .novita-search-section-label {
-  padding: 4px 8px 2px;
+  padding: 6px 8px 3px;
   font-size: 0.69rem;
   font-weight: 800;
   text-transform: uppercase;
@@ -2132,12 +2246,15 @@ body.mode-discover .unified-categories-row {
   border-radius: 50%;
 }
 .novita-similar-list {
-  margin-top: 6px;
-  max-height: 280px;
+  margin-top: 10px;
+  max-height: min(46vh, 360px);
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 3px;
+}
+.novita-similar-list:empty {
+  margin-top: 0;
 }
 .novita-similar-status {
   padding: 8px 6px;
@@ -2190,23 +2307,9 @@ body.mode-discover .unified-categories-row {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.novita-filters-collapsible {
-  display: none;
-  margin-bottom: 14px;
-}
-.novita-filters-collapsible.open {
-  display: block;
-}
-.novita-filter-drawer {
-  background: var(--card);
-  border: 1px solid #dfd3bc;
-  border-radius: 16px;
-  box-shadow: 0 2px 10px rgba(14, 77, 82, 0.06);
-}
 .novita-drawer-genres {
   padding: 16px 20px;
   border-bottom: 1px solid #e5dac3;
-  border-radius: 15px 15px 0 0;
 }
 .novita-drawer-label {
   font-size: 0.72rem;
@@ -2348,8 +2451,8 @@ body.mode-discover .unified-categories-row {
 .novita-drawer-footer {
   background: #f5ecd6;
   border-top: 1px solid #e5dac3;
-  border-radius: 0 0 15px 15px;
-  padding: 12px 16px;
+  padding: 12px 18px;
+  flex-shrink: 0;
 }
 .novita-footer-bar {
   display: flex;
@@ -2700,9 +2803,14 @@ body.mode-discover .unified-categories-row {
   .novita-bar-divider {
     display: none;
   }
-  .novita-similar-popover {
-    right: auto;
-    left: 0;
+  .novita-modal-backdrop {
+    padding: 12px;
+  }
+  .novita-search-bar {
+    flex-wrap: wrap;
+  }
+  .novita-search-submit-btn {
+    width: 100%;
   }
 }
 .btn-reset-filters {
