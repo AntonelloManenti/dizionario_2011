@@ -4116,21 +4116,6 @@ body.mode-discover .source-toggle {
   margin-top: auto;
   padding-top: 6px;
 }
-.search-card-footer .unified-ratings-row {
-  margin: 0;
-}
-.search-card-dubious-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: #fef3c7;
-  border: 1px solid #f59e0b;
-  color: #92400e;
-  font-size: 0.74rem;
-  font-weight: 700;
-}
 
 /* Same-director / same-creator section in CERCA modal */
 .creator-section-header {

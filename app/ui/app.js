@@ -3610,8 +3610,9 @@ function buildSearchCardMetaHtml(f) {
 
 function getSearchCardPreviewText(f) {
   if (Array.isArray(f.reviews) && f.reviews.length > 0) {
-    const localRev = f.reviews.find(r => r && r.source === 'local' && String(r.text || '').trim());
-    if (localRev) return String(localRev.text).trim();
+    const findBySource = (src) => f.reviews.find(r => r && r.source === src && String(r.text || '').trim());
+    const preferred = findBySource('tmdb') || findBySource('omdb') || findBySource('local') || findBySource('wikipedia');
+    if (preferred) return String(preferred.text).trim();
     const anyRev = f.reviews.find(r => r && String(r.text || '').trim());
     if (anyRev) return String(anyRev.text).trim();
   }
@@ -3849,7 +3850,6 @@ function renderUnifiedResults(data, q, resetCategory = true) {
   for (const f of items) {
     const key = 'item_' + (idx++);
     currentItemsMap[key] = f;
-    const isDubious = f.local_match_status === 'dubious';
     const badges = (f.sources || []).map(renderSourceBadge).join('');
     const posterHtml = f.poster_url
       ? `<img class="unified-poster" src="${escHtml(f.poster_url)}" alt="${escHtml(f.titolo_it || '')}" loading="lazy" />`
@@ -3858,19 +3858,14 @@ function renderUnifiedResults(data, q, resetCategory = true) {
     const metaHtml = buildSearchCardMetaHtml(f);
     const previewText = getSearchCardPreviewText(f);
     const previewHtml = previewText
-      ? `<div class="novita-card-synopsis">${escHtml(previewText)}</div>`
+      ? `<div class="novita-card-synopsis"><strong>Sinossi:</strong> ${escHtml(previewText)}</div>`
       : '';
-
-    const dubiousPillHtml = isDubious
-      ? `<span class="search-card-dubious-pill" title="${escHtml(f.dubious_alert || 'Corrispondenza incerta con il database locale')}">⚠ Corrispondenza incerta</span>`
+    const footerHtml = badges
+      ? `<div class="search-card-footer">${badges}</div>`
       : '';
-
-    const ratingsHtml = renderUnifiedRatingsHtml(f.ratings);
-    const hasOmdbImdbChip = Array.isArray(f.ratings) && f.ratings.some(r => String(r.label || '').toLowerCase().includes('imdb'));
-    const imdbBadgeUnified = (!hasOmdbImdbChip && f.imdb_rating) ? formatImdbBadgeHtml(f, false) : '';
 
     cardsHtml += `
-      <article class="card unified-card novita-card${isDubious ? ' is-dubious' : ''}" data-item-key="${escHtml(key)}" onclick="openCardFromList('${key}')">
+      <article class="card unified-card novita-card" data-item-key="${escHtml(key)}" onclick="openCardFromList('${key}')">
         <div class="unified-card-layout">
           ${posterHtml}
           <div class="unified-card-main">
@@ -3879,12 +3874,7 @@ function renderUnifiedResults(data, q, resetCategory = true) {
             <div id="cardStream_${key}" onclick="event.stopPropagation()"></div>
             ${metaHtml}
             ${previewHtml}
-            <div class="search-card-footer">
-              ${badges}
-              ${ratingsHtml}
-              ${imdbBadgeUnified}
-              ${dubiousPillHtml}
-            </div>
+            ${footerHtml}
           </div>
         </div>
       </article>
