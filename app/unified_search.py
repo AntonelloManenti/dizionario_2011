@@ -16,9 +16,9 @@ import unicodedata
 import urllib.error
 import urllib.parse
 
-from app.db import search_films
+from app.db import find_films_by_directors, parse_director_names, search_films
 from app.omdb import get_omdb_quota_status, is_omdb_rate_limited, search_omdb
-from app.tmdb import search_tmdb
+from app.tmdb import get_tmdb_creator_tv_shows, get_tmdb_director_movies, search_tmdb
 from app.wiki import USER_AGENT, _http_get_json, search_web_for_ai
 
 logger = logging.getLogger(__name__)
@@ -350,6 +350,7 @@ def _build_unified_card(
             tmdb_it.get("id") if tmdb_it else (omdb_it.get("id") if omdb_it else (wiki_it.get("id") if wiki_it else ""))
         ),
         "local_id": local_it.get("id") if local_it else None,
+        "tmdb_id": tmdb_it.get("id") if tmdb_it else None,
         "local_film": local_it,
         "sources": sources,
         "source_labels": [_SOURCE_LABELS.get(s, s) for s in sources],
@@ -357,6 +358,8 @@ def _build_unified_card(
         "local_match_status": local_match_status,
         "dubious_alert": DUBIOUS_ALERT_MESSAGE if is_dubious else "",
         **merged,
+        "release_date": str(tmdb_it.get("release_date") or "") if tmdb_it else "",
+        "director_ids": list(tmdb_it.get("director_ids") or []) if tmdb_it else [],
         "stelle": local_it.get("stelle") if local_it else None,
         "recensione": str(local_it.get("recensione") or "") if local_it else "",
         "field_sources": field_sources,
@@ -1132,4 +1135,202 @@ def search_all_sources(
             "wikipedia": wiki_st,
             "web": web_st,
         },
+    }
+
+
+def _is_same_work(
+    item: dict[str, Any],
+    *,
+    exclude_tmdb_id: int | None,
+    exclude_local_id: int | None,
+    exclude_title_norm: str,
+    exclude_year: int | None,
+) -> bool:
+    if exclude_tmdb_id is not None and item.get("tmdb_id") is not None:
+        try:
+            if int(item["tmdb_id"]) == int(exclude_tmdb_id):
+                return True
+        except (ValueError, TypeError):
+            pass
+    if exclude_local_id is not None and item.get("local_id") is not None:
+        try:
+            if int(item["local_id"]) == int(exclude_local_id):
+                return True
+        except (ValueError, TypeError):
+            pass
+    if exclude_title_norm:
+        cand_norms = {
+            normalize_title(item.get("titolo_it")),
+            normalize_title(item.get("titolo_orig")),
+        } - {""}
+        if exclude_title_norm in cand_norms:
+            cy = _extract_year_int(item.get("anno"))
+            if exclude_year is None or cy is None or abs(cy - exclude_year) <= 1:
+                return True
+    return False
+
+
+def get_same_creator_works(
+    db_path: Path,
+    media_type: str,
+    api_key: str,
+    *,
+    names: list[str] | None = None,
+    person_ids: list[int] | None = None,
+    exclude_tmdb_id: int | None = None,
+    exclude_local_id: int | None = None,
+    exclude_title: str = "",
+    exclude_year: int | None = None,
+) -> dict[str, Any]:
+    """Return deduplicated filmography of the same director(s) (movie) or creator(s) (tv)."""
+    mtype = "tv" if str(media_type or "movie").strip().lower() == "tv" else "movie"
+    clean_names: list[str] = []
+    for raw in (names or []):
+        for p in parse_director_names(raw):
+            if p not in clean_names:
+                clean_names.append(p)
+    clean_pids: list[int] = []
+    for pid in (person_ids or []):
+        try:
+            v = int(pid)
+        except (ValueError, TypeError):
+            continue
+        if v > 0 and v not in clean_pids:
+            clean_pids.append(v)
+
+    ex_title_norm = normalize_title(exclude_title)
+    ex_year_int = _extract_year_int(exclude_year)
+
+    if mtype == "tv":
+        if not clean_pids or not (api_key or "").strip() or not is_network_online():
+            return {"ok": True, "media_type": "tv", "heading_names": clean_names, "total": 0, "items": []}
+        tv_items = get_tmdb_creator_tv_shows(clean_pids, api_key, exclude_tv_id=exclude_tmdb_id)
+        filtered = [
+            it for it in tv_items
+            if not _is_same_work(
+                it,
+                exclude_tmdb_id=exclude_tmdb_id,
+                exclude_local_id=None,
+                exclude_title_norm=ex_title_norm,
+                exclude_year=ex_year_int,
+            )
+        ]
+        filtered.sort(
+            key=lambda x: (
+                1 if _extract_year_int(x.get("anno")) is not None else 0,
+                _extract_year_int(x.get("anno")) or 0,
+                int(x.get("tmdb_vote_count") or 0),
+            ),
+            reverse=True,
+        )
+        return {
+            "ok": True,
+            "media_type": "tv",
+            "heading_names": clean_names,
+            "total": len(filtered),
+            "items": filtered,
+        }
+
+    # Movie: combine local Mereghetti DB (read-only) + TMDB /person/{id}/movie_credits (Director only)
+    if not clean_names and not clean_pids:
+        return {"ok": True, "media_type": "movie", "heading_names": [], "total": 0, "items": []}
+
+    local_rows = find_films_by_directors(db_path, clean_names, readonly=True) if clean_names else []
+    tmdb_movies: list[dict[str, Any]] = []
+    if (api_key or "").strip() and is_network_online():
+        tmdb_movies = get_tmdb_director_movies(clean_pids, clean_names, api_key)
+
+    merged: list[dict[str, Any]] = []
+    for row in local_rows:
+        item = {
+            "local_id": row.get("id"),
+            "tmdb_id": None,
+            "media_type": "movie",
+            "titolo_it": str(row.get("titolo_it") or "(Senza titolo)").strip(),
+            "titolo_orig": str(row.get("titolo_orig") or "").strip(),
+            "anno": _extract_year_int(row.get("anno")),
+            "stelle": row.get("stelle"),
+            "tmdb_vote": None,
+            "tmdb_vote_count": 0,
+            "poster_url": "",
+            "sources": ["local"],
+        }
+        if _is_same_work(
+            item,
+            exclude_tmdb_id=exclude_tmdb_id,
+            exclude_local_id=exclude_local_id,
+            exclude_title_norm=ex_title_norm,
+            exclude_year=ex_year_int,
+        ):
+            continue
+        merged.append(item)
+
+    for tm in tmdb_movies:
+        if _is_same_work(
+            tm,
+            exclude_tmdb_id=exclude_tmdb_id,
+            exclude_local_id=exclude_local_id,
+            exclude_title_norm=ex_title_norm,
+            exclude_year=ex_year_int,
+        ):
+            continue
+        # Try matching an existing local entry by normalized title + year ±1
+        tm_year = _extract_year_int(tm.get("anno"))
+        best_match: dict[str, Any] | None = None
+        best_sim = 0.0
+        for loc in merged:
+            if loc.get("tmdb_id") is not None:
+                continue
+            sim = _best_title_similarity(loc, tm)
+            if sim < 0.88:
+                continue
+            loc_year = _extract_year_int(loc.get("anno"))
+            if loc_year is not None and tm_year is not None and abs(loc_year - tm_year) > 1:
+                continue
+            if sim > best_sim:
+                best_sim = sim
+                best_match = loc
+
+        if best_match is not None:
+            best_match["tmdb_id"] = tm.get("tmdb_id")
+            if tm.get("poster_url"):
+                best_match["poster_url"] = tm["poster_url"]
+            if tm.get("tmdb_vote") is not None:
+                best_match["tmdb_vote"] = tm["tmdb_vote"]
+                best_match["tmdb_vote_count"] = tm.get("tmdb_vote_count") or 0
+            if not best_match.get("anno") and tm_year is not None:
+                best_match["anno"] = tm_year
+            if "tmdb" not in best_match["sources"]:
+                best_match["sources"].append("tmdb")
+        else:
+            merged.append({
+                "local_id": None,
+                "tmdb_id": tm.get("tmdb_id"),
+                "media_type": "movie",
+                "titolo_it": tm.get("titolo_it") or "(Senza titolo)",
+                "titolo_orig": tm.get("titolo_orig") or "",
+                "anno": tm_year,
+                "stelle": None,
+                "tmdb_vote": tm.get("tmdb_vote"),
+                "tmdb_vote_count": int(tm.get("tmdb_vote_count") or 0),
+                "poster_url": tm.get("poster_url") or "",
+                "sources": ["tmdb"],
+            })
+
+    # Sort by year descending (no year at bottom), then local presence, then vote count
+    merged.sort(
+        key=lambda x: (
+            1 if _extract_year_int(x.get("anno")) is not None else 0,
+            _extract_year_int(x.get("anno")) or 0,
+            1 if x.get("local_id") is not None else 0,
+            int(x.get("tmdb_vote_count") or 0),
+        ),
+        reverse=True,
+    )
+    return {
+        "ok": True,
+        "media_type": "movie",
+        "heading_names": clean_names,
+        "total": len(merged),
+        "items": merged,
     }

@@ -184,6 +184,20 @@ def _normalize_tmdb_movie(movie: dict[str, Any]) -> dict[str, Any]:
     cast = credits.get("cast") or []
 
     directors = [c.get("name", "").strip() for c in crew if c.get("job") == "Director" and c.get("name")]
+    director_objs: list[dict[str, Any]] = []
+    seen_dir_ids: set[int] = set()
+    for c in crew:
+        if c.get("job") != "Director":
+            continue
+        d_name = str(c.get("name") or "").strip()
+        d_id = c.get("id")
+        try:
+            d_id_int = int(d_id)
+        except (ValueError, TypeError):
+            d_id_int = 0
+        if d_name and d_id_int > 0 and d_id_int not in seen_dir_ids:
+            seen_dir_ids.add(d_id_int)
+            director_objs.append({"id": d_id_int, "name": d_name})
     cast_names = [c.get("name", "").strip() for c in cast[:12] if c.get("name")]
     countries = [c.get("name", "").strip() for c in (movie.get("production_countries") or []) if c.get("name")]
     countries = [c.get("name", "").strip() for c in (movie.get("production_countries") or []) if c.get("name")]
@@ -207,12 +221,14 @@ def _normalize_tmdb_movie(movie: dict[str, Any]) -> dict[str, Any]:
         "titolo_orig": movie.get("original_title") or "",
         "original_language": orig_lang,
         "anno": _extract_year(movie.get("release_date")),
+        "release_date": str(movie.get("release_date") or "").strip(),
         "durata_min": movie.get("runtime") or None,
         "paese": ", ".join(countries),
         "origin_country_codes": country_codes,
         "generi": ", ".join(genres),
         "genre_ids": genre_ids,
         "regista": ", ".join(dict.fromkeys(directors)),
+        "director_ids": director_objs,
         "cast": ", ".join(dict.fromkeys(cast_names)),
         "recensione": (movie.get("overview") or "").strip(),
         "tmdb_vote": tmdb_vote,
@@ -841,6 +857,19 @@ def _normalize_tmdb_tv(show: dict[str, Any]) -> dict[str, Any]:
     cast = credits.get("cast") or []
 
     creators = [c.get("name", "").strip() for c in (show.get("created_by") or []) if c.get("name")]
+    creator_objs: list[dict[str, Any]] = []
+    seen_cr_ids: set[int] = set()
+    for c in (show.get("created_by") or []):
+        if not isinstance(c, dict):
+            continue
+        c_name = str(c.get("name") or "").strip()
+        try:
+            c_id_int = int(c.get("id"))
+        except (ValueError, TypeError):
+            c_id_int = 0
+        if c_name and c_id_int > 0 and c_id_int not in seen_cr_ids:
+            seen_cr_ids.add(c_id_int)
+            creator_objs.append({"id": c_id_int, "name": c_name})
     cast_names = [c.get("name", "").strip() for c in cast[:12] if c.get("name")]
     countries = [c.get("name", "").strip() for c in (show.get("production_countries") or []) if c.get("name")]
     country_codes = [
@@ -895,6 +924,7 @@ def _normalize_tmdb_tv(show: dict[str, Any]) -> dict[str, Any]:
         "generi": ", ".join(genres),
         "genre_ids": genre_ids,
         "regista": ", ".join(dict.fromkeys(creators)),
+        "creator_ids": creator_objs,
         "cast": ", ".join(dict.fromkeys(cast_names)),
         "recensione": (show.get("overview") or "").strip(),
         "tmdb_vote": tmdb_vote,
@@ -2716,3 +2746,269 @@ def get_tmdb_watch_providers_catalog(
             "it_providers": [],
             "foreign_providers": [],
         }
+
+
+_CREATOR_WORKS_CACHE_TTL_SEC = 1800.0
+_CREATOR_WORKS_CACHE: dict[tuple[Any, ...], tuple[float, list[dict[str, Any]]]] = {}
+_CREATOR_WORKS_CACHE_LOCK = threading.Lock()
+
+
+def _resolve_tmdb_person_id_by_name(name: str, api_key: str) -> tuple[int, str] | None:
+    q = str(name or "").strip()
+    if not q or not api_key:
+        return None
+    try:
+        data = _tmdb_get("/search/person", api_key, {"query": q, "include_adult": "false", "page": 1})
+    except Exception:
+        return None
+    results = [p for p in (data.get("results") or []) if isinstance(p, dict) and p.get("id")]
+    if not results:
+        return None
+    q_low = q.lower()
+    # Prefer exact name match + Directing department
+    results.sort(
+        key=lambda p: (
+            0 if str(p.get("name") or "").strip().lower() == q_low else 1,
+            0 if str(p.get("known_for_department") or "").strip().lower() == "directing" else 1,
+            -float(p.get("popularity") or 0.0),
+        )
+    )
+    best = results[0]
+    try:
+        return int(best["id"]), str(best.get("name") or q).strip()
+    except (ValueError, TypeError):
+        return None
+
+
+def get_tmdb_director_movies(
+    director_ids: list[int] | None,
+    director_names: list[str] | None,
+    api_key: str,
+) -> list[dict[str, Any]]:
+    """Fetch TMDB movies strictly directed (job == 'Director') by up to 3 directors, with TTL cache."""
+    key = (api_key or "").strip()
+    if not key:
+        return []
+
+    resolved_ids: list[int] = []
+    for pid in (director_ids or []):
+        try:
+            pid_int = int(pid)
+        except (ValueError, TypeError):
+            continue
+        if pid_int > 0 and pid_int not in resolved_ids:
+            resolved_ids.append(pid_int)
+        if len(resolved_ids) >= 3:
+            break
+
+    if not resolved_ids and director_names:
+        for name in (director_names or [])[:3]:
+            found = _resolve_tmdb_person_id_by_name(name, key)
+            if found and found[0] not in resolved_ids:
+                resolved_ids.append(found[0])
+
+    if not resolved_ids:
+        return []
+
+    cache_key = ("movie", tuple(sorted(resolved_ids)))
+    now = time.monotonic()
+    with _CREATOR_WORKS_CACHE_LOCK:
+        cached = _CREATOR_WORKS_CACHE.get(cache_key)
+        if cached and (now - cached[0]) < _CREATOR_WORKS_CACHE_TTL_SEC:
+            return [dict(x) for x in cached[1]]
+
+    def _fetch_one(pid: int) -> list[dict[str, Any]]:
+        try:
+            data = _tmdb_get(f"/person/{pid}/movie_credits", key)
+        except Exception:
+            return []
+        return [
+            m for m in (data.get("crew") or [])
+            if isinstance(m, dict) and m.get("job") == "Director" and m.get("id")
+        ]
+
+    raw_movies: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=min(3, len(resolved_ids))) as pool:
+        for batch in pool.map(_fetch_one, resolved_ids):
+            raw_movies.extend(batch)
+
+    seen: set[int] = set()
+    out: list[dict[str, Any]] = []
+    for stub in raw_movies:
+        try:
+            mid = int(stub["id"])
+        except (ValueError, TypeError):
+            continue
+        if mid <= 0 or mid in seen:
+            continue
+        seen.add(mid)
+        title_it = str(stub.get("title") or stub.get("original_title") or "").strip()
+        if not title_it:
+            continue
+        title_orig = str(stub.get("original_title") or "").strip()
+        rel_date = str(stub.get("release_date") or "").strip()
+        vote_avg = stub.get("vote_average")
+        vote_cnt = int(stub.get("vote_count") or 0)
+        tmdb_vote = round(float(vote_avg), 1) if (vote_avg and vote_cnt > 0) else None
+        poster_path = str(stub.get("poster_path") or "").strip()
+        out.append(
+            {
+                "tmdb_id": mid,
+                "media_type": "movie",
+                "titolo_it": title_it,
+                "titolo_orig": title_orig,
+                "anno": _extract_year(rel_date),
+                "release_date": rel_date,
+                "tmdb_vote": tmdb_vote,
+                "tmdb_vote_count": vote_cnt,
+                "poster_url": f"https://image.tmdb.org/t/p/w185{poster_path}" if poster_path else "",
+            }
+        )
+
+    with _CREATOR_WORKS_CACHE_LOCK:
+        _CREATOR_WORKS_CACHE[cache_key] = (time.monotonic(), [dict(x) for x in out])
+    return out
+
+
+def get_tmdb_creator_tv_shows(
+    creator_ids: list[int] | None,
+    api_key: str,
+    *,
+    exclude_tv_id: int | None = None,
+) -> list[dict[str, Any]]:
+    """Fetch TMDB TV shows genuinely created by `creator_ids` without false positives, with TTL cache.
+
+    Step 1: Take all crew entries with job/department == 'Creator' from /person/{id}/tv_credits.
+    Step 2: If a creator has fewer than 6 direct 'Creator' credits, verify up to 10 top
+            Executive Producer / Writer candidates against cached /tv/{id} `created_by`.
+    """
+    key = (api_key or "").strip()
+    if not key:
+        return []
+
+    resolved_ids: list[int] = []
+    for pid in (creator_ids or []):
+        try:
+            pid_int = int(pid)
+        except (ValueError, TypeError):
+            continue
+        if pid_int > 0 and pid_int not in resolved_ids:
+            resolved_ids.append(pid_int)
+        if len(resolved_ids) >= 3:
+            break
+
+    if not resolved_ids:
+        return []
+
+    cache_key = ("tv", tuple(sorted(resolved_ids)))
+    now = time.monotonic()
+    with _CREATOR_WORKS_CACHE_LOCK:
+        cached = _CREATOR_WORKS_CACHE.get(cache_key)
+        if cached and (now - cached[0]) < _CREATOR_WORKS_CACHE_TTL_SEC:
+            return [
+                dict(x) for x in cached[1]
+                if exclude_tv_id is None or int(x.get("tmdb_id") or 0) != int(exclude_tv_id)
+            ]
+
+    creator_id_set = set(resolved_ids)
+    direct_by_id: dict[int, dict[str, Any]] = {}
+    verify_candidates: dict[int, dict[str, Any]] = {}
+
+    def _fetch_credits(pid: int) -> list[dict[str, Any]]:
+        try:
+            data = _tmdb_get(f"/person/{pid}/tv_credits", key)
+        except Exception:
+            return []
+        return [s for s in (data.get("crew") or []) if isinstance(s, dict) and s.get("id")]
+
+    with ThreadPoolExecutor(max_workers=min(3, len(resolved_ids))) as pool:
+        per_creator_crew = list(pool.map(_fetch_credits, resolved_ids))
+
+    for crew_list in per_creator_crew:
+        direct_for_creator = 0
+        ep_writer_for_creator: list[dict[str, Any]] = []
+        for s in crew_list:
+            try:
+                sid = int(s["id"])
+            except (ValueError, TypeError):
+                continue
+            if sid <= 0:
+                continue
+            job = str(s.get("job") or "").strip().lower()
+            dept = str(s.get("department") or "").strip().lower()
+            if job == "creator" or dept == "creator":
+                direct_by_id[sid] = s
+                direct_for_creator += 1
+            elif job in ("executive producer", "writer", "showrunner", "screenplay", "teleplay"):
+                ep_writer_for_creator.append(s)
+
+        if direct_for_creator < 6 and ep_writer_for_creator:
+            ep_writer_for_creator.sort(
+                key=lambda x: (int(x.get("vote_count") or 0), float(x.get("popularity") or 0.0)),
+                reverse=True,
+            )
+            added = 0
+            for cand in ep_writer_for_creator:
+                try:
+                    cid = int(cand["id"])
+                except (ValueError, TypeError):
+                    continue
+                if cid in direct_by_id or cid in verify_candidates:
+                    continue
+                if exclude_tv_id is not None and cid == int(exclude_tv_id):
+                    continue
+                verify_candidates[cid] = cand
+                added += 1
+                if added >= 10:
+                    break
+
+    # Step 2: Verify candidate shows via cached get_tmdb_tv_detail -> creator_ids
+    if verify_candidates:
+        def _is_created_by_target(sid: int) -> bool:
+            try:
+                det = get_tmdb_tv_detail(sid, key)
+            except Exception:
+                return False
+            cids = {int(c["id"]) for c in (det.get("creator_ids") or []) if isinstance(c, dict) and c.get("id")}
+            return bool(cids & creator_id_set)
+
+        cand_ids = list(verify_candidates.keys())[:12]
+        with ThreadPoolExecutor(max_workers=min(4, len(cand_ids))) as pool:
+            flags = list(pool.map(_is_created_by_target, cand_ids))
+        for sid, ok in zip(cand_ids, flags):
+            if ok:
+                direct_by_id[sid] = verify_candidates[sid]
+
+    out: list[dict[str, Any]] = []
+    for sid, stub in direct_by_id.items():
+        title_it = str(stub.get("name") or stub.get("original_name") or "").strip()
+        if not title_it:
+            continue
+        title_orig = str(stub.get("original_name") or "").strip()
+        first_air = str(stub.get("first_air_date") or "").strip()
+        vote_avg = stub.get("vote_average")
+        vote_cnt = int(stub.get("vote_count") or 0)
+        tmdb_vote = round(float(vote_avg), 1) if (vote_avg and vote_cnt > 0) else None
+        poster_path = str(stub.get("poster_path") or "").strip()
+        out.append(
+            {
+                "tmdb_id": sid,
+                "media_type": "tv",
+                "titolo_it": title_it,
+                "titolo_orig": title_orig,
+                "anno": _extract_year(first_air),
+                "release_date": first_air,
+                "tmdb_vote": tmdb_vote,
+                "tmdb_vote_count": vote_cnt,
+                "poster_url": f"https://image.tmdb.org/t/p/w185{poster_path}" if poster_path else "",
+                "sources": ["tmdb"],
+            }
+        )
+
+    with _CREATOR_WORKS_CACHE_LOCK:
+        _CREATOR_WORKS_CACHE[cache_key] = (time.monotonic(), [dict(x) for x in out])
+
+    return [
+        x for x in out
+        if exclude_tv_id is None or int(x.get("tmdb_id") or 0) != int(exclude_tv_id)
+    ]

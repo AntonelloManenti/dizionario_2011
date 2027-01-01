@@ -16,7 +16,7 @@
 - `app/updater.py` — auto-update da GitHub Releases (`latest.json`, SHA-256, preserva DB).
 - `app/ui/index.html`, `app/ui/styles.css`, `app/ui/app.js`, `app/ui/riso-bg.jpg`, `app/ui/export-watermark.png`, `app/ui/AmaticSC-Bold.ttf` — UI unificata, font, sfondo risograph e filigrana esportazioni PDF/DOCX.
 - `assets/icon.png`, `assets/icon.ico`, `assets/icon.icns`, `assets/icon-beta.png`, `assets/icon-beta.ico` — icone stabile e Beta (`β`) di `Mestolo 2011`.
-- `tests/test_db.py`, `tests/test_wiki.py`, `tests/test_updater.py`, `tests/test_tmdb.py`, `tests/test_tv_sources.py`, `tests/test_omdb.py`, `tests/test_exporter.py`, `tests/test_imdb.py`, `tests/test_streaming.py`, `tests/test_unified_search.py`, `tests/test_api_routes.py` — test unitari leggeri.
+- `tests/test_db.py`, `tests/test_wiki.py`, `tests/test_updater.py`, `tests/test_tmdb.py`, `tests/test_tv_sources.py`, `tests/test_omdb.py`, `tests/test_exporter.py`, `tests/test_imdb.py`, `tests/test_streaming.py`, `tests/test_unified_search.py`, `tests/test_same_creator.py`, `tests/test_api_routes.py` — test unitari leggeri.
 - `.github/workflows/build.yml` — build parallele Windows x64 (`.exe`) e macOS arm64 (`.dmg`).
 - `requirements.txt` — dipendenze runtime (`pywebview`, `certifi`, `openpyxl`, `fpdf2`, `python-docx`).
 - `data/db/mereghetti_full.db` — DB SQLite finale (`films` + `films_fts`), committato **solo al primo push**, mai sovrascritto lato utente.

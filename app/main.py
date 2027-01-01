@@ -72,6 +72,7 @@ from app.tmdb import (
 )
 from app.tv_sources import list_tv_sources, normalize_tv_record, search_tv_sources
 from app.unified_search import (
+    get_same_creator_works,
     is_network_online,
     run_web_search_cached,
     search_all_sources,
@@ -573,15 +574,16 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         q_title = str(film.get("titolo_it") or film.get("titolo_orig") or "").strip()
                         if q_title:
                             try:
-                                loc_res = search_films(
-                                    ctx.db_path,
-                                    query=q_title,
-                                    year_min=film.get("anno"),
-                                    year_max=film.get("anno"),
-                                    fields=["titolo_it", "titolo_orig"],
-                                )
+                                loc_params: dict[str, Any] = {
+                                    "q": q_title,
+                                    "fields": ["titolo_it", "titolo_orig"],
+                                }
+                                if film.get("anno"):
+                                    loc_params["year_min"] = int(film["anno"]) - 1
+                                    loc_params["year_max"] = int(film["anno"]) + 1
+                                loc_groups = search_films(ctx.db_path, loc_params, readonly=True)
                                 loc_items = [
-                                    it for g in (loc_res.get("groups") or []) for it in (g.get("items") or [])
+                                    it for g in (loc_groups or []) for it in (g.get("items") or [])
                                 ]
                                 norm_it = q_title.lower().strip()
                                 norm_orig = str(film.get("titolo_orig") or "").lower().strip()
@@ -600,6 +602,53 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json({"ok": True, "film": film})
                 except Exception as exc:
                     self._send_json({"ok": False, "error": str(exc)}, 502)
+                return
+
+            if path == "/api/film":
+                qs = urllib.parse.parse_qs(parsed.query)
+                raw_id = (qs.get("id") or [""])[0]
+                if not raw_id.isdigit():
+                    self._send_json({"ok": False, "error": "ID film locale non valido."}, 400)
+                    return
+                try:
+                    film = get_film_by_id(ctx.db_path, int(raw_id))
+                    if not film:
+                        self._send_json({"ok": False, "error": "Film non trovato nel database locale."}, 404)
+                        return
+                    enriched = enrich_films_with_imdb([film])[0]
+                    self._send_json({"ok": True, "film": enriched})
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, 500)
+                return
+
+            if path == "/api/dictionary/same-creator":
+                qs = urllib.parse.parse_qs(parsed.query)
+                mtype = str((qs.get("media_type") or ["movie"])[0]).strip().lower()
+                raw_names = (qs.get("names") or [""])[0]
+                raw_pids = (qs.get("person_ids") or [""])[0]
+                ex_tmdb = (qs.get("exclude_tmdb_id") or [""])[0].strip()
+                ex_local = (qs.get("exclude_local_id") or [""])[0].strip()
+                ex_title = (qs.get("exclude_title") or [""])[0].strip()
+                ex_year = (qs.get("exclude_year") or [""])[0].strip()
+
+                names_list = [n.strip() for n in raw_names.split("|") if n.strip()]
+                pids_list = [int(p) for p in raw_pids.split(",") if p.strip().isdigit()]
+                settings = load_settings(ctx.settings_path)
+                try:
+                    res = get_same_creator_works(
+                        ctx.db_path,
+                        mtype,
+                        settings.get("tmdb_api_key", ""),
+                        names=names_list,
+                        person_ids=pids_list,
+                        exclude_tmdb_id=int(ex_tmdb) if ex_tmdb.isdigit() else None,
+                        exclude_local_id=int(ex_local) if ex_local.isdigit() else None,
+                        exclude_title=ex_title,
+                        exclude_year=int(ex_year) if ex_year.isdigit() else None,
+                    )
+                    self._send_json(res, 200)
+                except Exception as exc:
+                    self._send_json({"ok": False, "items": [], "error": str(exc)}, 500)
                 return
 
             self._send_json({"error": "Endpoint non trovato", "path": path}, 404)

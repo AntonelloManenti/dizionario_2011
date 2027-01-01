@@ -41,6 +41,8 @@ class TestApiRoutesContract(unittest.TestCase):
         self.assertIn("/api/tmdb/search", get_routes)
         self.assertIn("/api/tmdb/suggest", get_routes)
         self.assertIn("/api/tmdb/discover-search", get_routes)
+        self.assertIn("/api/dictionary/same-creator", get_routes)
+        self.assertIn("/api/film", get_routes)
         self.assertIn("/api/omdb/search", get_routes)
 
         missing = sorted(js_routes - all_backend)

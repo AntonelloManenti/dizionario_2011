@@ -15,6 +15,8 @@ const API_ENDPOINTS = Object.freeze({
   tmdbTv: '/api/tmdb/tv',
   tmdbTvSummaries: '/api/tmdb/tv-summaries',
   tmdbMovieSummaries: '/api/tmdb/movie-summaries',
+  localFilm: '/api/film',
+  dictionarySameCreator: '/api/dictionary/same-creator',
   omdbSearch: '/api/omdb/search',
   imdbSearch: '/api/imdb/search',
   streamingSources: '/api/streaming/sources',
@@ -2408,6 +2410,63 @@ window.toggleUnifiedSortDir = function() {
   if (lastUnifiedData) renderUnifiedResults(lastUnifiedData, lastUnifiedQuery, false);
 };
 
+function buildSearchCardMetaHtml(f) {
+  const isTv = String(f.media_type || mediaType) === 'tv';
+  const rows = [];
+  if (isTv) {
+    if (f.last_episode_air_date) {
+      rows.push(`<div class="novita-card-meta-row"><strong>Ultimo episodio:</strong> ${escHtml(formatDateItalianLong(f.last_episode_air_date))}</div>`);
+    } else if (f.release_date) {
+      rows.push(`<div class="novita-card-meta-row"><strong>Data di uscita:</strong> ${escHtml(formatDateItalianLong(f.release_date))}</div>`);
+    } else if (f.anno) {
+      rows.push(`<div class="novita-card-meta-row"><strong>Data di uscita:</strong> ${escHtml(String(f.anno))}</div>`);
+    }
+    if (f.generi) {
+      rows.push(`<div class="novita-card-meta-row"><strong>Genere:</strong> ${escHtml(f.generi)}</div>`);
+    }
+    const durTxt = formatRuntimeMinutes(f.durata_min);
+    if (durTxt) {
+      rows.push(`<div class="novita-card-meta-row"><strong>Durata:</strong> ${escHtml(durTxt)}</div>`);
+    }
+    if (f.paese) {
+      rows.push(`<div class="novita-card-meta-row"><strong>Paese di produzione:</strong> ${escHtml(f.paese)}</div>`);
+    }
+  } else {
+    if (f.release_date) {
+      rows.push(`<div class="novita-card-meta-row"><strong>Data di uscita:</strong> ${escHtml(formatDateItalianLong(f.release_date))}</div>`);
+    } else if (f.anno) {
+      rows.push(`<div class="novita-card-meta-row"><strong>Data di uscita:</strong> ${escHtml(String(f.anno))}</div>`);
+    }
+    if (f.generi) {
+      rows.push(`<div class="novita-card-meta-row"><strong>Genere:</strong> ${escHtml(f.generi)}</div>`);
+    }
+    if (f.regista) {
+      rows.push(`<div class="novita-card-meta-row"><strong>Regia:</strong> ${escHtml(f.regista)}</div>`);
+    }
+    const durTxt = formatRuntimeMinutes(f.durata_min);
+    if (durTxt) {
+      rows.push(`<div class="novita-card-meta-row"><strong>Durata:</strong> ${escHtml(durTxt)}</div>`);
+    }
+    if (f.paese) {
+      rows.push(`<div class="novita-card-meta-row"><strong>Paese di produzione:</strong> ${escHtml(f.paese)}</div>`);
+    }
+  }
+  const seasonsBadge = isTv ? renderCardSeasonsBadgeHtml(f) : '';
+  const metaHtml = rows.length ? `<div class="novita-card-meta-list">${rows.join('')}</div>` : '';
+  const seasonsHtml = seasonsBadge ? `<div class="novita-card-seasons-row">${seasonsBadge}</div>` : '';
+  return metaHtml + seasonsHtml;
+}
+
+function getSearchCardPreviewText(f) {
+  if (Array.isArray(f.reviews) && f.reviews.length > 0) {
+    const localRev = f.reviews.find(r => r && r.source === 'local' && String(r.text || '').trim());
+    if (localRev) return String(localRev.text).trim();
+    const anyRev = f.reviews.find(r => r && String(r.text || '').trim());
+    if (anyRev) return String(anyRev.text).trim();
+  }
+  return String(f.recensione || f.extract || '').trim();
+}
+
 function renderUnifiedResults(data, q, resetCategory = true) {
   if (resetCategory) {
     activeUnifiedCategory = 'all';
@@ -2418,6 +2477,7 @@ function renderUnifiedResults(data, q, resetCategory = true) {
 
   const allItems = Array.isArray(data.items) ? data.items : [];
   const st = data.sources_status || {};
+  const isTvSearch = mediaType === 'tv';
   if (typeof data.offline === 'boolean' && data.offline !== isOffline) {
     isOffline = data.offline;
     syncSourceButtonsAndFilters();
@@ -2453,7 +2513,7 @@ function renderUnifiedResults(data, q, resetCategory = true) {
     }
   }
 
-  // Combine Filtra sezione AND Filtra fonte locally, then apply Ordina per
+  // Combine SEZIONE and FONTE filters locally, then apply ORDINA PER
   const filteredItems = allItems.filter(f => {
     const catOk = (activeUnifiedCategory === 'all')
       || (Array.isArray(f.match_categories) && f.match_categories.includes(activeUnifiedCategory));
@@ -2463,39 +2523,47 @@ function renderUnifiedResults(data, q, resetCategory = true) {
   });
   const items = sortUnifiedItems(filteredItems, activeUnifiedSortField, activeUnifiedSortDir);
 
-  const statusChips = UNIFIED_SOURCE_ORDER
-    .filter(key => key !== 'wikipedia' && key !== 'imdb')
-    .map(key => {
-      const s = st[key];
-      if (!s || !s.active) return '';
-      const countTxt = s.error ? 'errore' : String(s.count ?? 0);
-      const titleAttr = s.error ? ` title="${escHtml(s.error)}"` : '';
-      return `<span class="unified-rating-chip" style="padding:2px 8px;font-size:0.76rem;"${titleAttr}>${renderSourceBadge(key)} <span>${escHtml(countTxt)}</span></span>`;
-    }).filter(Boolean).join('');
+  const catLabelFor = (cat) => {
+    if (cat === 'regista' && isTvSearch) return 'Creatori';
+    return UNIFIED_CATEGORY_LABELS[cat] || cat;
+  };
 
-  const catPillsHtml = allItems.length > 0
-    ? [
-        `<button type="button" class="unified-cat-pill${activeUnifiedCategory === 'all' ? ' active' : ''}" onclick="setUnifiedCategory('all')">Tutte <span class="unified-cat-count">${allItems.length}</span></button>`,
-        ...UNIFIED_CATEGORY_ORDER
-          .filter(cat => (catCounts[cat] || 0) > 0)
-          .map(cat => `<button type="button" class="unified-cat-pill${activeUnifiedCategory === cat ? ' active' : ''}" onclick="setUnifiedCategory('${cat}')">${escHtml(UNIFIED_CATEGORY_LABELS[cat])} <span class="unified-cat-count">${catCounts[cat]}</span></button>`),
-      ].join('')
-    : '';
+  const catPillsHtml = [
+    `<button type="button" class="search-pill${activeUnifiedCategory === 'all' ? ' active' : ''}" onclick="setUnifiedCategory('all')">Tutte <span class="search-pill-count">${allItems.length}</span></button>`,
+    ...UNIFIED_CATEGORY_ORDER
+      .filter(cat => (catCounts[cat] || 0) > 0)
+      .map(cat => `<button type="button" class="search-pill${activeUnifiedCategory === cat ? ' active' : ''}" onclick="setUnifiedCategory('${cat}')">${escHtml(catLabelFor(cat))} <span class="search-pill-count">${catCounts[cat]}</span></button>`),
+  ].join('');
 
-  const activePrimarySourcesCount = UNIFIED_SOURCE_ORDER
-    .filter(sKey => sKey !== 'web' && sKey !== 'wikipedia' && sKey !== 'imdb' && (srcCounts[sKey] || 0) > 0)
-    .length;
-  const srcPillsHtml = (allItems.length > 0 && activePrimarySourcesCount >= 2)
-    ? [
-        `<button type="button" class="unified-cat-pill${activeUnifiedSourceFilter === 'all' ? ' active' : ''}" onclick="setUnifiedSourceFilter('all')">Tutte <span class="unified-cat-count">${allItems.length}</span></button>`,
-        ...UNIFIED_SOURCE_ORDER
-          .filter(sKey => sKey !== 'web' && sKey !== 'wikipedia' && sKey !== 'imdb' && (srcCounts[sKey] || 0) > 0)
-          .map(sKey => {
-            const lbl = (SOURCE_BADGE_MAP[sKey] ? SOURCE_BADGE_MAP[sKey].label : sKey);
-            return `<button type="button" class="unified-cat-pill${activeUnifiedSourceFilter === sKey ? ' active' : ''}" onclick="setUnifiedSourceFilter('${sKey}')">${escHtml(lbl)} <span class="unified-cat-count">${srcCounts[sKey]}</span></button>`;
-          }),
-      ].join('')
-    : '';
+  // Determine active primary sources to show in FONTE band (including 0-result or errored sources without redundant row)
+  const primarySourcesToShow = UNIFIED_SOURCE_ORDER.filter(sKey => {
+    if (sKey === 'web' || sKey === 'wikipedia' || sKey === 'imdb') return false;
+    if (isTvSearch && (sKey === 'local' || sKey === 'omdb')) return false;
+    const sInfo = st[sKey];
+    return Boolean((sInfo && sInfo.active) || (srcCounts[sKey] || 0) > 0);
+  });
+
+  const srcPillsHtml = [
+    `<button type="button" class="search-pill${activeUnifiedSourceFilter === 'all' ? ' active' : ''}" onclick="setUnifiedSourceFilter('all')">Tutte <span class="search-pill-count">${allItems.length}</span></button>`,
+    ...primarySourcesToShow.map(sKey => {
+      const lbl = SOURCE_BADGE_MAP[sKey] ? SOURCE_BADGE_MAP[sKey].label : sKey;
+      const cnt = srcCounts[sKey] || 0;
+      const sInfo = st[sKey] || {};
+      const errMsg = sInfo.error ? String(sInfo.error) : '';
+      const isErr = Boolean(errMsg);
+      const isZero = !isErr && cnt === 0;
+      const isActive = activeUnifiedSourceFilter === sKey;
+      const cls = `search-pill${isActive ? ' active' : ''}${isErr ? ' is-error' : (isZero ? ' is-zero' : '')}`;
+      const disabledAttr = (isErr || isZero) ? ' disabled' : '';
+      const titleAttr = isErr
+        ? ` title="${escHtml(lbl + ': ' + errMsg)}"`
+        : (isZero ? ` title="${escHtml(lbl + ': nessun risultato')}"` : '');
+      const rightHtml = isErr
+        ? `<span class="search-pill-warn" aria-label="Errore">⚠</span>`
+        : `<span class="search-pill-count">${cnt}</span>`;
+      return `<button type="button" class="${cls}"${disabledAttr}${titleAttr} onclick="setUnifiedSourceFilter('${sKey}')"><span class="search-src-dot ${escHtml(sKey)}" aria-hidden="true"></span>${escHtml(lbl)} ${rightHtml}</button>`;
+    }),
+  ].join('');
 
   const suggestions = Array.isArray(data.suggestions) ? data.suggestions : [];
   const dymHtml = (suggestions.length > 0 && q && skipSuggestionsForQuery !== q)
@@ -2508,31 +2576,56 @@ function renderUnifiedResults(data, q, resetCategory = true) {
 
   const sortDirArrow = activeUnifiedSortDir === 'asc' ? '↑' : '↓';
   const sortDirTitle = activeUnifiedSortDir === 'asc' ? 'Ordine crescente (clicca per invertire)' : 'Ordine decrescente (clicca per invertire)';
-  const sortRowHtml = allItems.length > 0
-    ? `<div class="unified-categories-row">
-         <strong style="color:var(--ink-teal-dark);">Ordina per:</strong>
-         <select id="unifiedSortSelect" class="unified-sort-select" aria-label="Ordina per" onchange="setUnifiedSort(this.value)">
-           <option value="relevance"${activeUnifiedSortField === 'relevance' ? ' selected' : ''}>Rilevanza</option>
-           <option value="title"${activeUnifiedSortField === 'title' ? ' selected' : ''}>Titolo</option>
-           <option value="year"${activeUnifiedSortField === 'year' ? ' selected' : ''}>Anno</option>
-           <option value="rating"${activeUnifiedSortField === 'rating' ? ' selected' : ''}>Voto</option>
-           <option value="duration"${activeUnifiedSortField === 'duration' ? ' selected' : ''}>Durata</option>
-         </select>
-         <button type="button" id="unifiedSortDirBtn" class="unified-sort-dir-btn" ${activeUnifiedSortField === 'relevance' ? 'disabled' : ''} title="${escHtml(sortDirTitle)}" aria-label="${escHtml(sortDirTitle)}" onclick="toggleUnifiedSortDir()">${sortDirArrow}</button>
-       </div>`
-    : '';
-
   const offlineBadgeHtml = (isOffline || data.offline)
     ? `<span class="role-badge role-best" title="${escHtml(OFFLINE_TOOLTIP)}">Offline — solo Mereghetti 2011</span>`
     : '';
-  let html = dymHtml + ((statusChips || catPillsHtml || srcPillsHtml || sortRowHtml || offlineBadgeHtml)
-    ? `<div class="unified-sources-summary">
-         ${(statusChips || offlineBadgeHtml) ? `<div class="unified-sources-row"><strong style="color:var(--ink-teal-dark);">Fonti interrogate:</strong> ${offlineBadgeHtml}${statusChips}</div>` : ''}
-         ${catPillsHtml ? `<div class="unified-categories-row"><strong style="color:var(--ink-teal-dark);">Filtra sezione:</strong> ${catPillsHtml}</div>` : ''}
-         ${srcPillsHtml ? `<div class="unified-categories-row"><strong style="color:var(--ink-teal-dark);">Filtra fonte:</strong> ${srcPillsHtml}</div>` : ''}
-         ${sortRowHtml}
+
+  const exportControlsHtml = items.length > 0
+    ? `<span class="search-filter-divider" aria-hidden="true"></span>
+       <div class="search-filter-bottom-group">
+         <span class="search-filter-label">ESPORTA ELENCO</span>
+         <button type="button" class="search-export-pill" onclick="exportResults('xlsx')">Excel (.xlsx)</button>
+         <button type="button" class="search-export-pill" onclick="exportResults('pdf')">PDF (.pdf)</button>
+         <button type="button" class="search-export-pill" onclick="exportResults('docx')">Word (.docx)</button>
+         <span id="exportListStatus" class="export-status"></span>
        </div>`
-    : '');
+    : '';
+
+  const panelHtml = `
+    <div class="search-filter-panel">
+      <div class="search-filter-top">
+        <div class="search-filter-group is-section">
+          <div class="search-filter-group-head">
+            <span class="search-filter-label">SEZIONE</span>
+          </div>
+          <div class="search-filter-pills">${catPillsHtml}</div>
+        </div>
+        <div class="search-filter-group is-source">
+          <div class="search-filter-group-head">
+            <span class="search-filter-label">FONTE</span>
+            ${offlineBadgeHtml}
+          </div>
+          <div class="search-filter-pills">${srcPillsHtml}</div>
+        </div>
+      </div>
+      <div class="search-filter-bottom">
+        <div class="search-filter-bottom-group">
+          <span class="search-filter-label">ORDINA PER</span>
+          <select id="unifiedSortSelect" class="search-sort-select" aria-label="Ordina per" onchange="setUnifiedSort(this.value)">
+            <option value="relevance"${activeUnifiedSortField === 'relevance' ? ' selected' : ''}>Rilevanza</option>
+            <option value="title"${activeUnifiedSortField === 'title' ? ' selected' : ''}>Titolo</option>
+            <option value="year"${activeUnifiedSortField === 'year' ? ' selected' : ''}>Anno</option>
+            <option value="rating"${activeUnifiedSortField === 'rating' ? ' selected' : ''}>Voto</option>
+            <option value="duration"${activeUnifiedSortField === 'duration' ? ' selected' : ''}>Durata</option>
+          </select>
+          <button type="button" id="unifiedSortDirBtn" class="search-sort-dir-btn" ${activeUnifiedSortField === 'relevance' ? 'disabled' : ''} title="${escHtml(sortDirTitle)}" aria-label="${escHtml(sortDirTitle)}" onclick="toggleUnifiedSortDir()">${sortDirArrow}</button>
+        </div>
+        ${exportControlsHtml}
+      </div>
+    </div>
+  `;
+
+  let html = dymHtml + panelHtml;
 
   if (items.length === 0) {
     lastSearchGroups = [];
@@ -2562,15 +2655,13 @@ function renderUnifiedResults(data, q, resetCategory = true) {
   }];
 
   html += `
-    <div class="export-bar">
-      <span class="export-bar-label">Esporta elenco:</span>
-      <button type="button" class="btn-std export-btn" onclick="exportResults('xlsx')">Excel (.xlsx)</button>
-      <button type="button" class="btn-std export-btn" onclick="exportResults('pdf')">PDF (.pdf)</button>
-      <button type="button" class="btn-std export-btn" onclick="exportResults('docx')">Word (.docx)</button>
-      <span id="exportListStatus" class="export-status"></span>
+    <div class="search-results-count-row">
+      <strong>Titoli trovati:</strong>
+      <span>${items.length.toLocaleString('it-IT')} ${items.length === 1 ? 'titolo' : 'titoli'}</span>
     </div>
   `;
 
+  let cardsHtml = '';
   let idx = 0;
   for (const f of items) {
     const key = 'item_' + (idx++);
@@ -2579,69 +2670,44 @@ function renderUnifiedResults(data, q, resetCategory = true) {
     const badges = (f.sources || []).map(renderSourceBadge).join('');
     const posterHtml = f.poster_url
       ? `<img class="unified-poster" src="${escHtml(f.poster_url)}" alt="${escHtml(f.titolo_it || '')}" loading="lazy" />`
+      : `<div class="search-card-poster-placeholder">Nessuna locandina</div>`;
+
+    const metaHtml = buildSearchCardMetaHtml(f);
+    const previewText = getSearchCardPreviewText(f);
+    const previewHtml = previewText
+      ? `<div class="novita-card-synopsis">${highlight(previewText, q)}</div>`
       : '';
 
-    const metaParts = [];
-    if (f.titolo_orig) metaParts.push(escHtml(f.titolo_orig));
-    if (f.paese) metaParts.push(escHtml(f.paese));
-    if (f.anno) metaParts.push(escHtml(String(f.anno)));
-    if (f.colore) metaParts.push(escHtml(f.colore));
-    if (f.durata_min) metaParts.push(escHtml(f.durata_min + "'"));
-
-    const hasDubiousReview = (f.reviews || []).some(rev => rev.dubious);
-    const alertHtml = (isDubious && f.dubious_alert && !hasDubiousReview)
-      ? `<div class="match-alert-dubious">⚠ ${escHtml(f.dubious_alert)}</div>`
+    const dubiousPillHtml = isDubious
+      ? `<span class="search-card-dubious-pill" title="${escHtml(f.dubious_alert || 'Corrispondenza incerta con il database locale')}">⚠ Corrispondenza incerta</span>`
       : '';
 
     const ratingsHtml = renderUnifiedRatingsHtml(f.ratings);
     const hasOmdbImdbChip = Array.isArray(f.ratings) && f.ratings.some(r => String(r.label || '').toLowerCase().includes('imdb'));
-    const imdbBadgeUnified = (!hasOmdbImdbChip && f.imdb_rating) ? `<div style="margin:4px 0;">${formatImdbBadgeHtml(f, false)}</div>` : '';
-    const discHtml = renderDiscrepanciesHtml(f.discrepancies);
+    const imdbBadgeUnified = (!hasOmdbImdbChip && f.imdb_rating) ? formatImdbBadgeHtml(f, false) : '';
 
-    const reviewsHtml = (f.reviews || []).map(rev => {
-      const revAlert = (rev.dubious && f.dubious_alert)
-        ? `<div class="match-alert-dubious" style="margin:4px 0 6px;">⚠ ${escHtml(f.dubious_alert)}</div>`
-        : '';
-      return `
-        <div class="unified-review-block">
-          <div class="unified-review-header">${renderSourceBadge(rev.source)} <span>${escHtml(rev.label || '')}</span></div>
-          ${revAlert}
-          <div class="unified-review-snippet">${highlight(rev.text || '', q)}</div>
-        </div>
-      `;
-    }).join('');
-
-    const webHtml = (Array.isArray(f.web_results) && f.web_results.length > 0)
-      ? `<div class="unified-review-block">
-           <div class="unified-review-header">${renderSourceBadge('web')} <span>Approfondimenti Web</span></div>
-           <ul class="unified-web-list">
-             ${f.web_results.map(w => `<li><a href="${escHtml(w.url)}" target="_blank" rel="noopener">${escHtml(w.title || w.url)}</a>${w.snippet ? ` — ${escHtml(w.snippet)}` : ''}</li>`).join('')}
-           </ul>
-         </div>`
-      : '';
-
-    html += `
-      <article class="card unified-card${isDubious ? ' is-dubious' : ''}" onclick="openCardFromList('${key}')">
+    cardsHtml += `
+      <article class="card unified-card novita-card${isDubious ? ' is-dubious' : ''}" data-item-key="${escHtml(key)}" onclick="openCardFromList('${key}')">
         <div class="unified-card-layout">
           ${posterHtml}
           <div class="unified-card-main">
-            <div class="unified-badges-row" style="align-items:center;">${badges}${renderStreamingActionButtonsHtml(key, true)}</div>
+            <h2 class="film-title novita-card-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2>
+            <div class="novita-card-actions" onclick="event.stopPropagation()">${renderStreamingActionButtonsHtml(key, true)}</div>
             <div id="cardStream_${key}" onclick="event.stopPropagation()"></div>
-            <div class="card-top">
-              <h2 class="film-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2>
+            ${metaHtml}
+            ${previewHtml}
+            <div class="search-card-footer">
+              ${badges}
+              ${ratingsHtml}
+              ${imdbBadgeUnified}
+              ${dubiousPillHtml}
             </div>
-            ${metaParts.length ? `<div class="meta">${metaParts.join(' &middot; ')}${renderCardSeasonsBadgeHtml(f)}</div>` : (renderCardSeasonsBadgeHtml(f) ? `<div class="meta">${renderCardSeasonsBadgeHtml(f)}</div>` : '')}
-            ${f.regista ? `<div class="meta"><strong>${f.media_type === 'tv' ? 'Creatori' : 'Regia'}:</strong> ${escHtml(f.regista)}</div>` : ''}
-            ${alertHtml}
-            ${discHtml}
-            ${ratingsHtml}
-            ${imdbBadgeUnified}
-            ${(reviewsHtml || webHtml) ? `<div class="unified-reviews-list">${reviewsHtml}${webHtml}</div>` : ''}
           </div>
         </div>
       </article>
     `;
   }
+  html += `<div class="novita-cards-grid">${cardsHtml}</div>`;
   resultsEl.innerHTML = html;
 }
 
@@ -5139,6 +5205,335 @@ window.openRecommendedItem = async function(newId, mtype) {
   }
 };
 
+function renderModalCoreMetaHtml(f, isTvItem) {
+  const metaRows = [];
+  const metaPills = [];
+  if (isTvItem) {
+    if (f.stagioni) {
+      metaPills.push(`<span class="tv-seasons-pill">${escHtml(f.stagioni + (f.stagioni === 1 ? ' stagione' : ' stagioni'))}</span>`);
+    }
+    if (f.episodi) {
+      metaPills.push(`<span class="tv-seasons-pill">${escHtml(f.episodi + ' episodi')}</span>`);
+    }
+  } else {
+    const durTxt = formatRuntimeMinutes(f.durata_min);
+    if (durTxt) {
+      metaPills.push(`<span class="tv-seasons-pill">${escHtml(durTxt)}</span>`);
+    }
+  }
+  if (metaPills.length) {
+    metaRows.push(`<div class="modal-meta-pills">${metaPills.join('')}</div>`);
+  }
+  const normTitleIt = String(f.titolo_it || '').trim().toLowerCase();
+  const normTitleOrig = String(f.titolo_orig || '').trim().toLowerCase();
+  if (normTitleOrig && normTitleOrig !== normTitleIt) {
+    metaRows.push(`<div class="novita-card-meta-row"><strong>Titolo originale:</strong> ${escHtml(f.titolo_orig)}</div>`);
+  }
+  if (f.paese) {
+    metaRows.push(`<div class="novita-card-meta-row"><strong>Paese di produzione:</strong> ${escHtml(f.paese)}</div>`);
+  }
+  const yearVal = f.anno
+    ? String(f.anno)
+    : (f.release_date ? String(f.release_date).slice(0, 4) : '');
+  if (yearVal) {
+    metaRows.push(`<div class="novita-card-meta-row"><strong>Anno uscita:</strong> ${escHtml(yearVal)}</div>`);
+  }
+  if (f.generi) {
+    metaRows.push(`<div class="novita-card-meta-row"><strong>Genere:</strong> ${escHtml(f.generi)}</div>`);
+  }
+  if (f.regista) {
+    metaRows.push(`<div class="novita-card-meta-row"><strong>${isTvItem ? 'Creatori' : 'Regia'}:</strong> ${escHtml(f.regista)}</div>`);
+  }
+  if (f.cast) {
+    metaRows.push(`<div class="novita-card-meta-row"><strong>Cast:</strong> ${escHtml(f.cast)}</div>`);
+  }
+  return metaRows.length ? `<div class="modal-meta-list">${metaRows.join('')}</div>` : '';
+}
+
+function buildSameCreatorHeading(isTv, names) {
+  const clean = Array.isArray(names) ? names.filter(Boolean) : [];
+  if (isTv) {
+    if (clean.length === 1) return `Altre serie di ${clean[0]}`;
+    if (clean.length === 2) return `Altre serie di ${clean[0]} e ${clean[1]}`;
+    return 'Altre serie degli stessi creatori';
+  }
+  if (clean.length === 1) return `Altri titoli di ${clean[0]}`;
+  if (clean.length === 2) return `Altri titoli di ${clean[0]} e ${clean[1]}`;
+  return 'Altri titoli degli stessi registi';
+}
+
+function renderSameCreatorWorksIntoSlot(itemKey, cacheKey, payload, expanded = false) {
+  if (activeKey !== itemKey) return;
+  const slot = document.getElementById(`modalRecsSection_${itemKey}`);
+  if (!slot) return;
+  const items = Array.isArray(payload && payload.items) ? payload.items : [];
+  if (!items.length) {
+    slot.innerHTML = '';
+    return;
+  }
+  const isTv = payload.media_type === 'tv';
+  const heading = buildSameCreatorHeading(isTv, payload.heading_names);
+  const INITIAL_LIMIT = 6;
+  const showAll = Boolean(expanded) || items.length <= INITIAL_LIMIT;
+  const visible = showAll ? items : items.slice(0, INITIAL_LIMIT);
+
+  const cardsHtml = visible.map((it, idx) => {
+    const poster = it.poster_url
+      ? `<img class="rec-poster" src="${escHtml(it.poster_url)}" alt="${escHtml(it.titolo_it || '')}" loading="lazy" />`
+      : `<div class="rec-poster-placeholder">Nessuna locandina</div>`;
+    let ratingHtml = '';
+    if (it.stelle !== null && it.stelle !== undefined && it.stelle !== '') {
+      ratingHtml = `<span class="rec-vote-badge">${escHtml(formatStars(it.stelle))}</span>`;
+    } else if (it.tmdb_vote) {
+      ratingHtml = `<span class="rec-vote-badge">★ ${Number(it.tmdb_vote).toFixed(1)}</span>`;
+    }
+    const isLocal = Array.isArray(it.sources) && it.sources.includes('local');
+    const srcPill = isLocal ? `<span class="rec-source-pill">Mereghetti</span>` : '';
+    return `
+      <button type="button" class="rec-card" onclick="openSameCreatorItem(${idx}, decodeURIComponent('${encodeURIComponent(cacheKey)}'))" title="${escHtml(it.titolo_it || '')}">
+        ${poster}
+        <div class="rec-info">
+          <div class="rec-title">${escHtml(it.titolo_it || '')}</div>
+          <div class="rec-meta"><span>${it.anno ? escHtml(String(it.anno)) : ''}</span>${ratingHtml}</div>
+          ${srcPill}
+        </div>
+      </button>
+    `;
+  }).join('');
+
+  const toggleBtnHtml = items.length > INITIAL_LIMIT
+    ? `<button type="button" class="creator-works-toggle-btn" onclick="toggleSameCreatorWorks('${escHtml(itemKey)}', decodeURIComponent('${encodeURIComponent(cacheKey)}'), ${showAll ? 'false' : 'true'})">${showAll ? 'Riduci' : `Mostra tutti (${items.length})`}</button>`
+    : '';
+
+  slot.innerHTML = `
+    <div class="rec-section">
+      <div class="creator-section-header">
+        <h3 class="rec-section-title">${escHtml(heading)}</h3>
+        ${toggleBtnHtml}
+      </div>
+      <div class="creator-works-grid">${cardsHtml}</div>
+    </div>
+  `;
+}
+
+window.toggleSameCreatorWorks = function(itemKey, cacheKey, expand) {
+  window._sameCreatorCache = window._sameCreatorCache || {};
+  const cached = window._sameCreatorCache[cacheKey];
+  if (!cached) return;
+  renderSameCreatorWorksIntoSlot(itemKey, cacheKey, cached, Boolean(expand));
+};
+
+function loadSameCreatorWorksForModal(itemKey, f) {
+  const slot = document.getElementById(`modalRecsSection_${itemKey}`);
+  if (!slot || !f) return;
+
+  const isTv = f.media_type === 'tv';
+  if (isTv) {
+    // Wait until full TV details (with created_by / creator_ids) have loaded
+    const creatorObjs = Array.isArray(f.creator_ids) ? f.creator_ids : [];
+    if (!creatorObjs.length) {
+      slot.innerHTML = '';
+      return;
+    }
+    if (!(appSettings.tmdb_api_key || '').trim() || isOffline) {
+      slot.innerHTML = '';
+      return;
+    }
+    const pids = creatorObjs.map(c => c.id).filter(Boolean);
+    const names = creatorObjs.map(c => c.name).filter(Boolean);
+    const tmdbInfo = extractTmdbIdAndType(f);
+    const exTmdb = tmdbInfo ? tmdbInfo.id : (f.id ? String(f.id) : '');
+    const cacheKey = `tv|${pids.join(',')}|${exTmdb}`;
+    window._sameCreatorCache = window._sameCreatorCache || {};
+    if (window._sameCreatorCache[cacheKey]) {
+      renderSameCreatorWorksIntoSlot(itemKey, cacheKey, window._sameCreatorCache[cacheKey], false);
+      return;
+    }
+    const qs = new URLSearchParams({
+      media_type: 'tv',
+      person_ids: pids.join(','),
+      names: names.join('|'),
+      exclude_tmdb_id: exTmdb,
+      exclude_title: String(f.titolo_it || ''),
+      exclude_year: f.anno ? String(f.anno) : '',
+    });
+    fetch(`${API_ENDPOINTS.dictionarySameCreator}?${qs.toString()}`)
+      .then(r => r.json())
+      .then(d => {
+        if (!d || !d.ok) return;
+        window._sameCreatorCache[cacheKey] = d;
+        renderSameCreatorWorksIntoSlot(itemKey, cacheKey, d, false);
+      })
+      .catch(() => {});
+    return;
+  }
+
+  // Movie: use director_ids (when available) + regista names (also works offline with Mereghetti DB)
+  const dirObjs = Array.isArray(f.director_ids) ? f.director_ids : [];
+  const pids = dirObjs.map(d => d.id).filter(Boolean);
+  const rawNames = f.regista ? [String(f.regista)] : dirObjs.map(d => d.name).filter(Boolean);
+  if (!pids.length && !rawNames.length) {
+    slot.innerHTML = '';
+    return;
+  }
+  const tmdbInfo = extractTmdbIdAndType(f);
+  const exTmdb = f.tmdb_id ? String(f.tmdb_id) : (tmdbInfo && tmdbInfo.mediaType === 'movie' ? String(tmdbInfo.id) : '');
+  const exLocal = f.local_id ? String(f.local_id) : (f.local_film && f.local_film.id ? String(f.local_film.id) : (!exTmdb && f.id && (!f.source || f.source === 'local') ? String(f.id) : ''));
+  const cacheKey = `movie|${pids.join(',')}|${rawNames.join('|').toLowerCase()}|${exTmdb}|${exLocal}`;
+  window._sameCreatorCache = window._sameCreatorCache || {};
+  if (window._sameCreatorCache[cacheKey]) {
+    renderSameCreatorWorksIntoSlot(itemKey, cacheKey, window._sameCreatorCache[cacheKey], false);
+    return;
+  }
+  const qs = new URLSearchParams({
+    media_type: 'movie',
+    names: rawNames.join('|'),
+    exclude_title: String(f.titolo_it || ''),
+  });
+  if (pids.length) qs.set('person_ids', pids.join(','));
+  if (exTmdb) qs.set('exclude_tmdb_id', exTmdb);
+  if (exLocal) qs.set('exclude_local_id', exLocal);
+  if (f.anno) qs.set('exclude_year', String(f.anno));
+
+  fetch(`${API_ENDPOINTS.dictionarySameCreator}?${qs.toString()}`)
+    .then(r => r.json())
+    .then(d => {
+      if (!d || !d.ok) return;
+      window._sameCreatorCache[cacheKey] = d;
+      renderSameCreatorWorksIntoSlot(itemKey, cacheKey, d, false);
+    })
+    .catch(() => {});
+}
+
+window.openSameCreatorItem = async function(idx, cacheKey) {
+  const cached = window._sameCreatorCache && window._sameCreatorCache[cacheKey];
+  const entry = cached && Array.isArray(cached.items) ? cached.items[idx] : null;
+  if (!entry) return;
+  modalHistory = [];
+  const normType = entry.media_type === 'tv' ? 'tv' : 'movie';
+  const newKey = `creator_${normType}_${entry.tmdb_id || entry.local_id || idx}`;
+  modalBody.innerHTML = `<div class="empty-msg">Caricamento scheda in corso...</div>`;
+  modal.classList.add('open');
+  modal.scrollTop = 0;
+
+  try {
+    let tmdbFilm = null;
+    let localFilm = null;
+
+    if (entry.tmdb_id) {
+      const endpoint = normType === 'tv'
+        ? `${API_ENDPOINTS.tmdbTv}?id=${encodeURIComponent(entry.tmdb_id)}`
+        : `${API_ENDPOINTS.tmdbMovie}?id=${encodeURIComponent(entry.tmdb_id)}&check_local=1`;
+      const resp = await fetch(endpoint);
+      const data = await resp.json();
+      if (resp.ok && data && data.ok && data.film) {
+        tmdbFilm = data.film;
+        if (tmdbFilm.local_film) localFilm = tmdbFilm.local_film;
+      }
+    }
+    if (!localFilm && entry.local_id) {
+      const resp = await fetch(`${API_ENDPOINTS.localFilm}?id=${encodeURIComponent(entry.local_id)}`);
+      const data = await resp.json();
+      if (resp.ok && data && data.ok && data.film) {
+        localFilm = data.film;
+      }
+    }
+
+    if (!tmdbFilm && !localFilm) {
+      modalBody.innerHTML = `<div class="error-msg">Impossibile caricare la scheda selezionata.</div>`;
+      return;
+    }
+
+    const base = tmdbFilm || localFilm;
+    const sources = [];
+    if (localFilm) sources.push('local');
+    if (tmdbFilm) sources.push('tmdb');
+
+    const ratings = [];
+    if (localFilm && localFilm.stelle !== null && localFilm.stelle !== undefined && localFilm.stelle !== '') {
+      ratings.push({
+        source: 'local',
+        label: 'Mereghetti',
+        kind: 'stars',
+        value: Number(localFilm.stelle),
+        display: `${Number(localFilm.stelle).toFixed(1)}/4`,
+      });
+    }
+    if (tmdbFilm && tmdbFilm.tmdb_vote !== null && tmdbFilm.tmdb_vote !== undefined && tmdbFilm.tmdb_vote !== '') {
+      const cnt = Number(tmdbFilm.tmdb_vote_count || 0);
+      ratings.push({
+        source: 'tmdb',
+        label: 'TMDB',
+        kind: 'score',
+        value: Number(tmdbFilm.tmdb_vote),
+        count: cnt,
+        display: `${Number(tmdbFilm.tmdb_vote).toFixed(1)}/10` + (cnt ? ` (${cnt.toLocaleString('it-IT')} voti)` : ''),
+      });
+    }
+    const imdbRating = (localFilm && localFilm.imdb_rating) || (tmdbFilm && tmdbFilm.imdb_rating);
+    const imdbVotes = (localFilm && localFilm.imdb_votes) || (tmdbFilm && tmdbFilm.imdb_votes);
+    if (imdbRating !== null && imdbRating !== undefined && imdbRating !== '') {
+      const numR = Number(imdbRating);
+      if (Number.isFinite(numR)) {
+        ratings.push({
+          source: 'imdb',
+          label: 'IMDb',
+          kind: 'score',
+          display: `${numR.toFixed(1)} / 10`,
+          votes: imdbVotes || null,
+        });
+      }
+    }
+
+    const reviews = [];
+    if (localFilm && String(localFilm.recensione || '').trim()) {
+      reviews.push({
+        source: 'local',
+        label: 'Giudizio Mereghetti 2011',
+        badge: 'Mereghetti',
+        text: String(localFilm.recensione).trim(),
+      });
+    }
+    if (tmdbFilm && String(tmdbFilm.recensione || '').trim()) {
+      reviews.push({
+        source: 'tmdb',
+        label: 'Sinossi TMDB',
+        badge: 'TMDB',
+        text: String(tmdbFilm.recensione).trim(),
+        url: tmdbFilm.tmdb_url || '',
+      });
+    }
+
+    currentItemsMap[newKey] = {
+      ...localFilm,
+      ...tmdbFilm,
+      id: (localFilm && localFilm.id) || (tmdbFilm && tmdbFilm.id),
+      local_id: localFilm ? localFilm.id : null,
+      tmdb_id: tmdbFilm ? tmdbFilm.id : null,
+      local_film: localFilm || null,
+      source: 'unified',
+      sources,
+      media_type: normType,
+      titolo_it: (tmdbFilm && tmdbFilm.titolo_it) || (localFilm && localFilm.titolo_it) || '(Senza titolo)',
+      titolo_orig: (tmdbFilm && tmdbFilm.titolo_orig) || (localFilm && localFilm.titolo_orig) || '',
+      paese: (tmdbFilm && tmdbFilm.paese) || (localFilm && localFilm.paese) || '',
+      anno: (tmdbFilm && tmdbFilm.anno) || (localFilm && localFilm.anno) || null,
+      durata_min: (tmdbFilm && tmdbFilm.durata_min) || (localFilm && localFilm.durata_min) || null,
+      generi: (tmdbFilm && tmdbFilm.generi) || '',
+      regista: (tmdbFilm && tmdbFilm.regista) || (localFilm && localFilm.regista) || '',
+      cast: (tmdbFilm && tmdbFilm.cast) || (localFilm && localFilm.cast) || '',
+      stelle: localFilm ? localFilm.stelle : null,
+      ratings,
+      reviews,
+      _tvDetailsLoaded: normType === 'tv',
+      _movieDetailsLoaded: normType === 'movie',
+    };
+    renderModalView(newKey);
+  } catch (err) {
+    modalBody.innerHTML = `<div class="error-msg">Errore caricamento scheda: ${escHtml(err.message)}</div>`;
+  }
+};
+
 function renderModalView(itemKey) {
   const f = currentItemsMap[itemKey];
   if (!f) return;
@@ -5153,66 +5548,8 @@ function renderModalView(itemKey) {
     const isDiscoverOnly = (appMode === 'discover') && Array.isArray(f.sources) && f.sources.length === 1 && f.sources[0] === 'tmdb';
     const badges = isDiscoverOnly ? '' : (f.sources || []).map(renderSourceBadge).join('');
     const posterHtml = renderModalPosterHtml(f);
-    const fs = f.field_sources || {};
     const isTvItem = f.media_type === 'tv';
-    const useDiscoverMeta = isDiscoverOnly;
-    let metaBlockHtml = '';
-    if (useDiscoverMeta) {
-      const metaRows = [];
-      const metaPills = [];
-      if (isTvItem) {
-        if (f.stagioni) {
-          metaPills.push(`<span class="tv-seasons-pill">${escHtml(f.stagioni + (f.stagioni === 1 ? ' stagione' : ' stagioni'))}</span>`);
-        }
-        if (f.episodi) {
-          metaPills.push(`<span class="tv-seasons-pill">${escHtml(f.episodi + ' episodi')}</span>`);
-        }
-      } else {
-        const durTxt = formatRuntimeMinutes(f.durata_min);
-        if (durTxt) {
-          metaPills.push(`<span class="tv-seasons-pill">${escHtml(durTxt)}</span>`);
-        }
-      }
-      if (metaPills.length) {
-        metaRows.push(`<div class="modal-meta-pills">${metaPills.join('')}</div>`);
-      }
-      const normTitleIt = String(f.titolo_it || '').trim().toLowerCase();
-      const normTitleOrig = String(f.titolo_orig || '').trim().toLowerCase();
-      if (normTitleOrig && normTitleOrig !== normTitleIt) {
-        metaRows.push(`<div class="novita-card-meta-row"><strong>Titolo originale:</strong> ${escHtml(f.titolo_orig)}</div>`);
-      }
-      if (f.paese) {
-        metaRows.push(`<div class="novita-card-meta-row"><strong>Paese di produzione:</strong> ${escHtml(f.paese)}</div>`);
-      }
-      const yearVal = f.anno
-        ? String(f.anno)
-        : (f.release_date ? String(f.release_date).slice(0, 4) : '');
-      if (yearVal) {
-        metaRows.push(`<div class="novita-card-meta-row"><strong>Anno uscita:</strong> ${escHtml(yearVal)}</div>`);
-      }
-      if (f.generi) {
-        metaRows.push(`<div class="novita-card-meta-row"><strong>Genere:</strong> ${escHtml(f.generi)}</div>`);
-      }
-      if (f.regista) {
-        metaRows.push(`<div class="novita-card-meta-row"><strong>${isTvItem ? 'Creatori' : 'Regia'}:</strong> ${escHtml(f.regista)}</div>`);
-      }
-      if (f.cast) {
-        metaRows.push(`<div class="novita-card-meta-row"><strong>Cast:</strong> ${escHtml(f.cast)}</div>`);
-      }
-      metaBlockHtml = metaRows.length ? `<div class="modal-meta-list">${metaRows.join('')}</div>` : '';
-    } else {
-      const metaLines = [];
-      if (f.titolo_orig) metaLines.push(`<span>${escHtml(f.titolo_orig)}${(!isDiscoverOnly && fs.titolo_orig) ? ` <span class="filter-src-badge">${escHtml(fs.titolo_orig)}</span>` : ''}</span>`);
-      if (f.paese) metaLines.push(`<span>${escHtml(f.paese)}</span>`);
-      if (f.release_date && isTvItem) metaLines.push(`<span>${escHtml(String(f.release_date))}</span>`);
-      else if (f.anno) metaLines.push(`<span>${escHtml(String(f.anno))}</span>`);
-      if (f.colore) metaLines.push(`<span>${escHtml(f.colore)}</span>`);
-      if (f.stagioni) metaLines.push(`<span>${escHtml(f.stagioni + (f.stagioni === 1 ? ' stagione' : ' stagioni'))}</span>`);
-      if (f.episodi) metaLines.push(`<span>${escHtml(f.episodi + ' episodi')}</span>`);
-      if (f.durata_min) metaLines.push(`<span>${escHtml(f.durata_min + "'")}</span>`);
-      if (f.generi) metaLines.push(`<span>${escHtml(f.generi)}</span>`);
-      metaBlockHtml = metaLines.length ? `<div class="modal-meta">${metaLines.join(' &middot; ')}</div>` : '';
-    }
+    const metaBlockHtml = renderModalCoreMetaHtml(f, isTvItem);
 
     const hasDubiousReview = (f.reviews || []).some(rev => rev.dubious);
     const alertHtml = (f.local_match_status === 'dubious' && f.dubious_alert && !hasDubiousReview)
@@ -5272,18 +5609,16 @@ function renderModalView(itemKey) {
       </div>
       ${renderStreamingBadgesSlotHtml(itemKey, false)}
       <div id="streamingPanel" class="modal-streaming-feedback"></div>
-      ${badges ? `<div class="unified-badges-row">${badges}</div>` : ''}
       <div class="unified-card-layout" style="margin-bottom:10px;">
         ${posterHtml}
         <div class="unified-card-main">
           <h2 class="modal-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2>
           ${metaBlockHtml}
-          ${(!useDiscoverMeta && f.regista) ? `<div class="modal-meta"><strong>${isTvItem ? 'Creatori' : 'Regia'}:</strong> ${escHtml(f.regista)}</div>` : ''}
-          ${(!useDiscoverMeta && f.cast) ? `<div class="modal-meta"><strong>Cast:</strong> ${escHtml(f.cast)}</div>` : ''}
+          ${renderTvSeasonsBoxHtml(f)}
+          ${badges ? `<div class="unified-badges-row" style="margin-top:8px;">${badges}</div>` : ''}
           ${alertHtml}
           ${renderDiscrepanciesHtml(f.discrepancies)}
           ${renderUnifiedRatingsHtml(f.ratings, { hideTmdbBadge: isDiscoverOnly })}
-          ${renderTvSeasonsBoxHtml(f)}
         </div>
       </div>
       ${(reviewsHtml || webHtml) ? `<div class="unified-reviews-list">${reviewsHtml}${webHtml}</div>` : ''}
@@ -5302,7 +5637,11 @@ function renderModalView(itemKey) {
     `;
     modal.classList.add('open');
     modal.scrollTop = 0;
-    loadRecommendationsForModal(itemKey, f);
+    if (appMode === 'discover') {
+      loadRecommendationsForModal(itemKey, f);
+    } else {
+      loadSameCreatorWorksForModal(itemKey, f);
+    }
     // Lazy-load full TV show details (seasons, episodes, creators, cast, trailer, HD poster)
     if (isTvItem && f.id && !f._tvDetailsLoaded) {
       f._tvDetailsLoaded = true;
@@ -5335,11 +5674,11 @@ function renderModalView(itemKey) {
           .catch(() => {});
       }
     }
-    // Lazy-load full movie details (trailer, HD poster) when a TMDB movie id is present
+    // Lazy-load full movie details (trailer, HD poster, director_ids) when a TMDB movie id is present
     const tmdbMovieId = (!isTvItem && Array.isArray(f.sources) && f.sources.includes('tmdb') && f.tmdb_url)
       ? (String(f.tmdb_url).match(/\/movie\/(\d+)/) || [])[1]
       : '';
-    if (!isTvItem && tmdbMovieId && !f._movieDetailsLoaded && (!f.trailer || !f.cast)) {
+    if (!isTvItem && tmdbMovieId && !f._movieDetailsLoaded && (!f.trailer || !f.cast || !Array.isArray(f.director_ids) || !f.director_ids.length)) {
       f._movieDetailsLoaded = true;
       fetch(`${API_ENDPOINTS.tmdbMovie}?id=${encodeURIComponent(tmdbMovieId)}`)
         .then(r => r.json())
@@ -5353,6 +5692,7 @@ function renderModalView(itemKey) {
             durata_min: f.durata_min || det.durata_min || null,
             generi: f.generi || det.generi || '',
             regista: f.regista || det.regista || '',
+            director_ids: (Array.isArray(det.director_ids) && det.director_ids.length) ? det.director_ids : (f.director_ids || []),
             cast: f.cast || det.cast || '',
             trailer: det.trailer || f.trailer || null,
             poster_path: det.poster_path || f.poster_path || '',
@@ -5397,16 +5737,9 @@ function renderModalView(itemKey) {
   if (isTmdb || isOmdb) {
     const isTvTmdb = isTmdb && f.media_type === 'tv';
     const posterHtml = renderModalPosterHtml(f);
-    const metaChips = [];
-    if (f.titolo_orig) metaChips.push(`<span>${escHtml(f.titolo_orig)}</span>`);
-    if (f.paese) metaChips.push(`<span>${escHtml(f.paese)}</span>`);
-    if (f.anno) metaChips.push(`<span>${escHtml(String(f.anno))}</span>`);
-    if (f.durata_min) metaChips.push(`<span>${escHtml(f.durata_min + "'")}</span>`);
-    if (f.stagioni) metaChips.push(`<span>${escHtml(f.stagioni + (f.stagioni === 1 ? ' stagione' : ' stagioni'))}</span>`);
-    if (f.episodi) metaChips.push(`<span>${escHtml(f.episodi + ' episodi')}</span>`);
-
+    const metaBlockHtml = renderModalCoreMetaHtml(f, isTvTmdb);
     const ratingText = isTmdb ? formatFilmRating(f, true) : (f.tmdb_vote ? `★ ${Number(f.tmdb_vote).toFixed(1)}/10 (IMDb)` : '');
-    const sourceBadge = isTmdb ? 'Fonte: TMDB (Live)' : 'Fonte: OMDb (Live)';
+    const sourceBadgeHtml = renderSourceBadge(isTmdb ? 'tmdb' : 'omdb');
     const extUrl = isTmdb ? (f.tmdb_url || 'https://www.themoviedb.org/') : (f.omdb_url || 'https://www.omdbapi.com/');
     const extLabel = isTmdb ? 'Apri su TMDB' : 'Apri su IMDb';
     const detailsReady = Boolean(f._tvDetailsLoaded || f._movieDetailsLoaded || f.trailer);
@@ -5421,35 +5754,40 @@ function renderModalView(itemKey) {
       </div>
       ${renderStreamingBadgesSlotHtml(itemKey, false)}
       <div id="streamingPanel" class="modal-streaming-feedback"></div>
-      <div class="status-badges"><span class="status-pill">${sourceBadge}</span></div>
       <div class="unified-card-layout" style="margin-bottom:10px;">
         ${posterHtml}
         <div class="unified-card-main">
           <h2 class="modal-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2>
-          ${ratingText ? `<div class="modal-stars" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span>${escHtml(ratingText)}</span>${formatImdbBadgeHtml(f, true)}</div>` : (f.imdb_rating ? `<div class="modal-stars">${formatImdbBadgeHtml(f, true)}</div>` : '')}
-          ${metaChips.length ? `<div class="modal-meta">${metaChips.join(' &middot; ')}</div>` : ''}
-          ${f.regista ? `<div class="modal-meta"><strong>${isTvTmdb ? 'Creatori' : 'Regia'}:</strong> ${escHtml(f.regista)}</div>` : ''}
-          ${f.cast ? `<div class="modal-meta"><strong>Cast:</strong> ${escHtml(f.cast)}</div>` : ''}
+          ${metaBlockHtml}
           ${renderTvSeasonsBoxHtml(f)}
+          <div class="unified-badges-row" style="margin-top:8px;">${sourceBadgeHtml}</div>
+          ${ratingText ? `<div class="modal-stars" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span>${escHtml(ratingText)}</span>${formatImdbBadgeHtml(f, true)}</div>` : (f.imdb_rating ? `<div class="modal-stars">${formatImdbBadgeHtml(f, true)}</div>` : '')}
         </div>
       </div>
       ${f.recensione ? `<div class="modal-review"><strong>Sinossi:</strong> ${highlight(f.recensione, q)}</div>` : ''}
     `;
 
     html += `
-      <div class="modal-footer">
-        <a class="btn-std" style="text-decoration:none;" href="${escHtml(extUrl)}" target="_blank" rel="noopener">${extLabel}</a>
+      <div class="modal-export-bar">
+        <span style="font-size:0.8rem;font-weight:600;color:#475569;margin-right:2px;">Esporta scheda:</span>
         <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'xlsx')">Excel (.xlsx)</button>
         <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'pdf')">PDF (.pdf)</button>
         <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'docx')">Word (.docx)</button>
         <span id="exportSingleStatus" style="font-size:0.82rem;color:#475569;margin-left:auto;"></span>
       </div>
-      ${isTmdb ? renderRecommendationsSectionHtml(itemKey) : ''}
+      <div class="modal-footer">
+        <a class="btn-std" style="text-decoration:none;" href="${escHtml(extUrl)}" target="_blank" rel="noopener">${extLabel}</a>
+      </div>
+      ${renderRecommendationsSectionHtml(itemKey)}
     `;
     modalBody.innerHTML = html;
     modal.classList.add('open');
     modal.scrollTop = 0;
-    if (isTmdb) loadRecommendationsForModal(itemKey, f);
+    if (appMode === 'discover') {
+      if (isTmdb) loadRecommendationsForModal(itemKey, f);
+    } else {
+      loadSameCreatorWorksForModal(itemKey, f);
+    }
 
     if (isTmdb && f.id && !f.trailer) {
       if (isTvTmdb && !f._tvDetailsLoaded) {
@@ -5481,12 +5819,8 @@ function renderModalView(itemKey) {
     return;
   }
 
-  const metaChips = [];
-  if (f.titolo_orig) metaChips.push(`<span>${escHtml(f.titolo_orig)}</span>`);
-  if (f.paese) metaChips.push(`<button type="button" class="tag-link" onclick="quickSearch('country', decodeURIComponent('${encodeURIComponent(f.paese)}'))">${escHtml(f.paese)}</button>`);
-  if (f.anno) metaChips.push(`<button type="button" class="tag-link" onclick="quickSearch('year', '${escHtml(f.anno)}')">${escHtml(String(f.anno))}</button>`);
-  if (f.colore) metaChips.push(`<button type="button" class="tag-link" onclick="quickSearch('color', '${escHtml(f.colore)}')">${escHtml(f.colore)}</button>`);
-  if (f.durata_min) metaChips.push(`<span>${escHtml(f.durata_min + "'")}</span>`);
+  const metaBlockHtml = renderModalCoreMetaHtml(f, false);
+  const posterHtml = renderModalPosterHtml(f);
 
   let badgesHtml = '';
   if (f.editato || f.verificato) {
@@ -5502,17 +5836,19 @@ function renderModalView(itemKey) {
     </div>
     ${renderStreamingBadgesSlotHtml(itemKey, false)}
     <div id="streamingPanel" class="modal-streaming-feedback"></div>
-    <h2 class="modal-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2>
+    <div class="unified-card-layout" style="margin-bottom:10px;">
+      ${posterHtml}
+      <div class="unified-card-main">
+        <h2 class="modal-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2>
+        ${metaBlockHtml}
+        <div class="unified-badges-row" style="margin-top:8px;">${renderSourceBadge('local')}</div>
+        ${badgesHtml}
+        ${(f.stelle !== null && f.stelle !== undefined && f.stelle !== '')
+          ? `<div class="modal-stars" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span>${formatStars(f.stelle)}</span>${formatImdbBadgeHtml(f, true)}</div>`
+          : (f.imdb_rating ? `<div class="modal-stars">${formatImdbBadgeHtml(f, true)}</div>` : '')}
+      </div>
+    </div>
   `;
-  if (f.stelle !== null && f.stelle !== undefined && f.stelle !== '') {
-    html += `<div class="modal-stars" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span>${formatStars(f.stelle)}</span>${formatImdbBadgeHtml(f, true)}</div>`;
-  } else if (f.imdb_rating) {
-    html += `<div class="modal-stars">${formatImdbBadgeHtml(f, true)}</div>`;
-  }
-  html += badgesHtml;
-  if (metaChips.length) html += `<div class="modal-meta">${metaChips.join(' &middot; ')}</div>`;
-  if (f.regista) html += `<div class="modal-meta"><strong>Regia:</strong> ${buildClickableChips(f.regista, 'person', q)}</div>`;
-  if (f.cast) html += `<div class="modal-meta"><strong>Cast:</strong> ${buildClickableChips(f.cast, 'person', q)}</div>`;
   if (f.recensione) html += `<div class="modal-review">${highlight(f.recensione, q)}</div>`;
 
   html += `
@@ -5528,10 +5864,14 @@ function renderModalView(itemKey) {
       <button type="button" class="btn-wiki" onclick="verifyWikipedia('${itemKey}')">Verifica su Wikipedia</button>
       <button type="button" class="btn-std" onclick="renderModalEdit('${itemKey}')">Edit</button>
     </div>
+    ${renderRecommendationsSectionHtml(itemKey)}
   `;
   modalBody.innerHTML = html;
   modal.classList.add('open');
   modal.scrollTop = 0;
+  if (appMode !== 'discover') {
+    loadSameCreatorWorksForModal(itemKey, f);
+  }
 }
 window.openCardFromList = function(itemKey) {
   const sel = window.getSelection ? window.getSelection().toString().trim() : '';
