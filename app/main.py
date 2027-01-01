@@ -63,9 +63,11 @@ from app.tmdb import (
     get_tmdb_genres,
     get_tmdb_movie_detail,
     get_tmdb_recommendations,
+    get_tmdb_recommendations_for_discover,
     get_tmdb_tv_detail,
     get_tmdb_watch_providers_catalog,
     search_tmdb,
+    suggest_tmdb_titles,
 )
 from app.tv_sources import list_tv_sources, normalize_tv_record, search_tv_sources
 from app.unified_search import (
@@ -461,17 +463,54 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json({"ok": False, "error": str(exc)}, 502)
                 return
 
+            if path == "/api/tmdb/suggest":
+                qs = urllib.parse.parse_qs(parsed.query)
+                q = (qs.get("q") or [""])[0]
+                mtype = str((qs.get("media_type") or ["movie"])[0]).strip().lower()
+                if mtype not in ("movie", "tv"):
+                    mtype = "movie"
+                raw_limit = (qs.get("limit") or ["8"])[0]
+                try:
+                    limit_val = max(1, min(int(raw_limit), 15))
+                except ValueError:
+                    limit_val = 8
+                settings = load_settings(ctx.settings_path)
+                res = suggest_tmdb_titles(q, settings.get("tmdb_api_key", ""), media_type=mtype, limit=limit_val)
+                status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
+                self._send_json(res, status)
+                return
+
             if path == "/api/tmdb/recommendations":
                 qs = urllib.parse.parse_qs(parsed.query)
                 raw_id = (qs.get("id") or [""])[0]
                 mtype = str((qs.get("media_type") or ["movie"])[0]).strip().lower()
                 if mtype not in ("movie", "tv"):
                     mtype = "movie"
+                mode = str((qs.get("mode") or [""])[0]).strip().lower()
                 if not raw_id.isdigit():
                     self._send_json({"ok": False, "items": [], "error": "ID TMDB non valido."}, 400)
                     return
                 settings = load_settings(ctx.settings_path)
                 try:
+                    if mode == "discover":
+                        raw_limit = (qs.get("limit") or ["20"])[0]
+                        try:
+                            limit_val = max(1, min(int(raw_limit), 40))
+                        except ValueError:
+                            limit_val = 20
+                        res = get_tmdb_recommendations_for_discover(
+                            int(raw_id),
+                            settings.get("tmdb_api_key", ""),
+                            media_type=mtype,
+                            limit=limit_val,
+                        )
+                        if res.get("items"):
+                            if mtype == "tv":
+                                res["items"] = [normalize_tv_record(it, source="tmdb") for it in res["items"]]
+                            res["items"] = enrich_films_with_imdb(res["items"])
+                        status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
+                        self._send_json(res, status)
+                        return
                     items = get_tmdb_recommendations(
                         int(raw_id),
                         settings.get("tmdb_api_key", ""),

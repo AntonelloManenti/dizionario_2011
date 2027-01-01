@@ -1793,6 +1793,269 @@ body.mode-discover .unified-categories-row {
   border-top: none;
   padding-top: 0;
 }
+.novita-discover-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  background: var(--card);
+  border: 1px solid var(--border-light);
+  border-radius: 14px;
+  padding: 12px 16px;
+  margin-bottom: 12px;
+  box-shadow: 0 2px 10px rgba(14, 77, 82, 0.06);
+}
+.novita-presets-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.novita-preset-pill {
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border-light);
+  background: var(--card);
+  color: var(--ink-teal-dark);
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.novita-preset-pill:hover:not(.active) {
+  background: var(--surface-soft);
+  border-color: var(--ink-teal-border);
+}
+.novita-preset-pill.active {
+  background: var(--ink-teal);
+  border-color: var(--ink-teal);
+  color: #ffffff;
+  box-shadow: 0 1px 4px rgba(17, 94, 99, 0.25);
+}
+.novita-bar-divider {
+  width: 1px;
+  height: 24px;
+  background: rgba(15, 95, 90, 0.2);
+  flex-shrink: 0;
+}
+.novita-tools-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.novita-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--border-light);
+  background: var(--card);
+  color: var(--ink-teal-dark);
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+}
+.novita-tool-btn:hover:not(:disabled) {
+  background: var(--surface-soft);
+  border-color: var(--ink-teal-border);
+}
+.novita-tool-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.novita-tool-similar.active {
+  background: var(--ink-teal-soft);
+  border-color: var(--ink-teal);
+  color: var(--ink-teal-dark);
+}
+.novita-tool-surprise {
+  background: var(--accent-primary-pill-bg);
+  border-color: var(--accent-primary-pill-border);
+  color: var(--accent-primary-pill-text);
+}
+.novita-tool-surprise:hover:not(:disabled) {
+  background: #fbd5df;
+  border-color: var(--accent-primary-border);
+}
+.novita-tool-filter {
+  background: var(--surface-chip);
+  border-color: var(--border-mid);
+  color: var(--ink-teal-dark);
+}
+.novita-tool-filter:hover:not(:disabled),
+.novita-tool-filter.is-open {
+  background: var(--bg-paper-deep);
+  border-color: var(--ink-teal);
+}
+.novita-tool-filter.has-active {
+  background: var(--ink-teal);
+  border-color: var(--ink-teal);
+  color: #ffffff;
+}
+.novita-tool-filter.has-active:hover:not(:disabled) {
+  background: var(--ink-teal-dark);
+  border-color: var(--ink-teal-dark);
+}
+.novita-filter-chevron {
+  font-size: 0.72rem;
+  line-height: 1;
+}
+.novita-similar-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.novita-similar-popover {
+  display: none;
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 310px;
+  max-width: calc(100vw - 44px);
+  background: var(--card);
+  border: 1px solid var(--border-mid);
+  border-radius: 12px;
+  box-shadow: 0 10px 26px rgba(10, 60, 64, 0.18);
+  padding: 10px;
+  z-index: 60;
+}
+.novita-similar-popover.open {
+  display: block;
+}
+.novita-similar-input {
+  width: 100%;
+  padding: 7px 11px;
+  border-radius: 8px;
+  border: 1.5px solid var(--ink-teal-border);
+  background: #ffffff;
+  color: var(--ink-teal-dark);
+  font-size: 0.84rem;
+  outline: none;
+}
+.novita-similar-input:focus {
+  border-color: var(--ink-teal);
+  box-shadow: 0 0 0 2px var(--ink-teal-soft);
+}
+.novita-similar-list {
+  margin-top: 6px;
+  max-height: 280px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.novita-similar-status {
+  padding: 8px 6px;
+  font-size: 0.79rem;
+  color: var(--muted);
+  text-align: center;
+}
+.novita-similar-option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-teal-dark);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+.novita-similar-option:hover {
+  background: var(--surface-soft);
+}
+.novita-similar-thumb {
+  width: 30px;
+  height: 44px;
+  border-radius: 4px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--surface-nested);
+}
+.novita-similar-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.novita-similar-name {
+  font-size: 0.83rem;
+  font-weight: 700;
+  color: var(--ink-teal-dark);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.novita-similar-orig {
+  font-size: 0.74rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.novita-filters-collapsible {
+  display: none;
+  margin-bottom: 12px;
+}
+.novita-filters-collapsible.open {
+  display: block;
+}
+.novita-view-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 14px;
+  margin: 14px 2px 12px;
+}
+.novita-view-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+  min-width: 0;
+}
+.novita-view-title {
+  margin: 0;
+  font-size: 1.12rem;
+  font-weight: 800;
+  color: var(--ink-teal-dark);
+  line-height: 1.25;
+}
+.novita-view-subtitle {
+  font-size: 0.82rem;
+  color: var(--muted);
+  font-weight: 500;
+}
+.novita-view-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-primary-pill-border);
+  background: var(--accent-primary-pill-bg);
+  color: var(--accent-primary-pill-text);
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.novita-view-reset:hover {
+  background: #fbd5df;
+  border-color: var(--accent-primary-border);
+}
 .novita-filter-label {
   color: var(--ink-teal-dark);
   font-weight: 700;
@@ -2032,8 +2295,13 @@ body.mode-discover .unified-categories-row {
   .novita-cards-grid {
     grid-template-columns: 1fr;
   }
-  .novita-v-divider {
+  .novita-v-divider,
+  .novita-bar-divider {
     display: none;
+  }
+  .novita-similar-popover {
+    right: auto;
+    left: 0;
   }
 }
 .btn-reset-filters {
