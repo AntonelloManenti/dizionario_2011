@@ -1798,11 +1798,11 @@ body.mode-discover .unified-categories-row {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 14px;
+  gap: 8px 10px;
   background: var(--card);
   border: 1px solid var(--border-light);
   border-radius: 14px;
-  padding: 12px 16px;
+  padding: 10px 12px;
   margin-bottom: 12px;
   box-shadow: 0 2px 10px rgba(14, 77, 82, 0.06);
 }
@@ -1810,17 +1810,17 @@ body.mode-discover .unified-categories-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 7px;
+  gap: 5px;
   flex: 1 1 auto;
   min-width: 0;
 }
 .novita-preset-pill {
-  padding: 6px 14px;
+  padding: 5px 10px;
   border-radius: 999px;
   border: 1px solid var(--border-light);
   background: var(--card);
   color: var(--ink-teal-dark);
-  font-size: 0.82rem;
+  font-size: 0.78rem;
   font-weight: 700;
   cursor: pointer;
   white-space: nowrap;
@@ -1846,19 +1846,19 @@ body.mode-discover .unified-categories-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
 }
 .novita-tool-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 13px;
+  gap: 5px;
+  padding: 5px 10px;
   border-radius: 999px;
   border: 1px solid var(--border-light);
   background: var(--card);
   color: var(--ink-teal-dark);
-  font-size: 0.82rem;
+  font-size: 0.78rem;
   font-weight: 700;
   cursor: pointer;
   white-space: nowrap;
@@ -1873,9 +1873,14 @@ body.mode-discover .unified-categories-row {
   cursor: not-allowed;
 }
 .novita-tool-similar.active {
-  background: var(--ink-teal-soft);
+  background: var(--ink-teal);
   border-color: var(--ink-teal);
-  color: var(--ink-teal-dark);
+  color: #ffffff;
+  box-shadow: 0 1px 4px rgba(17, 94, 99, 0.25);
+}
+.novita-tool-similar.active:hover:not(:disabled) {
+  background: var(--ink-teal-dark);
+  border-color: var(--ink-teal-dark);
 }
 .novita-tool-surprise {
   background: var(--accent-primary-pill-bg);
@@ -2015,46 +2020,34 @@ body.mode-discover .unified-categories-row {
   flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 8px 14px;
-  margin: 14px 2px 12px;
+  gap: 6px 12px;
+  margin: 12px 2px 12px;
 }
 .novita-view-title-group {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 6px 12px;
+  gap: 4px 8px;
   min-width: 0;
 }
-.novita-view-title {
-  margin: 0;
-  font-size: 1.12rem;
+.novita-view-count-label {
+  font-size: 0.88rem;
   font-weight: 800;
   color: var(--ink-teal-dark);
   line-height: 1.25;
 }
 .novita-view-subtitle {
-  font-size: 0.82rem;
+  font-size: 0.84rem;
   color: var(--muted);
+  font-weight: 600;
+}
+.novita-view-similar-ref {
+  font-size: 0.84rem;
+  color: var(--ink-teal-dark);
   font-weight: 500;
 }
-.novita-view-reset {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 11px;
-  border-radius: 999px;
-  border: 1px solid var(--accent-primary-pill-border);
-  background: var(--accent-primary-pill-bg);
-  color: var(--accent-primary-pill-text);
-  font-size: 0.78rem;
-  font-weight: 700;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 0.14s ease, border-color 0.14s ease;
-}
-.novita-view-reset:hover {
-  background: #fbd5df;
-  border-color: var(--accent-primary-border);
+.novita-view-similar-ref strong {
+  font-weight: 800;
 }
 .novita-filter-label {
   color: var(--ink-teal-dark);

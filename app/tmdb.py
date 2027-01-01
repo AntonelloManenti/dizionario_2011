@@ -1346,117 +1346,184 @@ def discover_latest_tmdb_movies(
 
     raw_preset = str(flt.get("preset") or "").strip().lower()
     valid_presets = (
-        {"top_rated", "hidden_gems", "miniseries", "classics"}
+        {"latest", "top_rated", "hidden_gems", "miniseries", "classics", "catalog"}
         if is_tv
-        else {"top_rated", "hidden_gems", "short", "classics"}
+        else {"latest", "top_rated", "hidden_gems", "short", "classics", "catalog"}
     )
-    active_preset = raw_preset if (not has_filters and raw_preset in valid_presets) else ""
+    active_preset = raw_preset if raw_preset in valid_presets else "latest"
 
-    has_past_year = False
-    year_params: dict[str, Any] = {}
+    requested_sort = str(flt.get("sort_by") or "").strip().lower()
+    has_custom_sort = bool(requested_sort and requested_sort != "preset")
+
+    # Determine preset base constraints (always combined in AND with manual filters)
+    preset_default_sort = default_sort
+    preset_date_lte: str | None = today_str
+    preset_vote_min: float | None = None
+    preset_vote_count_min: int | None = None
+    preset_vote_count_max: int | None = None
+    preset_extra: dict[str, Any] = {}
+    use_tv_without_genres = is_tv
+
+    if active_preset == "catalog":
+        preset_default_sort = "popularity.desc"
+        preset_date_lte = None
+    elif active_preset == "top_rated":
+        preset_default_sort = "vote_average.desc"
+        preset_vote_count_min = 250 if is_tv else 400
+    elif active_preset == "hidden_gems":
+        preset_default_sort = "vote_average.desc"
+        preset_vote_min = 7.3
+        preset_vote_count_min = 30 if is_tv else 80
+        preset_vote_count_max = 250 if is_tv else 600
+    elif active_preset == "short" and not is_tv:
+        preset_default_sort = "vote_average.desc"
+        preset_extra["with_runtime.gte"] = 60
+        preset_extra["with_runtime.lte"] = 95
+        preset_vote_count_min = 150
+    elif active_preset == "miniseries" and is_tv:
+        preset_default_sort = "vote_average.desc"
+        preset_extra["with_type"] = 2
+        preset_vote_count_min = 50
+    elif active_preset == "classics":
+        preset_default_sort = "vote_average.desc"
+        preset_date_lte = "1999-12-31" if is_tv else "1989-12-31"
+        preset_vote_count_min = 80 if is_tv else 250
+    else:
+        # "latest"
+        preset_default_sort = default_sort
+        preset_date_lte = today_str
+
+    if has_custom_sort:
+        if requested_sort in ("rating", "vote_average.desc"):
+            sort_by = "vote_average.desc"
+        elif requested_sort in ("latest", "year", "primary_release_date.desc", "first_air_date.desc", "seasons", "episodes"):
+            sort_by = default_sort
+        elif requested_sort in ("popularity", "popularity.desc"):
+            sort_by = "popularity.desc"
+        else:
+            sort_by = preset_default_sort
+    else:
+        sort_by = preset_default_sort
+
+    if active_preset == "latest":
+        preset_vote_count_min = 20 if ((has_filters or has_custom_sort) and sort_by == "vote_average.desc") else 5
+
+    # Compute user date bounds and intersect in AND with preset_date_lte
+    user_gte: str | None = None
+    user_lte: str | None = None
+    exact_year: int | None = None
     apply_exact_years_postfilter = False
+    empty_intersection = False
 
     if year_from is not None or year_to is not None:
         if year_from is not None and year_to is not None:
             lo, hi = (year_from, year_to) if year_from <= year_to else (year_to, year_from)
             if lo == hi:
-                year_params[year_key] = lo
-                has_past_year = lo < current_year
+                exact_year = lo
             else:
-                year_params[date_gte_key] = f"{lo}-01-01"
-                year_params[date_lte_key] = min(today_str, f"{hi}-12-31")
-                has_past_year = lo < current_year or hi < current_year
+                user_gte = f"{lo}-01-01"
+                user_lte = min(today_str, f"{hi}-12-31")
         elif year_from is not None:
-            year_params[date_gte_key] = f"{year_from}-01-01"
-            year_params[date_lte_key] = today_str
-            has_past_year = year_from < current_year
+            user_gte = f"{year_from}-01-01"
+            user_lte = today_str
         elif year_to is not None:
-            year_params[date_lte_key] = min(today_str, f"{year_to}-12-31")
-            has_past_year = year_to < current_year
+            user_lte = min(today_str, f"{year_to}-12-31")
     elif decade_bounds is not None:
         d_gte, d_lte = decade_bounds
         if d_gte:
-            year_params[date_gte_key] = d_gte
-        year_params[date_lte_key] = min(today_str, d_lte)
-        has_past_year = True
+            user_gte = d_gte
+        user_lte = min(today_str, d_lte)
     elif len(selected_years) == 1:
-        year_params[year_key] = selected_years[0]
-        has_past_year = selected_years[0] < current_year
+        exact_year = selected_years[0]
         apply_exact_years_postfilter = True
     elif len(selected_years) > 1:
-        min_y, max_y = min(selected_years), max(selected_years)
-        year_params[date_gte_key] = f"{min_y}-01-01"
-        year_params[date_lte_key] = min(today_str, f"{max_y}-12-31")
-        has_past_year = any(y < current_year for y in selected_years)
-        apply_exact_years_postfilter = True
-
-    requested_sort = str(flt.get("sort_by") or "").strip().lower()
-    if has_filters:
-        if requested_sort in ("rating", "vote_average.desc"):
-            sort_by = "vote_average.desc"
-        elif requested_sort in ("latest", "year", "primary_release_date.desc", "first_air_date.desc", "seasons", "episodes"):
-            sort_by = default_sort
-        elif requested_sort in ("popularity.desc",):
-            sort_by = "popularity.desc"
+        if preset_date_lte:
+            max_preset_y = int(preset_date_lte[:4])
+            selected_years_set = {y for y in selected_years_set if y <= max_preset_y}
+        if not selected_years_set:
+            empty_intersection = True
         else:
-            sort_by = default_sort
-    else:
-        sort_by = default_sort
-
-    vote_count_min = 20 if (has_filters and sort_by == "vote_average.desc") else 5
+            min_y, max_y = min(selected_years_set), max(selected_years_set)
+            user_gte = f"{min_y}-01-01"
+            user_lte = min(today_str, f"{max_y}-12-31")
+            apply_exact_years_postfilter = True
 
     params: dict[str, Any] = {
         "language": "it-IT",
         "include_adult": "false",
-        date_lte_key: today_str,
         "sort_by": sort_by,
-        "vote_count.gte": vote_count_min,
     }
-    params.update(year_params)
+    params.update(preset_extra)
+
+    if preset_vote_count_min is not None:
+        params["vote_count.gte"] = preset_vote_count_min
+    if preset_vote_count_max is not None:
+        params["vote_count.lte"] = preset_vote_count_max
+
+    if exact_year is not None:
+        if preset_date_lte and f"{exact_year}-01-01" > preset_date_lte:
+            empty_intersection = True
+        else:
+            params[year_key] = exact_year
+            if preset_date_lte and preset_date_lte < f"{exact_year}-12-31":
+                params[date_lte_key] = preset_date_lte
+    else:
+        eff_gte = user_gte
+        if preset_date_lte and user_lte:
+            eff_lte: str | None = min(preset_date_lte, user_lte)
+        else:
+            eff_lte = preset_date_lte or user_lte
+        if eff_gte and eff_lte and eff_gte > eff_lte:
+            empty_intersection = True
+        else:
+            if eff_gte:
+                params[date_gte_key] = eff_gte
+            if eff_lte:
+                params[date_lte_key] = eff_lte
+
+    if is_tv and active_preset == "latest" and (has_filters or has_custom_sort) and not has_year_filter:
+        thirty_days_ago_str = (now_dt - timedelta(days=30)).strftime("%Y-%m-%d")
+        params["air_date.gte"] = thirty_days_ago_str
+        params["air_date.lte"] = today_str
 
     if genre_ids_param:
         params["with_genres"] = "|".join(genre_ids_param)
 
+    if use_tv_without_genres:
+        requested_genre_ints = {int(g) for g in genre_ids_param if g.isdigit()}
+        remaining_excluded = sorted(_TV_DISCOVER_EXCLUDED_GENRE_IDS - requested_genre_ints)
+        if remaining_excluded:
+            params["without_genres"] = ",".join(str(g) for g in remaining_excluded)
+
+    user_vmin_f: float | None = None
+    user_vmax_f: float | None = None
     if raw_vmin:
         try:
-            params["vote_average.gte"] = float(raw_vmin)
+            user_vmin_f = float(raw_vmin)
         except ValueError:
             pass
     if raw_vmax:
         try:
-            params["vote_average.lte"] = float(raw_vmax)
+            user_vmax_f = float(raw_vmax)
         except ValueError:
             pass
 
+    eff_vmin = (
+        max(preset_vote_min, user_vmin_f)
+        if (preset_vote_min is not None and user_vmin_f is not None)
+        else (preset_vote_min if preset_vote_min is not None else user_vmin_f)
+    )
+    eff_vmax = user_vmax_f
+    if eff_vmin is not None and eff_vmax is not None and eff_vmin > eff_vmax:
+        empty_intersection = True
+    else:
+        if eff_vmin is not None:
+            params["vote_average.gte"] = eff_vmin
+        if eff_vmax is not None:
+            params["vote_average.lte"] = eff_vmax
+
     if country_codes:
         params["with_origin_country"] = "|".join(country_codes)
-
-    if active_preset:
-        params = {
-            "language": "it-IT",
-            "include_adult": "false",
-            date_lte_key: today_str,
-            "sort_by": "vote_average.desc",
-        }
-        if is_tv:
-            params["without_genres"] = _TV_WITHOUT_GENRES_PARAM
-        if active_preset == "top_rated":
-            params["vote_count.gte"] = 250 if is_tv else 400
-        elif active_preset == "hidden_gems":
-            params["vote_average.gte"] = 7.3
-            params["vote_count.gte"] = 30 if is_tv else 80
-            params["vote_count.lte"] = 250 if is_tv else 600
-        elif active_preset == "short" and not is_tv:
-            params["with_runtime.gte"] = 60
-            params["with_runtime.lte"] = 95
-            params["vote_count.gte"] = 150
-        elif active_preset == "miniseries" and is_tv:
-            params["with_type"] = 2
-            params["vote_count.gte"] = 50
-        elif active_preset == "classics":
-            params[date_lte_key] = "1999-12-31" if is_tv else "1989-12-31"
-            params["vote_count.gte"] = 80 if is_tv else 250
-        sort_by = str(params["sort_by"])
 
     try:
         genres_list_all = get_tmdb_genres(key, media_type=media_type)
@@ -1469,9 +1536,26 @@ def discover_latest_tmdb_movies(
         else genres_list_all
     )
 
+    if empty_intersection:
+        return {
+            "ok": True,
+            "mode": "filtered" if has_filters else "preset",
+            "preset": "" if active_preset == "latest" else active_preset,
+            "media_type": media_type,
+            "sort_by": sort_by,
+            "page": req_page,
+            "total_pages": 1,
+            "total_results": 0,
+            "has_more": False,
+            "missing_summary_ids": [],
+            "items": [],
+            "total": 0,
+            "genres": genres_list,
+        }
+
     # Unfiltered initial view -> pages 1, 2, 3 -> up to 60 titles
     fast_mode = str(flt.get("fast") or "").strip().lower() in ("1", "true", "yes")
-    if not has_filters and not active_preset:
+    if not has_filters and not has_custom_sort and active_preset == "latest":
         if is_tv:
             thirty_days_ago_str = (now_dt - timedelta(days=30)).strftime("%Y-%m-%d")
             tv_init_params: dict[str, Any] = {
@@ -1766,8 +1850,8 @@ def discover_latest_tmdb_movies(
 
     return {
         "ok": True,
-        "mode": "preset" if active_preset else "filtered",
-        "preset": active_preset,
+        "mode": "filtered" if has_filters else "preset",
+        "preset": "" if active_preset == "latest" else active_preset,
         "media_type": media_type,
         "sort_by": sort_by,
         "page": req_page,

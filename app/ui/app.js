@@ -1183,7 +1183,7 @@ let novitaVoteMin = '';
 let novitaVoteMax = '';
 let novitaSelectedCountries = new Set();
 let novitaDistribution = 'both'; // 'both' | 'it' | 'foreign'
-let novitaUserSort = 'latest'; // 'latest' | 'seasons' | 'episodes' | 'year' | 'rating'
+let novitaUserSort = 'preset'; // 'preset' | 'latest' | 'seasons' | 'episodes' | 'year' | 'rating'
 let novitaLastItems = [];
 let novitaMode = 'latest60';
 let novitaSortBy = '';
@@ -1217,7 +1217,7 @@ function createEmptyDiscoverState() {
     voteMax: '',
     selectedCountries: new Set(),
     distribution: 'both',
-    userSort: 'latest',
+    userSort: 'preset',
     lastItems: [],
     mode: 'latest60',
     sortBy: '',
@@ -3078,6 +3078,7 @@ const NOVITA_PRESETS_MOVIE = [
   { key: 'hidden_gems', label: 'Gemme nascoste' },
   { key: 'short', label: 'Brevi (≤ 95 min)' },
   { key: 'classics', label: 'Classici' },
+  { key: 'catalog', label: 'Intero catalogo' },
 ];
 
 const NOVITA_PRESETS_TV = [
@@ -3086,6 +3087,7 @@ const NOVITA_PRESETS_TV = [
   { key: 'hidden_gems', label: 'Gemme nascoste' },
   { key: 'miniseries', label: 'Miniserie' },
   { key: 'classics', label: 'Classici' },
+  { key: 'catalog', label: 'Intero catalogo' },
 ];
 
 function getNovitaPresets(mtype) {
@@ -3118,16 +3120,20 @@ function clearNovitaManualFiltersState() {
   novitaVoteMax = '';
   novitaSelectedCountries.clear();
   novitaDistribution = 'both';
-  novitaUserSort = 'latest';
+  novitaUserSort = 'preset';
 }
 
 function syncNovitaPresetWithManualFilters() {
-  if (hasActiveNovitaFilters()) {
-    novitaActivePreset = '';
+  if (novitaSimilarTo) {
+    // /recommendations does not support /discover filters: switch cleanly to Intero catalogo + filter
     novitaSimilarTo = null;
-  } else if (!novitaSimilarTo) {
+    novitaActivePreset = 'catalog';
+    return true;
+  }
+  if (!novitaActivePreset) {
     novitaActivePreset = 'latest';
   }
+  return false;
 }
 
 function closeNovitaSimilarPopover() {
@@ -3189,7 +3195,10 @@ function isNovitaSingleYearFilter() {
 function getNovitaSortOptions() {
   const isTv = novitaMediaType === 'tv';
   const hideYear = isNovitaSingleYearFilter();
-  const opts = [{ value: 'latest', label: 'Ultime uscite' }];
+  const opts = [
+    { value: 'preset', label: 'Predefinito del preset' },
+    { value: 'latest', label: 'Ultime uscite' },
+  ];
   if (isTv) {
     opts.push({ value: 'seasons', label: 'Numero di stagioni' });
     opts.push({ value: 'episodes', label: 'Numero di episodi' });
@@ -3203,7 +3212,7 @@ function getNovitaSortOptions() {
 
 function normalizeNovitaUserSort() {
   const allowed = new Set(getNovitaSortOptions().map(o => o.value));
-  if (!allowed.has(novitaUserSort)) novitaUserSort = 'latest';
+  if (!allowed.has(novitaUserSort)) novitaUserSort = 'preset';
   return novitaUserSort;
 }
 
@@ -3274,10 +3283,10 @@ window.setNovitaMediaType = function(mtype) {
 
 window.selectNovitaPreset = function(presetKey) {
   const key = String(presetKey || 'latest').trim();
-  clearNovitaManualFiltersState();
   novitaSimilarTo = null;
   closeNovitaSimilarPopover();
   novitaActivePreset = key || 'latest';
+  novitaUserSort = 'preset';
   loadNovita(true, false);
 };
 
@@ -3539,9 +3548,13 @@ window.setNovitaDistribution = function(nextDist) {
   const val = (nextDist === 'it' || nextDist === 'foreign') ? nextDist : 'both';
   if (novitaDistribution === val) return;
   novitaDistribution = val;
-  syncNovitaPresetWithManualFilters();
-  if (val === 'both') {
+  const exitedSimilar = syncNovitaPresetWithManualFilters();
+  if (exitedSimilar) {
     loadNovita(true, false);
+    return;
+  }
+  if (val === 'both') {
+    renderNovitaView(novitaLastItems, { skipAutoHydrate: true });
     return;
   }
   // Apply locally on loaded items (fetching missing watch-provider cache entries)
@@ -3550,10 +3563,10 @@ window.setNovitaDistribution = function(nextDist) {
 
 window.setNovitaSortBy = function(nextSort) {
   const sel = resultsEl ? resultsEl.querySelector('[data-novita-field="sort-select"]') : null;
-  novitaUserSort = nextSort || (sel ? sel.value : 'latest') || 'latest';
+  novitaUserSort = nextSort || (sel ? sel.value : 'preset') || 'preset';
   normalizeNovitaUserSort();
-  if (!hasActiveNovitaFilters()) return;
-  if (novitaMediaType === 'tv' && (novitaUserSort === 'seasons' || novitaUserSort === 'episodes')) {
+  const exitedSimilar = syncNovitaPresetWithManualFilters();
+  if (!exitedSimilar && novitaMediaType === 'tv' && (novitaUserSort === 'seasons' || novitaUserSort === 'episodes')) {
     sortNovitaTvLoadedByMetric(novitaUserSort);
     return;
   }
@@ -3562,8 +3575,10 @@ window.setNovitaSortBy = function(nextSort) {
 
 window.resetNovitaFilters = function() {
   clearNovitaManualFiltersState();
-  novitaActivePreset = 'latest';
-  novitaSimilarTo = null;
+  if (novitaSimilarTo || !novitaActivePreset) {
+    novitaSimilarTo = null;
+    novitaActivePreset = 'latest';
+  }
   closeNovitaSimilarPopover();
   loadNovita(true, false);
 };
@@ -3573,53 +3588,28 @@ window.loadMoreNovita = function() {
   loadNovita(true, true);
 };
 
-function renderNovitaViewHeaderHtml(options = {}) {
-  const isTv = novitaMediaType === 'tv';
-  const mediaLabel = isTv ? 'Serie TV' : 'Film';
-  const hasAny = hasActiveNovitaFilters();
-  const isDefaultLatest = !novitaSimilarTo && !hasAny && (!novitaActivePreset || novitaActivePreset === 'latest');
-  const visibleCount = getNovitaVisibleItems().length;
-
-  let title = '';
-  let subtitle = '';
+function getNovitaViewCountText(loading = false) {
+  if (loading) return '';
   if (novitaSimilarTo) {
-    const yr = novitaSimilarTo.year ? ` (${novitaSimilarTo.year})` : '';
-    title = `Simili a: ${novitaSimilarTo.title}${yr}`;
-    if (!options.loading) {
-      subtitle = `${visibleCount} ${visibleCount === 1 ? 'titolo consigliato' : 'titoli consigliati'}`;
-    }
-  } else if (hasAny) {
-    title = `Risultati filtrati — ${mediaLabel}`;
-    if (!options.loading) {
-      subtitle = getNovitaFilterCountLabel();
-    }
-  } else if (novitaActivePreset && novitaActivePreset !== 'latest') {
-    const presetLabel = getNovitaPresetLabel(novitaActivePreset, novitaMediaType);
-    title = `${presetLabel} — ${mediaLabel}`;
-    if (!options.loading) {
-      const tot = Number(novitaTotalResults || novitaLastItems.length);
-      subtitle = `${tot.toLocaleString('it-IT')} titoli`;
-    }
-  } else {
-    title = `Ultime uscite — ${mediaLabel}`;
-    if (!options.loading && novitaLastItems.length > 0) {
-      subtitle = isTv
-        ? `${novitaLastItems.length} titoli · ordinati per ultimo episodio`
-        : `${novitaLastItems.length} titoli · ordinati per data di uscita`;
-    }
+    const vc = getNovitaVisibleItems().length;
+    return `${vc} ${vc === 1 ? 'titolo consigliato' : 'titoli consigliati'}`;
   }
+  return getNovitaFilterCountLabel();
+}
 
-  const resetHtml = !isDefaultLatest
-    ? `<button type="button" class="novita-view-reset" onclick="resetNovitaFilters()">× Torna alle ultime uscite</button>`
+function renderNovitaViewHeaderHtml(options = {}) {
+  const countText = getNovitaViewCountText(Boolean(options.loading));
+  const similarRefHtml = novitaSimilarTo
+    ? `<span class="novita-view-similar-ref">· Simili a: <strong>${escHtml(novitaSimilarTo.title)}${novitaSimilarTo.year ? ` (${escHtml(String(novitaSimilarTo.year))})` : ''}</strong></span>`
     : '';
 
   return `
     <div class="novita-view-header">
       <div class="novita-view-title-group">
-        <h2 class="novita-view-title">${escHtml(title)}</h2>
-        ${subtitle ? `<span class="novita-view-subtitle">${escHtml(subtitle)}</span>` : '<span class="novita-view-subtitle"></span>'}
+        <span class="novita-view-count-label">Titoli trovati:</span>
+        <span class="novita-view-subtitle">${escHtml(countText)}</span>
+        ${similarRefHtml}
       </div>
-      ${resetHtml}
     </div>
   `;
 }
@@ -3632,7 +3622,7 @@ function renderNovitaFilterBoxHtml(options = {}) {
   const surpriseDisabled = options.loading || visibleCount === 0;
 
   const presetPillsHtml = presets.map(p => {
-    const isActive = !hasAny && !novitaSimilarTo && (novitaActivePreset === p.key || (!novitaActivePreset && p.key === 'latest'));
+    const isActive = !novitaSimilarTo && (novitaActivePreset === p.key || (!novitaActivePreset && p.key === 'latest'));
     return `<button type="button" class="novita-preset-pill${isActive ? ' active' : ''}" onclick="selectNovitaPreset('${p.key}')">${escHtml(p.label)}</button>`;
   }).join('');
 
@@ -3812,7 +3802,7 @@ function renderNovitaFilterBoxHtml(options = {}) {
           <div class="novita-footer-left">
             ${footerStatusHtml}
             <label class="novita-sort-wrap">Ordina per:
-              <select data-novita-field="sort-select" class="unified-sort-select"${hasAny ? '' : ' disabled title="Attiva almeno un filtro manuale per cambiare ordinamento"'} onchange="setNovitaSortBy(this.value)">${sortOptionsHtml}</select>
+              <select data-novita-field="sort-select" class="unified-sort-select" onchange="setNovitaSortBy(this.value)">${sortOptionsHtml}</select>
             </label>
             ${localFilterNoteHtml}
           </div>
@@ -3829,10 +3819,14 @@ function getNovitaFilterCountLabel() {
     const loaded = novitaLastItems.length;
     return `Mostrati ${visible} di ${loaded} risultati`;
   }
-  if (novitaMode === 'filtered') {
-    return `Trovati ${Number(novitaTotalResults || 0).toLocaleString('it-IT')} risultati`;
+  if (novitaMode === 'filtered' || novitaMode === 'preset') {
+    const tot = Number(novitaTotalResults || novitaLastItems.length);
+    return `${tot.toLocaleString('it-IT')} ${tot === 1 ? 'titolo' : 'titoli'}`;
   }
-  return `Ultime ${novitaLastItems.length} novità`;
+  if (novitaLastItems.length === 0) return '0 titoli';
+  return novitaMediaType === 'tv'
+    ? `${novitaLastItems.length} titoli · ordinati per ultimo episodio`
+    : `${novitaLastItems.length} titoli · ordinati per data di uscita`;
 }
 
 function evaluateNovitaDistributionForItem(item) {
@@ -3940,19 +3934,7 @@ function updateNovitaFilterCountText() {
   }
   const subEl = resultsEl ? resultsEl.querySelector('.novita-view-subtitle') : null;
   if (subEl) {
-    const hasAny = hasActiveNovitaFilters();
-    if (novitaSimilarTo) {
-      const vc = getNovitaVisibleItems().length;
-      subEl.textContent = `${vc} ${vc === 1 ? 'titolo consigliato' : 'titoli consigliati'}`;
-    } else if (hasAny) {
-      subEl.textContent = getNovitaFilterCountLabel();
-    } else if (novitaActivePreset && novitaActivePreset !== 'latest') {
-      subEl.textContent = `${Number(novitaTotalResults || novitaLastItems.length).toLocaleString('it-IT')} titoli`;
-    } else if (novitaLastItems.length > 0) {
-      subEl.textContent = novitaMediaType === 'tv'
-        ? `${novitaLastItems.length} titoli · ordinati per ultimo episodio`
-        : `${novitaLastItems.length} titoli · ordinati per data di uscita`;
-    }
+    subEl.textContent = getNovitaViewCountText(false);
   }
   const noteEl = resultsEl ? resultsEl.querySelector('.novita-local-filter-note') : null;
   if (noteEl && novitaDistribution !== 'both') {
@@ -4206,6 +4188,7 @@ async function hydrateAndLoadMoreNovitaTv(reqId, initialMissingIds, initialHasMo
     || novitaMediaType !== 'tv'
     || hasActiveNovitaFilters()
     || (novitaActivePreset && novitaActivePreset !== 'latest')
+    || (novitaUserSort && novitaUserSort !== 'preset')
     || Boolean(novitaSimilarTo)
   );
   const todayIso = new Date().toISOString().slice(0, 10);
@@ -4310,15 +4293,16 @@ async function loadNovita(keepScroll = false, append = false) {
   const reqId = ++novitaRequestId;
   const targetPage = append ? (novitaPage + 1) : 1;
   const hasFilters = hasActiveNovitaFilters();
-  const effectivePreset = (!hasFilters && novitaActivePreset && novitaActivePreset !== 'latest') ? novitaActivePreset : '';
-  const activeSort = hasFilters ? normalizeNovitaUserSort() : 'latest';
-  const isUnfilteredTvFast = !append && reqMediaType === 'tv' && !hasFilters && !effectivePreset;
+  const effectivePreset = novitaActivePreset || 'latest';
+  const activeSort = normalizeNovitaUserSort();
+  const hasCustomSort = Boolean(activeSort && activeSort !== 'preset');
+  const isUnfilteredTvFast = !append && reqMediaType === 'tv' && !hasFilters && !hasCustomSort && effectivePreset === 'latest';
   const params = new URLSearchParams();
   params.set('media_type', reqMediaType);
   params.set('page', String(targetPage));
   if (isUnfilteredTvFast) params.set('fast', '1');
   if (effectivePreset) params.set('preset', effectivePreset);
-  if (hasFilters && activeSort && activeSort !== 'latest') params.set('sort_by', activeSort);
+  if (hasCustomSort) params.set('sort_by', activeSort);
   if (novitaSelectedGenres.size > 0) params.set('genres', Array.from(novitaSelectedGenres).join(','));
   if (novitaYearFrom) params.set('year_from', novitaYearFrom);
   if (novitaYearTo) params.set('year_to', novitaYearTo);
@@ -4344,7 +4328,7 @@ async function loadNovita(keepScroll = false, append = false) {
     const boxHtml = renderNovitaFilterBoxHtml({ loading: true }) + renderNovitaViewHeaderHtml({ loading: true });
     const loadingMsg = hasFilters
       ? 'Ricerca titoli filtrati su TMDB...'
-      : (effectivePreset
+      : ((effectivePreset && effectivePreset !== 'latest')
         ? `Caricamento «${getNovitaPresetLabel(effectivePreset, reqMediaType)}» da TMDB...`
         : (isUnfilteredTvFast ? 'Caricamento prime Serie TV da TMDB...' : 'Caricamento delle ultime 60 novità da TMDB...'));
     reqResultsEl.innerHTML = boxHtml + `<div class="empty-msg">${loadingMsg}</div>`;

@@ -835,6 +835,120 @@ class TestTmdbSearch(unittest.TestCase):
             self.assertEqual(d_rec["items"][0]["generi"], "Dramma")
             self.assertEqual(d_rec["items"][0]["recensione"], "Thriller.")
 
+    def test_discover_catalog_preset_and_and_composition_with_filters(self) -> None:
+        import app.tmdb as tmdb_mod
+
+        tmdb_mod._GENRES_CACHE.clear()
+        seen_params: list[dict] = []
+
+        def fake_tmdb(path: str, api_key: str, extra_params: dict | None = None) -> dict:
+            if path == "/genre/movie/list":
+                return {"genres": [{"id": 18, "name": "Dramma"}, {"id": 35, "name": "Commedia"}]}
+            if path == "/genre/tv/list":
+                return {
+                    "genres": [
+                        {"id": 18, "name": "Dramma"},
+                        {"id": 10764, "name": "Reality"},
+                    ]
+                }
+            if path in ("/discover/movie", "/discover/tv"):
+                seen_params.append(dict(extra_params or {}))
+                return {
+                    "total_results": 42,
+                    "total_pages": 3,
+                    "results": [
+                        {
+                            "id": 99,
+                            "title": "Film Test",
+                            "name": "Serie Test",
+                            "release_date": "1982-05-01",
+                            "first_air_date": "1992-05-01",
+                            "vote_average": 8.0,
+                            "vote_count": 300,
+                            "genre_ids": [18],
+                            "origin_country": ["IT"],
+                            "overview": "Trama.",
+                        }
+                    ],
+                }
+            return {}
+
+        with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb):
+            # 1) Intero catalogo (movie): popularity.desc, no editorial date/vote_count limits
+            r_cat_m = tmdb_mod.discover_latest_tmdb_movies("k", filters={"media_type": "movie", "preset": "catalog"})
+            self.assertTrue(r_cat_m["ok"])
+            self.assertEqual(r_cat_m["mode"], "preset")
+            self.assertEqual(r_cat_m["preset"], "catalog")
+            self.assertEqual(seen_params[-1]["sort_by"], "popularity.desc")
+            self.assertNotIn("vote_count.gte", seen_params[-1])
+            self.assertNotIn("primary_release_date.lte", seen_params[-1])
+
+            # 2) Intero catalogo (tv): keeps without_genres unless explicitly requested
+            r_cat_tv = tmdb_mod.discover_latest_tmdb_movies("k", filters={"media_type": "tv", "preset": "catalog"})
+            self.assertTrue(r_cat_tv["ok"])
+            self.assertEqual(seen_params[-1]["sort_by"], "popularity.desc")
+            self.assertEqual(seen_params[-1]["without_genres"], "10763,10764,10766,10767")
+
+            r_cat_tv_req = tmdb_mod.discover_latest_tmdb_movies(
+                "k", filters={"media_type": "tv", "preset": "catalog", "genres": "10764"}
+            )
+            self.assertTrue(r_cat_tv_req["ok"])
+            self.assertEqual(seen_params[-1]["with_genres"], "10764")
+            self.assertEqual(seen_params[-1]["without_genres"], "10763,10766,10767")
+
+            # 3) AND composition: classics + genre + country keeps preset constraints & default sort
+            r_cls_flt = tmdb_mod.discover_latest_tmdb_movies(
+                "k",
+                filters={"media_type": "movie", "preset": "classics", "genres": "18", "countries": "IT"},
+            )
+            self.assertTrue(r_cls_flt["ok"])
+            self.assertEqual(r_cls_flt["mode"], "filtered")
+            self.assertEqual(r_cls_flt["preset"], "classics")
+            self.assertEqual(seen_params[-1]["primary_release_date.lte"], "1989-12-31")
+            self.assertEqual(seen_params[-1]["vote_count.gte"], 250)
+            self.assertEqual(seen_params[-1]["with_genres"], "18")
+            self.assertEqual(seen_params[-1]["with_origin_country"], "IT")
+            self.assertEqual(seen_params[-1]["sort_by"], "vote_average.desc")
+
+            # 4) AND composition: classics + out-of-range year short-circuits to 0 results without calling TMDB
+            calls_before = len(seen_params)
+            r_cls_empty = tmdb_mod.discover_latest_tmdb_movies(
+                "k",
+                filters={"media_type": "movie", "preset": "classics", "year_from": "2010"},
+            )
+            self.assertTrue(r_cls_empty["ok"])
+            self.assertEqual(r_cls_empty["items"], [])
+            self.assertEqual(r_cls_empty["total_results"], 0)
+            self.assertEqual(len(seen_params), calls_before)
+
+            # 5) AND composition: hidden_gems + vote_min uses max(7.3, user_min); vote_max < 7.3 short-circuits
+            r_gems_v = tmdb_mod.discover_latest_tmdb_movies(
+                "k",
+                filters={"media_type": "movie", "preset": "hidden_gems", "vote_min": "6.5", "genres": "18"},
+            )
+            self.assertTrue(r_gems_v["ok"])
+            self.assertEqual(seen_params[-1]["vote_average.gte"], 7.3)
+            self.assertEqual(seen_params[-1]["vote_count.gte"], 80)
+            self.assertEqual(seen_params[-1]["vote_count.lte"], 600)
+
+            calls_before = len(seen_params)
+            r_gems_empty = tmdb_mod.discover_latest_tmdb_movies(
+                "k",
+                filters={"media_type": "movie", "preset": "hidden_gems", "vote_max": "6.0"},
+            )
+            self.assertTrue(r_gems_empty["ok"])
+            self.assertEqual(r_gems_empty["items"], [])
+            self.assertEqual(len(seen_params), calls_before)
+
+            # 6) Explicit sort_by overrides preset default sort
+            r_sort_override = tmdb_mod.discover_latest_tmdb_movies(
+                "k",
+                filters={"media_type": "movie", "preset": "classics", "sort_by": "latest"},
+            )
+            self.assertTrue(r_sort_override["ok"])
+            self.assertEqual(seen_params[-1]["sort_by"], "primary_release_date.desc")
+            self.assertEqual(seen_params[-1]["primary_release_date.lte"], "1989-12-31")
+
 
 if __name__ == "__main__":
     unittest.main()
