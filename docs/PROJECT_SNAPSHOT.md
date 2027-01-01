@@ -5,18 +5,19 @@
 
 ## Git & Version State
 <!-- SNAPSHOT_GIT_START -->
-- **Ultimo aggiornamento:** `2026-12-31 15:47 UTC`
+- **Ultimo aggiornamento:** `2027-01-01 02:22 UTC`
 - **Branch attivo:** `dev`
-- **Versione:** `1.0.39 (stable, from app/__init__.py)`
+- **Versione:** `1.0.40 (stable, from app/__init__.py)`
 - **Stato Git (`git status --short`):**
-  - `M app/__init__.py`
+  - `M STATO_PROGETTO.md`
+  - ` M app/__init__.py`
 - **Ultimi commit:**
-  - `8cee3f1 feat: restyle Sfoglia e scopri with 2-column grid, OR genres, distribution filter, dynamic sorting, and summary caches (v1.0.39-beta.1)`
-  - `79d53e6 chore(release): merge dev into main and release v1.0.38`
-  - `52654d1 chore(release): bump version to 1.0.38-beta.1`
-  - `07ad8b7 feat: add simplified/advanced views for official free and subscription streaming settings with TMDB provider catalog`
-  - `2db995a feat: move YouTube API key card exclusively to streaming settings and add eye visibility toggle to all API keys`
-- **Ultimi tag:** `v1.0.39-beta.1`, `v1.0.38`, `v1.0.38-beta.1`, `v1.0.37-beta.1`, `v1.0.37`
+  - `b44dbc6 chore(release): bump version to v1.0.40-beta.6`
+  - `c801051 feat(search): split search selectors into 2 centered rows and fix crimson adv toggle active state`
+  - `c4c3d3c feat(search): restyle 4x3 advanced filter drawer, add TROVATO IN and IMDb sort in results panel`
+  - `0f224cf feat(search): unify filter panel, 2-col cards, modal metadata, and same-director/creator filmography`
+  - `7f92251 feat(discover): keep 30-day TV latest window with filters, add close-and-reset button, and sync popover/preset filter state`
+- **Ultimi tag:** `v1.0.40-beta.6`, `v1.0.40-beta.5`, `v1.0.40-beta.4`, `v1.0.40-beta.3`, `v1.0.40-beta.2`
 <!-- SNAPSHOT_GIT_END -->
 
 ## Governance Files

@@ -7,8 +7,10 @@ from pathlib import Path
 
 from app.db import (
     ensure_local_db,
+    find_films_by_directors,
     get_film_by_id,
     mark_film_verified,
+    parse_director_names,
     search_films,
     update_film,
 )
@@ -111,6 +113,37 @@ class TestDatabase(unittest.TestCase):
             self.assertEqual(updated["verificato"], 1)
             self.assertEqual(updated["verificato_fonte"], "Wikipedia IT")
             self.assertEqual(updated["stelle"], 4.0)
+
+    def test_parse_director_names_and_find_by_directors(self) -> None:
+        self.assertEqual(parse_director_names("Paolo e Vittorio Taviani"), ["Paolo Taviani", "Vittorio Taviani"])
+        self.assertEqual(parse_director_names("Joel Coen [ed Ethan Coen]"), ["Joel Coen", "Ethan Coen"])
+        ocr_bled = (
+            "Roberto Rossellini. Film in due episodi, Il miracolo (con Anna Magnani, Federico Fellini). "
+            "Due diversi tipi d'amore."
+        )
+        self.assertEqual(parse_director_names(ocr_bled), ["Roberto Rossellini"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "test.db"
+            _create_sample_db(db)
+            conn = sqlite3.connect(str(db))
+            conn.executemany(
+                "INSERT INTO films (titolo_it, anno, regista) VALUES (?, ?, ?)",
+                [
+                    ("Amarcord", 1973, "Federico Fellini"),
+                    ("L'amore", 1948, ocr_bled),
+                    ("Good Morning Babilonia", 1987, "Paolo e Vittorio Taviani"),
+                    ("Masoch", 1980, "Franco Brogi Taviani"),
+                ],
+            )
+            conn.commit()
+            conn.close()
+
+            fellini = find_films_by_directors(db, ["Federico Fellini"], readonly=True)
+            self.assertEqual({f["titolo_it"] for f in fellini}, {"La dolce vita", "Amarcord"})
+
+            taviani = find_films_by_directors(db, ["Paolo Taviani"], readonly=True)
+            self.assertEqual([f["titolo_it"] for f in taviani], ["Good Morning Babilonia"])
 
 
 if __name__ == "__main__":

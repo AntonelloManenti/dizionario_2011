@@ -63,18 +63,24 @@ from app.tmdb import (
     get_tmdb_genres,
     get_tmdb_movie_detail,
     get_tmdb_recommendations,
+    get_tmdb_recommendations_for_discover,
     get_tmdb_tv_detail,
     get_tmdb_watch_providers_catalog,
     search_tmdb,
+    search_tmdb_for_discover,
+    suggest_tmdb_titles,
 )
 from app.tv_sources import list_tv_sources, normalize_tv_record, search_tv_sources
 from app.unified_search import (
+    get_same_creator_works,
     is_network_online,
     run_web_search_cached,
     search_all_sources,
     search_wikipedia_entries,
 )
 from app.updater import (
+    UpdateCancelledError,
+    cancel_update_download,
     check_for_updates,
     cleanup_legacy_installations,
     download_and_verify_update,
@@ -355,6 +361,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 flat = {k: v[0] for k, v in qs.items() if v}
                 q = flat.get("q", "")
                 mtype = str(flat.get("media_type") or "movie").strip().lower()
+                imdb_min_raw = flat.get("imdb_min", "").strip()
+                imdb_min = float(imdb_min_raw) if imdb_min_raw else None
                 settings = load_settings(ctx.settings_path)
                 fn = (
                     (lambda: search_tv_sources(q, settings.get("tmdb_api_key", ""), filters=flat))
@@ -363,7 +371,11 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 )
                 res, web_items, web_st = _run_with_parallel_web(fn, q, settings)
                 for g in (res.get("groups") or []):
-                    g["items"] = enrich_films_with_imdb(g.get("items") or [])
+                    g_items = enrich_films_with_imdb(g.get("items") or [])
+                    if imdb_min is not None:
+                        g_items = filter_and_sort_by_imdb(g_items, imdb_min=imdb_min)
+                        g["total_count"] = len(g_items)
+                    g["items"] = g_items
                 res["web_results"] = web_items
                 res["web_status"] = web_st
                 status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
@@ -374,6 +386,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 qs = urllib.parse.parse_qs(parsed.query)
                 flat = {k: v[0] for k, v in qs.items() if v}
                 q = flat.get("q", "")
+                imdb_min_raw = flat.get("imdb_min", "").strip()
+                imdb_min = float(imdb_min_raw) if imdb_min_raw else None
                 settings = load_settings(ctx.settings_path)
                 res, web_items, web_st = _run_with_parallel_web(
                     lambda: search_omdb(q, settings.get("omdb_api_key", ""), filters=flat),
@@ -381,7 +395,11 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     settings,
                 )
                 for g in (res.get("groups") or []):
-                    g["items"] = enrich_films_with_imdb(g.get("items") or [])
+                    g_items = enrich_films_with_imdb(g.get("items") or [])
+                    if imdb_min is not None:
+                        g_items = filter_and_sort_by_imdb(g_items, imdb_min=imdb_min)
+                        g["total_count"] = len(g_items)
+                    g["items"] = g_items
                 res["web_results"] = web_items
                 res["web_status"] = web_st
                 status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
@@ -459,17 +477,90 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json({"ok": False, "error": str(exc)}, 502)
                 return
 
+            if path == "/api/tmdb/suggest":
+                qs = urllib.parse.parse_qs(parsed.query)
+                q = (qs.get("q") or [""])[0]
+                mtype = str((qs.get("media_type") or ["movie"])[0]).strip().lower()
+                if mtype not in ("movie", "tv"):
+                    mtype = "movie"
+                include_people = str((qs.get("include_people") or [""])[0]).strip().lower() in ("1", "true", "yes")
+                raw_limit = (qs.get("limit") or ["5" if include_people else "8"])[0]
+                try:
+                    limit_val = max(1, min(int(raw_limit), 15))
+                except ValueError:
+                    limit_val = 5 if include_people else 8
+                settings = load_settings(ctx.settings_path)
+                res = suggest_tmdb_titles(
+                    q,
+                    settings.get("tmdb_api_key", ""),
+                    media_type=mtype,
+                    limit=limit_val,
+                    include_people=include_people,
+                )
+                status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
+                self._send_json(res, status)
+                return
+
+            if path == "/api/tmdb/discover-search":
+                qs = urllib.parse.parse_qs(parsed.query)
+                q = (qs.get("q") or [""])[0]
+                mtype = str((qs.get("media_type") or ["movie"])[0]).strip().lower()
+                if mtype not in ("movie", "tv"):
+                    mtype = "movie"
+                raw_pid = (qs.get("person_id") or [""])[0].strip()
+                pid_val = int(raw_pid) if raw_pid.isdigit() else None
+                raw_limit = (qs.get("limit") or ["30"])[0]
+                try:
+                    limit_val = max(1, min(int(raw_limit), 50))
+                except ValueError:
+                    limit_val = 30
+                settings = load_settings(ctx.settings_path)
+                res = search_tmdb_for_discover(
+                    q,
+                    settings.get("tmdb_api_key", ""),
+                    media_type=mtype,
+                    person_id=pid_val,
+                    limit=limit_val,
+                )
+                if res.get("items"):
+                    if mtype == "tv":
+                        res["items"] = [normalize_tv_record(it, source="tmdb") for it in res["items"]]
+                    res["items"] = enrich_films_with_imdb(res["items"])
+                status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
+                self._send_json(res, status)
+                return
+
             if path == "/api/tmdb/recommendations":
                 qs = urllib.parse.parse_qs(parsed.query)
                 raw_id = (qs.get("id") or [""])[0]
                 mtype = str((qs.get("media_type") or ["movie"])[0]).strip().lower()
                 if mtype not in ("movie", "tv"):
                     mtype = "movie"
+                mode = str((qs.get("mode") or [""])[0]).strip().lower()
                 if not raw_id.isdigit():
                     self._send_json({"ok": False, "items": [], "error": "ID TMDB non valido."}, 400)
                     return
                 settings = load_settings(ctx.settings_path)
                 try:
+                    if mode == "discover":
+                        raw_limit = (qs.get("limit") or ["20"])[0]
+                        try:
+                            limit_val = max(1, min(int(raw_limit), 40))
+                        except ValueError:
+                            limit_val = 20
+                        res = get_tmdb_recommendations_for_discover(
+                            int(raw_id),
+                            settings.get("tmdb_api_key", ""),
+                            media_type=mtype,
+                            limit=limit_val,
+                        )
+                        if res.get("items"):
+                            if mtype == "tv":
+                                res["items"] = [normalize_tv_record(it, source="tmdb") for it in res["items"]]
+                            res["items"] = enrich_films_with_imdb(res["items"])
+                        status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
+                        self._send_json(res, status)
+                        return
                     items = get_tmdb_recommendations(
                         int(raw_id),
                         settings.get("tmdb_api_key", ""),
@@ -495,15 +586,16 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         q_title = str(film.get("titolo_it") or film.get("titolo_orig") or "").strip()
                         if q_title:
                             try:
-                                loc_res = search_films(
-                                    ctx.db_path,
-                                    query=q_title,
-                                    year_min=film.get("anno"),
-                                    year_max=film.get("anno"),
-                                    fields=["titolo_it", "titolo_orig"],
-                                )
+                                loc_params: dict[str, Any] = {
+                                    "q": q_title,
+                                    "fields": ["titolo_it", "titolo_orig"],
+                                }
+                                if film.get("anno"):
+                                    loc_params["year_min"] = int(film["anno"]) - 1
+                                    loc_params["year_max"] = int(film["anno"]) + 1
+                                loc_groups = search_films(ctx.db_path, loc_params, readonly=True)
                                 loc_items = [
-                                    it for g in (loc_res.get("groups") or []) for it in (g.get("items") or [])
+                                    it for g in (loc_groups or []) for it in (g.get("items") or [])
                                 ]
                                 norm_it = q_title.lower().strip()
                                 norm_orig = str(film.get("titolo_orig") or "").lower().strip()
@@ -522,6 +614,53 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json({"ok": True, "film": film})
                 except Exception as exc:
                     self._send_json({"ok": False, "error": str(exc)}, 502)
+                return
+
+            if path == "/api/film":
+                qs = urllib.parse.parse_qs(parsed.query)
+                raw_id = (qs.get("id") or [""])[0]
+                if not raw_id.isdigit():
+                    self._send_json({"ok": False, "error": "ID film locale non valido."}, 400)
+                    return
+                try:
+                    film = get_film_by_id(ctx.db_path, int(raw_id))
+                    if not film:
+                        self._send_json({"ok": False, "error": "Film non trovato nel database locale."}, 404)
+                        return
+                    enriched = enrich_films_with_imdb([film])[0]
+                    self._send_json({"ok": True, "film": enriched})
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, 500)
+                return
+
+            if path == "/api/dictionary/same-creator":
+                qs = urllib.parse.parse_qs(parsed.query)
+                mtype = str((qs.get("media_type") or ["movie"])[0]).strip().lower()
+                raw_names = (qs.get("names") or [""])[0]
+                raw_pids = (qs.get("person_ids") or [""])[0]
+                ex_tmdb = (qs.get("exclude_tmdb_id") or [""])[0].strip()
+                ex_local = (qs.get("exclude_local_id") or [""])[0].strip()
+                ex_title = (qs.get("exclude_title") or [""])[0].strip()
+                ex_year = (qs.get("exclude_year") or [""])[0].strip()
+
+                names_list = [n.strip() for n in raw_names.split("|") if n.strip()]
+                pids_list = [int(p) for p in raw_pids.split(",") if p.strip().isdigit()]
+                settings = load_settings(ctx.settings_path)
+                try:
+                    res = get_same_creator_works(
+                        ctx.db_path,
+                        mtype,
+                        settings.get("tmdb_api_key", ""),
+                        names=names_list,
+                        person_ids=pids_list,
+                        exclude_tmdb_id=int(ex_tmdb) if ex_tmdb.isdigit() else None,
+                        exclude_local_id=int(ex_local) if ex_local.isdigit() else None,
+                        exclude_title=ex_title,
+                        exclude_year=int(ex_year) if ex_year.isdigit() else None,
+                    )
+                    self._send_json(res, 200)
+                except Exception as exc:
+                    self._send_json({"ok": False, "items": [], "error": str(exc)}, 500)
                 return
 
             self._send_json({"error": "Endpoint non trovato", "path": path}, 404)
@@ -619,6 +758,11 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self.wfile.write(content)
                 return
 
+            if path == "/api/app-update/cancel":
+                cancel_update_download()
+                self._send_json({"ok": True, "cancelled": True})
+                return
+
             if path == "/api/app-update/install":
                 try:
                     installer_path = download_and_verify_update(
@@ -628,6 +772,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     relaunch = bool(data.get("relaunch", True))
                     self._send_json({"ok": True, "installing": True, "relaunch": relaunch})
                     threading.Timer(0.3, launch_installer_and_exit, args=(installer_path,), kwargs={"relaunch": relaunch}).start()
+                except UpdateCancelledError as exc:
+                    self._send_json({"ok": False, "cancelled": True, "error": str(exc)})
                 except Exception as exc:
                     self._send_json({"ok": False, "error": str(exc)}, 500)
                 return
@@ -640,6 +786,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     )
                     ctx.pending_exit_installer = installer_path
                     self._send_json({"ok": True, "staged": True})
+                except UpdateCancelledError as exc:
+                    self._send_json({"ok": False, "cancelled": True, "error": str(exc)})
                 except Exception as exc:
                     self._send_json({"ok": False, "error": str(exc)}, 500)
                 return

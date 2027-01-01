@@ -200,6 +200,23 @@ def _sha256_file(path: Path) -> str:
 
 
 _progress_lock = threading.Lock()
+_update_cancel_event = threading.Event()
+
+
+class UpdateCancelledError(RuntimeError):
+    """Raised when the user cancels an in-progress update download."""
+
+
+def cancel_update_download() -> None:
+    """Signal the active update download loop to abort and clean up."""
+    _update_cancel_event.set()
+    _set_update_progress(
+        active=False,
+        phase="cancelling",
+        message="Annullamento aggiornamento in corso...",
+    )
+
+
 _update_progress: dict[str, Any] = {
     "active": False,
     "phase": "idle",
@@ -227,6 +244,7 @@ def download_and_verify_update(download_url: str, expected_sha256: str = "") -> 
     if not download_url:
         raise ValueError("URL di download mancante nel manifest.")
 
+    _update_cancel_event.clear()
     _set_update_progress(
         active=True,
         phase="downloading",
@@ -249,6 +267,19 @@ def download_and_verify_update(download_url: str, expected_sha256: str = "") -> 
             total_bytes = int(raw_len) if raw_len.isdigit() else 0
             downloaded = 0
             while True:
+                if _update_cancel_event.is_set():
+                    out.close()
+                    dest.unlink(missing_ok=True)
+                    _set_update_progress(
+                        active=False,
+                        phase="cancelled",
+                        percent=0,
+                        downloaded_bytes=0,
+                        total_bytes=0,
+                        message="Aggiornamento annullato.",
+                        error="",
+                    )
+                    raise UpdateCancelledError("Download annullato dall'utente.")
                 chunk = resp.read(65536)
                 if not chunk:
                     break
@@ -271,6 +302,19 @@ def download_and_verify_update(download_url: str, expected_sha256: str = "") -> 
                     total_bytes=total_bytes,
                     message=msg,
                 )
+
+        if _update_cancel_event.is_set():
+            dest.unlink(missing_ok=True)
+            _set_update_progress(
+                active=False,
+                phase="cancelled",
+                percent=0,
+                downloaded_bytes=0,
+                total_bytes=0,
+                message="Aggiornamento annullato.",
+                error="",
+            )
+            raise UpdateCancelledError("Download annullato dall'utente.")
 
         file_size = dest.stat().st_size if dest.is_file() else 0
         if file_size == 0:

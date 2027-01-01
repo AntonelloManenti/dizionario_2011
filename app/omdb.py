@@ -335,10 +335,29 @@ def search_omdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
         q_low = q.lower()
         items = [it for it in items if _item_matches_any_field(it, q_low, allowed_fields)]
 
+    y_min_int = int(ymin) if ymin.isdigit() else None
+    y_max_int = int(ymax) if ymax.isdigit() else None
+    if y_min_int is not None or y_max_int is not None:
+        filtered_by_year: list[dict[str, Any]] = []
+        for it in items:
+            raw_y = it.get("anno")
+            try:
+                yi = int(str(raw_y).strip()[:4]) if raw_y not in (None, "") else None
+            except ValueError:
+                yi = None
+            if yi is None:
+                continue
+            if y_min_int is not None and yi < y_min_int:
+                continue
+            if y_max_int is not None and yi > y_max_int:
+                continue
+            filtered_by_year.append(it)
+        items = filtered_by_year
+
     if not items:
         return {"groups": []}
 
-    truncated = (not fields_restricted) and (total_api > len(items))
+    truncated = (not fields_restricted) and (y_min_int is None and y_max_int is None) and (total_api > len(items))
     api_limit_note = ""
     if export_all and total_api > len(items):
         api_limit_note = f"Nota API OMDb: recuperati {len(items)} risultati su {total_api} totali (limite paginazione esportazione: {max_pages} pagine da 10 risultati)."

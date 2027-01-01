@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import sqlite3
 from pathlib import Path
 from typing import Any
+import unicodedata
 
 from app.config import get_bundled_db_path, get_user_db_path
 
@@ -350,3 +352,156 @@ def mark_film_verified(db_path: Path, film_id: int, fonte: str) -> dict[str, Any
         return dict(row)
     finally:
         conn.close()
+
+
+def _norm_person_name(raw: str | None) -> str:
+    txt = str(raw or "").strip().lower()
+    if not txt:
+        return ""
+    txt = unicodedata.normalize("NFKD", txt)
+    txt = "".join(ch for ch in txt if not unicodedata.combining(ch))
+    txt = re.sub(r"[^a-z0-9\s]", " ", txt)
+    return re.sub(r"\s+", " ", txt).strip()
+
+
+def _strip_ocr_prose_from_director(raw: str) -> str:
+    """Truncate OCR-bled review prose from a Mereghetti regista field while preserving initials."""
+    txt = str(raw or "").strip()
+    if not txt:
+        return ""
+    # Truncate at sentence break ('. ' or ': ') after a full word (>=3 chars) when prose follows
+    m = re.search(r"(?<=[A-Za-zÀ-ÿ\]]{3})[.:]\s+(?=[A-ZÀ-Ÿ])", txt)
+    if m and (len(txt) - m.start()) > 18:
+        txt = txt[: m.start()].strip()
+    # Safety cap for severely malformed OCR lines without punctuation
+    if len(txt) > 140:
+        txt = txt[:140].strip()
+    return txt
+
+
+def parse_director_names(raw: str | None) -> list[str]:
+    """Extract clean individual director names from Mereghetti/TMDB strings."""
+    cleaned = _strip_ocr_prose_from_director(str(raw or ""))
+    if not cleaned:
+        return []
+
+    raw_parts: list[str] = []
+    # Extract bracketed aliases/co-directors e.g. "Joel Coen [ed Ethan Coen]" or "Steno [Stefano Vanzina]"
+    bracket_chunks = re.findall(r"\[([^\]]+)\]", cleaned)
+    outside = re.sub(r"\[[^\]]*\]", " ", cleaned)
+    raw_parts.append(outside)
+    for chunk in bracket_chunks:
+        c = re.sub(r"^\s*(?:ed|e)\s+", "", chunk.strip(), flags=re.IGNORECASE)
+        if c:
+            raw_parts.append(c)
+
+    out: list[str] = []
+    seen_norm: set[str] = set()
+
+    def _add(name: str) -> None:
+        n = re.sub(r"\s+", " ", name).strip(" ,;:/.-")
+        if not n or len(n) < 3:
+            return
+        norm = _norm_person_name(n)
+        if not norm or norm in seen_norm:
+            return
+        seen_norm.add(norm)
+        out.append(n)
+
+    for part in raw_parts:
+        for seg in re.split(r"[,;/&]+", part):
+            s = seg.strip()
+            if not s:
+                continue
+            # Handle "Paolo e Vittorio Taviani" or "Joel Coen ed Ethan Coen"
+            conj = re.split(r"\s+(?:ed|e)\s+", s, maxsplit=1, flags=re.IGNORECASE)
+            if len(conj) == 2:
+                left = conj[0].strip()
+                right = conj[1].strip()
+                left_words = left.split()
+                right_words = right.split()
+                if len(left_words) == 1 and len(right_words) >= 2:
+                    shared_surname = " ".join(right_words[1:])
+                    _add(f"{left} {shared_surname}")
+                    _add(right)
+                else:
+                    _add(left)
+                    _add(right)
+            else:
+                _add(s)
+    return out
+
+
+def _person_names_match(target_norm: str, cand_norm: str) -> bool:
+    if not target_norm or not cand_norm:
+        return False
+    if target_norm == cand_norm:
+        return True
+    t_tokens = target_norm.split()
+    c_tokens = cand_norm.split()
+    if len(t_tokens) >= 2 and len(c_tokens) >= 2 and set(t_tokens) == set(c_tokens):
+        return True
+    return False
+
+
+def find_films_by_directors(
+    db_path: Path,
+    director_names: list[str],
+    *,
+    readonly: bool = True,
+) -> list[dict[str, Any]]:
+    """Find local Mereghetti films strictly directed by any of `director_names` (read-only)."""
+    if not db_path.is_file():
+        return []
+
+    parsed_targets: list[str] = []
+    seen_t: set[str] = set()
+    for raw in director_names or []:
+        for name in parse_director_names(raw):
+            norm = _norm_person_name(name)
+            if norm and norm not in seen_t:
+                seen_t.add(norm)
+                parsed_targets.append(norm)
+    if not parsed_targets:
+        return []
+
+    # Pre-filter SQLite by surname token (last token >= 3 chars) to keep query fast
+    surname_clauses: list[str] = []
+    surname_params: list[str] = []
+    seen_surnames: set[str] = set()
+    for norm in parsed_targets:
+        toks = [t for t in norm.split() if len(t) >= 3]
+        if not toks:
+            continue
+        surname = toks[-1]
+        if surname in seen_surnames:
+            continue
+        seen_surnames.add(surname)
+        surname_clauses.append("LOWER(regista) LIKE ?")
+        surname_params.append(f"%{surname}%")
+
+    if not surname_clauses:
+        return []
+
+    conn = _connect(db_path, readonly=readonly)
+    try:
+        cur = conn.cursor()
+        sql = (
+            "SELECT * FROM films WHERE regista IS NOT NULL AND TRIM(regista) != '' "
+            f"AND ({' OR '.join(surname_clauses)})"
+        )
+        cur.execute(sql, surname_params)
+        rows = [dict(r) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+    matched: list[dict[str, Any]] = []
+    for row in rows:
+        row_directors = [_norm_person_name(n) for n in parse_director_names(row.get("regista"))]
+        if any(
+            _person_names_match(target, cand)
+            for target in parsed_targets
+            for cand in row_directors
+        ):
+            matched.append(row)
+    return matched
