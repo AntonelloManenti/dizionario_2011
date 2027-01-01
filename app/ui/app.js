@@ -64,9 +64,8 @@ function toTmdbMediaType(mt) {
   return isTvLikeMediaType(mt) ? 'tv' : 'movie';
 }
 const heroEl = document.getElementById('hero');
-const advToggle = document.getElementById('advToggle');
-const advPanel = document.getElementById('advPanel');
-const resetBtn = document.getElementById('resetBtn');
+const dictAdvOpenBtn = document.getElementById('dictAdvOpenBtn');
+const dictAdvModal = document.getElementById('dictAdvModal');
 const aiSettingsBtn = document.getElementById('aiSettingsBtn');
 const modal = document.getElementById('modal');
 const modalBody = document.getElementById('modalBody');
@@ -782,6 +781,15 @@ function renderAutoBadgeLinksHtml(cacheEntry, isCard = false, itemKey = '') {
   }).join('');
 }
 
+let searchBadgeCheckGeneration = 0;
+let searchPendingBadgeChecks = 0;
+
+function syncSearchAvailCheckingNote() {
+  const noteEl = document.getElementById('searchAvailCheckingNote');
+  if (!noteEl) return;
+  noteEl.style.display = searchPendingBadgeChecks > 0 ? '' : 'none';
+}
+
 function scheduleAutoBadgesCheck(itemKey, isCard = false) {
   const sig = getEnabledAutoServicesSignature();
   if (!sig) return;
@@ -798,11 +806,32 @@ function scheduleAutoBadgesCheck(itemKey, isCard = false) {
     return;
   }
 
+  const isSearchCard = isCard && String(itemKey || '').startsWith('item_');
+  const gen = searchBadgeCheckGeneration;
+
   // If a request for ANY of this title's keys is already in flight, wait and reuse it
   // instead of silently returning or firing a duplicate request.
   const inflightKey = keys.find(k => streamingAutoBadgesInflight.has(k));
   if (inflightKey) {
+    if (isSearchCard) {
+      const existingPromise = streamingAutoBadgesInflight.get(inflightKey);
+      if (existingPromise && typeof existingPromise.finally === 'function') {
+        searchPendingBadgeChecks += 1;
+        syncSearchAvailCheckingNote();
+        existingPromise.finally(() => {
+          if (gen === searchBadgeCheckGeneration) {
+            searchPendingBadgeChecks = Math.max(0, searchPendingBadgeChecks - 1);
+            syncSearchAvailCheckingNote();
+          }
+        });
+      }
+    }
     return;
+  }
+
+  if (isSearchCard) {
+    searchPendingBadgeChecks += 1;
+    syncSearchAvailCheckingNote();
   }
 
   const reqPromise = (async () => {
@@ -825,6 +854,10 @@ function scheduleAutoBadgesCheck(itemKey, isCard = false) {
       // silent: never wipe already-cached badges, no error text
     } finally {
       for (const k of keys) streamingAutoBadgesInflight.delete(k);
+      if (isSearchCard && gen === searchBadgeCheckGeneration) {
+        searchPendingBadgeChecks = Math.max(0, searchPendingBadgeChecks - 1);
+        syncSearchAvailCheckingNote();
+      }
     }
   })();
   for (const k of keys) streamingAutoBadgesInflight.set(k, reqPromise);
@@ -1935,37 +1968,46 @@ let omdbQuotaStatus = { count: 0, limit: 1000, rate_limited: false, rate_limited
 const OMDB_RATE_LIMIT_TOOLTIP = 'Limite giornaliero OMDb raggiunto (1.000/1.000). Si riattiva a mezzanotte UTC.';
 const OFFLINE_TOOLTIP = 'Connessione internet assente';
 
+const DICT_STATIC_MOVIE_GENRES = [
+  { id: 28, name: 'Azione' },
+  { id: 12, name: 'Avventura' },
+  { id: 35, name: 'Commedia' },
+  { id: 80, name: 'Crime' },
+  { id: 99, name: 'Documentario' },
+  { id: 18, name: 'Dramma' },
+  { id: 10751, name: 'Famiglia' },
+  { id: 14, name: 'Fantasy' },
+  { id: 36, name: 'Storia' },
+  { id: 27, name: 'Horror' },
+  { id: 10402, name: 'Musica' },
+  { id: 9648, name: 'Mistero' },
+  { id: 10749, name: 'Romance' },
+  { id: 878, name: 'Fantascienza' },
+  { id: 53, name: 'Thriller' },
+  { id: 10752, name: 'Guerra' },
+  { id: 37, name: 'Western' },
+];
+
 let tmdbGenresByMedia = { movie: null, tv: null };
 
 async function ensureTmdbGenresLoaded(forMedia = null) {
   const mtype = toTmdbMediaType(forMedia || mediaType);
-  const allSel = document.getElementById('allTmdbGenre');
-  if (!allSel) return;
-  const applyOptions = (genres) => {
-    const prevAll = allSel.value;
-    allSel.innerHTML = '<option value="">Tutti i generi</option>' +
-      genres.map(g => `<option value="${escHtml(g.id)}">${escHtml(g.name)}</option>`).join('');
-    if (prevAll && Array.from(allSel.options).some(o => o.value === prevAll)) {
-      allSel.value = prevAll;
-    } else {
-      allSel.value = '';
-    }
-    allSel.dataset.loadedMedia = mtype;
-  };
   if (Array.isArray(tmdbGenresByMedia[mtype]) && tmdbGenresByMedia[mtype].length > 0) {
-    if (allSel.dataset.loadedMedia !== mtype) applyOptions(tmdbGenresByMedia[mtype]);
+    if (dictAdvModalOpen && toTmdbMediaType(mediaType) === mtype) {
+      renderDictAdvModal();
+    }
     return;
   }
   try {
     const resp = await fetch(`/api/tmdb/genres?media_type=${encodeURIComponent(mtype)}`);
     const data = await resp.json();
     if (data.ok && Array.isArray(data.genres) && data.genres.length > 0) {
-      tmdbGenresByMedia[mtype] = data.genres;
-      if (toTmdbMediaType(mediaType) === mtype) {
-        applyOptions(data.genres);
+      tmdbGenresByMedia[mtype] = data.genres.filter(g => String(g && g.id) !== '16');
+      if (dictAdvModalOpen && toTmdbMediaType(mediaType) === mtype) {
+        renderDictAdvModal();
       }
     }
-  } catch { /* fallback static genres already present */ }
+  } catch { /* fallback static genres used */ }
 }
 
 function syncSourceButtonsAndFilters() {
@@ -2100,122 +2142,15 @@ function syncSourceButtonsAndFilters() {
     }
   }
 
-  const isTvSearch = isTvLikeMediaType(mediaType);
-  const tvLabel = mediaType === 'anime' ? 'Anime' : 'Serie TV';
   const tmdbAvailable = hasTmdb && !isOffline;
-  const fieldRules = [
-    ['fieldAllYearMin', 'allYearMin', true, ''],
-    ['fieldAllYearMax', 'allYearMax', true, ''],
-    [
-      'fieldAllDurMin', 'allDurMin',
-      !isTvSearch && searchSource !== 'omdb',
-      isTvSearch ? `Non disponibile per ${tvLabel}` : 'Non disponibile per solo OMDb',
-    ],
-    [
-      'fieldAllDurMax', 'allDurMax',
-      !isTvSearch && searchSource !== 'omdb',
-      isTvSearch ? `Non disponibile per ${tvLabel}` : 'Non disponibile per solo OMDb',
-    ],
-    [
-      'fieldAllGenre', 'allTmdbGenre',
-      tmdbAvailable && searchSource !== 'local' && searchSource !== 'omdb',
-      !hasTmdb ? 'Richiede chiave TMDB' : (isOffline ? OFFLINE_TOOLTIP : 'Disponibile solo con TMDB attivo'),
-    ],
-    [
-      'fieldAllPaese', 'allPaese',
-      searchSource !== 'omdb' && (!isTvSearch || tmdbAvailable),
-      searchSource === 'omdb' ? 'Non disponibile per solo OMDb' : (!hasTmdb ? 'Richiede chiave TMDB' : OFFLINE_TOOLTIP),
-    ],
-    [
-      'fieldAllPerson', 'allTmdbPerson',
-      !isTvSearch && tmdbAvailable && searchSource !== 'local' && searchSource !== 'omdb',
-      isTvSearch ? `Non disponibile per ${tvLabel} (usa la barra di ricerca)` : (!hasTmdb ? 'Richiede chiave TMDB' : (isOffline ? OFFLINE_TOOLTIP : 'Disponibile solo con TMDB attivo')),
-    ],
-    [
-      'fieldAllColore', 'allColore',
-      !isTvSearch && (searchSource === 'all' || searchSource === 'local'),
-      isTvSearch ? 'Solo Film (Mereghetti 2011)' : 'Disponibile solo con Mereghetti 2011 attivo',
-    ],
-    [
-      'fieldAllStarsMin', 'allStarsMin',
-      !isTvSearch && (searchSource === 'all' || searchSource === 'local'),
-      isTvSearch ? 'Solo Film (Mereghetti 2011)' : 'Disponibile solo con Mereghetti 2011 attivo',
-    ],
-    [
-      'fieldAllStarsMax', 'allStarsMax',
-      !isTvSearch && (searchSource === 'all' || searchSource === 'local'),
-      isTvSearch ? 'Solo Film (Mereghetti 2011)' : 'Disponibile solo con Mereghetti 2011 attivo',
-    ],
-    [
-      'fieldAllVoteMin', 'allTmdbVoteMin',
-      tmdbAvailable && searchSource !== 'local' && searchSource !== 'omdb',
-      !hasTmdb ? 'Richiede chiave TMDB' : (isOffline ? OFFLINE_TOOLTIP : 'Disponibile solo con TMDB attivo'),
-    ],
-    [
-      'fieldAllImdbMin', 'allImdbMin',
-      hasImdb || (hasOmdb && !isOffline && !isTvSearch),
-      'Richiede IMDb Datasets locale o chiave OMDb',
-    ],
-  ];
-
-  const tecnicaBand = document.getElementById('fieldAllTecnica');
-  const tecnicaInput = document.getElementById('allTecnica');
-  if (tecnicaBand) {
-    tecnicaBand.style.display = isTvSearch ? 'none' : '';
-    const tecnicaEnabled = !isTvSearch && tmdbAvailable && searchSource !== 'local' && searchSource !== 'omdb';
-    const tecnicaDisabledReason = !hasTmdb
-      ? 'Richiede chiave TMDB'
-      : (isOffline ? OFFLINE_TOOLTIP : 'Disponibile solo con TMDB attivo');
-    tecnicaBand.classList.toggle('disabled-filter', !tecnicaEnabled);
-    tecnicaBand.title = tecnicaEnabled
-      ? 'Filtra per tecnica (TMDB). In «Tutte le fonti» i titoli presenti solo su Mereghetti 2011 (privi di metadati TMDB) vengono esclusi.'
-      : tecnicaDisabledReason;
-    if (tecnicaInput) {
-      tecnicaInput.disabled = !tecnicaEnabled;
-      if (!tecnicaEnabled && tecnicaInput.value) {
-        tecnicaInput.value = '';
-      }
-    }
-    tecnicaBand.querySelectorAll('.adv-tecnica-btn').forEach(btn => {
-      btn.disabled = !tecnicaEnabled;
-      const curVal = (tecnicaInput && !tecnicaInput.disabled) ? String(tecnicaInput.value || '') : '';
-      btn.classList.toggle('active', String(btn.dataset.tecnica || '') === curVal);
-    });
-  }
-
-  for (const [wrapId, inputId, enabled, disabledReason] of fieldRules) {
-    const wrap = document.getElementById(wrapId);
-    const el = document.getElementById(inputId);
-    if (wrap) {
-      wrap.classList.toggle('disabled-filter', !enabled);
-      wrap.title = enabled ? '' : disabledReason;
-    }
-    if (el) {
-      el.disabled = !enabled;
-      if (!enabled && el.value) el.value = '';
-    }
-  }
-
-  // Tooltips on shared source dots when optional keys are missing
-  const missingBoth = (!hasTmdb && !hasOmdb)
-    ? 'Mereghetti (richiede chiave TMDB/OMDb per filtrare anche le fonti esterne)'
-    : (!hasTmdb ? 'Mereghetti · OMDb (richiede chiave TMDB per filtrare anche TMDB)' : (!hasOmdb ? 'Mereghetti · TMDB (richiede chiave OMDb per filtrare anche OMDb)' : 'Mereghetti · TMDB · OMDb'));
-  const missingTmdb = !hasTmdb ? 'Mereghetti (richiede chiave TMDB per filtrare anche TMDB)' : 'Mereghetti · TMDB';
-
-  ['dotsAllYearMin', 'dotsAllYearMax'].forEach(id => {
-    const el = document.getElementById(id);
-    if (el) el.title = missingBoth;
-  });
-  ['dotsAllDurMin', 'dotsAllDurMax', 'dotsAllPaese'].forEach(id => {
-    const el = document.getElementById(id);
-    if (el) el.title = missingTmdb;
-  });
-
   if (appMode === 'search' && tmdbAvailable) {
     ensureTmdbGenresLoaded(mediaType);
   }
-  if (typeof updateAdvToggleLabel === 'function') {
-    updateAdvToggleLabel();
+  if (typeof updateDictAdvOpenBtn === 'function') {
+    updateDictAdvOpenBtn();
+  }
+  if (typeof dictAdvModalOpen !== 'undefined' && dictAdvModalOpen) {
+    renderDictAdvModal();
   }
 }
 
@@ -2245,7 +2180,8 @@ window.setAppMode = function(nextMode) {
     loadDiscoverStateIntoGlobals(discoverMediaType);
     showActiveResultsPane();
     syncSourceButtonsAndFilters();
-    updateAdvToggleVisibility();
+    closeDictAdvModal();
+    updateDictAdvOpenBtn();
     if (!(appSettings.tmdb_api_key || '').trim()) {
       renderMissingApiKeyPrompt('tmdb');
       return;
@@ -2265,7 +2201,7 @@ window.setAppMode = function(nextMode) {
     : 'all';
   showActiveResultsPane();
   syncSourceButtonsAndFilters();
-  updateAdvToggleVisibility();
+  updateDictAdvOpenBtn();
   restoreScrollPosition(searchTabState.scrollY);
 };
 
@@ -2282,7 +2218,7 @@ window.setSearchSource = function(src) {
   const allowed = ['all', 'local', 'tmdb', 'omdb'];
   searchSource = allowed.includes(src) ? src : 'all';
   syncSourceButtonsAndFilters();
-  updateAdvToggleVisibility();
+  updateDictAdvOpenBtn();
 
   if (searchSource === 'tmdb' || searchSource === 'all') {
     if ((appSettings.tmdb_api_key || '').trim()) {
@@ -2299,12 +2235,11 @@ window.setSearchSource = function(src) {
     return;
   }
 
-  if (
-    input.value.trim()
-    || (searchSource === 'local' && hasActiveAllFilters())
-    || (searchSource === 'tmdb' && hasActiveTmdbFilters())
-    || (searchSource === 'all' && hasActiveAllFilters())
-  ) {
+  const applied = dictAdvAppliedByMedia[mediaType];
+  if (applied) {
+    applied.source = searchSource;
+    runSearch(false, { fromAdvanced: true });
+  } else if (input.value.trim()) {
     runSearch(false);
   } else {
     resultsEl.innerHTML = '';
@@ -2409,6 +2344,10 @@ document.addEventListener('keydown', (e) => {
       closePosterLightbox();
       return;
     }
+    if (dictAdvModalOpen) {
+      closeDictAdvModal();
+      return;
+    }
     if (modal && modal.classList.contains('open')) {
       closeModal();
       return;
@@ -2424,150 +2363,625 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-const ADV_FILTER_IDS = [
-  'allYearMin', 'allYearMax', 'allDurMin', 'allDurMax',
-  'allTmdbGenre', 'allPaese', 'allTmdbPerson', 'allColore',
-  'allStarsMin', 'allStarsMax', 'allTmdbVoteMin', 'allImdbMin',
-  'allTecnica',
-];
-
-function syncSearchTecnicaUI() {
-  const inputEl = document.getElementById('allTecnica');
-  const bandEl = document.getElementById('fieldAllTecnica');
-  if (!inputEl || !bandEl) return;
-  const curVal = inputEl.disabled ? '' : String(inputEl.value || '');
-  bandEl.querySelectorAll('.adv-tecnica-btn').forEach(btn => {
-    btn.classList.toggle('active', String(btn.dataset.tecnica || '') === curVal);
-  });
-}
-
-window.setSearchTecnica = function(nextVal) {
-  const inputEl = document.getElementById('allTecnica');
-  if (!inputEl || inputEl.disabled) return;
-  const val = (nextVal === 'live' || nextVal === 'animation') ? nextVal : '';
-  if (inputEl.value === val) return;
-  inputEl.value = val;
-  syncSearchTecnicaUI();
-  if (typeof markAdvFiltersDirty === 'function') {
-    markAdvFiltersDirty();
-  }
-  if (typeof updateAdvToggleLabel === 'function') {
-    updateAdvToggleLabel();
-  }
+// ======================== DICTIONARY ADVANCED SEARCH LIGHTBOX ========================
+const DICT_ADV_FIELD_DEFS = {
+  movie: [
+    { key: 'titolo_it', label: 'Titolo' },
+    { key: 'titolo_orig', label: 'Titolo orig.' },
+    { key: 'regista', label: 'Regista' },
+    { key: 'cast', label: 'Cast' },
+    { key: 'recensione', label: 'Recensione', localOnly: true },
+    { key: 'paese', label: 'Paese' },
+    { key: 'anno', label: 'Anno' },
+  ],
+  tv: [
+    { key: 'titolo_it', label: 'Titolo' },
+    { key: 'titolo_orig', label: 'Titolo orig.' },
+    { key: 'regista', label: 'Creatore' },
+    { key: 'cast', label: 'Cast' },
+    { key: 'paese', label: 'Paese' },
+    { key: 'anno', label: 'Anno' },
+  ],
+  anime: [
+    { key: 'titolo_it', label: 'Titolo' },
+    { key: 'titolo_orig', label: 'Titolo orig.' },
+    { key: 'regista', label: 'Creatore' },
+    { key: 'paese', label: 'Paese' },
+    { key: 'anno', label: 'Anno' },
+  ],
 };
 
-function syncSearchFieldChipsUI() {
-  document.querySelectorAll('.adv-field-chip').forEach(chip => {
-    const cb = chip.querySelector('input[type="checkbox"][name="fields"]');
-    if (cb) chip.classList.toggle('is-checked', cb.checked);
-  });
+function getDictAdvDefaultFields(mtype) {
+  const defs = DICT_ADV_FIELD_DEFS[normalizeMediaType(mtype)] || DICT_ADV_FIELD_DEFS.movie;
+  return defs.map(d => d.key);
 }
 
-function countActiveAdvFilters() {
+function createEmptyDictAdvState(mtype) {
+  const mt = normalizeMediaType(mtype || mediaType);
+  return {
+    query: '',
+    source: mt === 'movie' ? (searchSource === 'novita' ? 'all' : searchSource) : 'all',
+    yearMin: '',
+    yearMax: '',
+    durMin: '',
+    durMax: '',
+    genre: '',
+    paese: '',
+    person: '',
+    tecnica: '',
+    colore: '',
+    starsMin: '',
+    starsMax: '',
+    voteMin: '',
+    imdbMin: '',
+    fields: getDictAdvDefaultFields(mt),
+  };
+}
+
+function cloneDictAdvState(src, mtype) {
+  const base = createEmptyDictAdvState(mtype);
+  if (!src || typeof src !== 'object') return base;
+  return {
+    ...base,
+    ...src,
+    fields: Array.isArray(src.fields) ? [...src.fields] : [...base.fields],
+  };
+}
+
+let dictAdvSavedByMedia = {
+  movie: createEmptyDictAdvState('movie'),
+  tv: createEmptyDictAdvState('tv'),
+  anime: createEmptyDictAdvState('anime'),
+};
+let dictAdvAppliedByMedia = {
+  movie: null,
+  tv: null,
+  anime: null,
+};
+let dictAdvDraft = null;
+let dictAdvModalOpen = false;
+let dictAdvBackdropMouseDown = false;
+
+function getDictAdvFieldCapability(mtype, srcKey) {
+  const mt = normalizeMediaType(mtype);
+  const isTv = isTvLikeMediaType(mt);
+  const hasTmdb = Boolean((appSettings.tmdb_api_key || '').trim());
+  const hasOmdb = Boolean((appSettings.omdb_api_key || '').trim());
+  const hasImdb = Boolean(imdbStatus && imdbStatus.available);
+  const tmdbAvail = hasTmdb && !isOffline;
+  const src = isTv ? 'all' : (srcKey || 'all');
+  const localActive = !isTv && (src === 'all' || src === 'local');
+  const tmdbActive = tmdbAvail && (isTv || src === 'all' || src === 'tmdb');
+  const omdbActive = !isTv && hasOmdb && !isOffline && !(omdbQuotaStatus && omdbQuotaStatus.rate_limited) && (src === 'all' || src === 'omdb');
+  return {
+    mt, isTv, src, hasTmdb, hasOmdb, hasImdb, tmdbAvail,
+    localActive, tmdbActive, omdbActive,
+    durEnabled: !isTv && src !== 'omdb',
+    genreEnabled: tmdbActive,
+    paeseEnabled: src !== 'omdb' && (!isTv || tmdbAvail),
+    personEnabled: tmdbActive,
+    tecnicaEnabled: !isTv && tmdbActive,
+    coloreEnabled: localActive,
+    starsEnabled: localActive,
+    voteEnabled: tmdbActive,
+    imdbEnabled: hasImdb || (!isTv && hasOmdb && !isOffline),
+  };
+}
+
+function countDictAdvCriteria(state, mtype) {
+  if (!state) return 0;
+  const mt = normalizeMediaType(mtype || mediaType);
+  const cap = getDictAdvFieldCapability(mt, state.source);
   let count = 0;
-  for (const id of ADV_FILTER_IDS) {
-    const el = document.getElementById(id);
-    if (el && !el.disabled && String(el.value || '').trim() !== '') {
-      count += 1;
-    }
-  }
-  const cbs = Array.from(document.querySelectorAll('input[name="fields"]'));
-  if (cbs.length > 0 && cbs.some(cb => !cb.checked)) {
-    count += 1;
+  if (String(state.yearMin || '').trim()) count += 1;
+  if (String(state.yearMax || '').trim()) count += 1;
+  if (cap.durEnabled && String(state.durMin || '').trim()) count += 1;
+  if (cap.durEnabled && String(state.durMax || '').trim()) count += 1;
+  if (cap.genreEnabled && String(state.genre || '').trim()) count += 1;
+  if (cap.paeseEnabled && String(state.paese || '').trim()) count += 1;
+  if (cap.personEnabled && String(state.person || '').trim()) count += 1;
+  if (cap.tecnicaEnabled && String(state.tecnica || '').trim()) count += 1;
+  if (cap.coloreEnabled && String(state.colore || '').trim()) count += 1;
+  if (cap.starsEnabled && String(state.starsMin || '').trim()) count += 1;
+  if (cap.starsEnabled && String(state.starsMax || '').trim()) count += 1;
+  if (cap.voteEnabled && String(state.voteMin || '').trim()) count += 1;
+  if (cap.imdbEnabled && String(state.imdbMin || '').trim()) count += 1;
+
+  if (String(state.query || '').trim()) {
+    const defs = DICT_ADV_FIELD_DEFS[mt] || DICT_ADV_FIELD_DEFS.movie;
+    const eligibleKeys = defs
+      .filter(d => !d.localOnly || cap.localActive)
+      .map(d => d.key);
+    const chosen = new Set(Array.isArray(state.fields) ? state.fields : eligibleKeys);
+    if (eligibleKeys.some(k => !chosen.has(k))) count += 1;
   }
   return count;
 }
 
-function hasActiveTmdbFilters() {
-  const tmdbIds = ['allYearMin', 'allYearMax', 'allTmdbGenre', 'allPaese', 'allTmdbVoteMin', 'allTmdbPerson', 'allDurMin', 'allDurMax', 'allImdbMin', 'allTecnica'];
-  return tmdbIds.some(id => {
-    const el = document.getElementById(id);
-    return el && !el.disabled && String(el.value || '').trim() !== '';
+function updateDictAdvOpenBtn() {
+  if (!dictAdvOpenBtn) return;
+  const applied = dictAdvAppliedByMedia[mediaType];
+  const activeCount = applied ? countDictAdvCriteria(applied, mediaType) : 0;
+  const hasActive = Boolean(applied && (activeCount > 0 || String(applied.query || '').trim()));
+  dictAdvOpenBtn.textContent = activeCount > 0 ? `Ricerca avanzata (${activeCount})` : 'Ricerca avanzata';
+  dictAdvOpenBtn.classList.toggle('has-filters', hasActive && activeCount > 0);
+  dictAdvOpenBtn.setAttribute('aria-expanded', dictAdvModalOpen ? 'true' : 'false');
+}
+
+function getDictGenresForMedia(mtype) {
+  const tm = toTmdbMediaType(mtype);
+  const loaded = tmdbGenresByMedia[tm];
+  if (Array.isArray(loaded) && loaded.length > 0) {
+    return loaded.filter(g => String(g && g.id) !== '16');
+  }
+  return tm === 'movie' ? DICT_STATIC_MOVIE_GENRES : [];
+}
+
+function formatDictAdvSummaryText(state, mtype) {
+  if (!state) return '';
+  const mt = normalizeMediaType(mtype || mediaType);
+  const cap = getDictAdvFieldCapability(mt, state.source);
+  const parts = [];
+  const qTxt = String(state.query || '').trim();
+  if (qTxt) parts.push(`"${qTxt}"`);
+  if (cap.tecnicaEnabled) {
+    if (state.tecnica === 'live') parts.push('Live-action');
+    else if (state.tecnica === 'animation') parts.push('Animazione');
+  }
+  if (cap.genreEnabled && state.genre) {
+    const gList = getDictGenresForMedia(mt);
+    const found = gList.find(g => String(g.id) === String(state.genre));
+    parts.push(found ? found.name : `Genere ${state.genre}`);
+  }
+  if (state.yearMin || state.yearMax) {
+    if (state.yearMin && state.yearMax) {
+      parts.push(state.yearMin === state.yearMax ? state.yearMin : `${state.yearMin}–${state.yearMax}`);
+    } else if (state.yearMin) {
+      parts.push(`dal ${state.yearMin}`);
+    } else {
+      parts.push(`fino al ${state.yearMax}`);
+    }
+  }
+  if (cap.durEnabled && (state.durMin || state.durMax)) {
+    if (state.durMin && state.durMax) parts.push(`${state.durMin}–${state.durMax} min`);
+    else if (state.durMin) parts.push(`≥ ${state.durMin} min`);
+    else parts.push(`≤ ${state.durMax} min`);
+  }
+  if (cap.paeseEnabled && state.paese) parts.push(state.paese);
+  if (cap.personEnabled && state.person) parts.push(state.person);
+  if (cap.coloreEnabled && state.colore) parts.push(state.colore === 'b/n' ? 'B/N' : 'Colori');
+  if (cap.starsEnabled && (state.starsMin || state.starsMax)) {
+    if (state.starsMin && state.starsMax) parts.push(`${state.starsMin}–${state.starsMax} ★`);
+    else if (state.starsMin) parts.push(`≥ ${state.starsMin} ★`);
+    else parts.push(`≤ ${state.starsMax} ★`);
+  }
+  if (cap.voteEnabled && state.voteMin) parts.push(`TMDB ≥ ${state.voteMin}`);
+  if (cap.imdbEnabled && state.imdbMin) parts.push(`IMDb ≥ ${state.imdbMin}`);
+  if (qTxt) {
+    const defs = DICT_ADV_FIELD_DEFS[mt] || DICT_ADV_FIELD_DEFS.movie;
+    const eligible = defs.filter(d => !d.localOnly || cap.localActive);
+    const chosen = new Set(Array.isArray(state.fields) ? state.fields : eligible.map(d => d.key));
+    if (eligible.some(d => !chosen.has(d.key))) {
+      const names = eligible.filter(d => chosen.has(d.key)).map(d => d.label);
+      if (names.length > 0) parts.push(`campi: ${names.join(', ')}`);
+    }
+  }
+  return parts.join(' · ');
+}
+
+function renderDictAdvModal() {
+  if (!dictAdvModal || !dictAdvModalOpen || !dictAdvDraft) return;
+  const mt = normalizeMediaType(mediaType);
+  const d = dictAdvDraft;
+  const cap = getDictAdvFieldCapability(mt, d.source);
+  const mediaLabel = mt === 'anime' ? 'Anime' : (mt === 'tv' ? 'Serie TV' : 'Film');
+  const queryPlaceholder = mt === 'anime'
+    ? 'Titolo, creatore o parola chiave (facoltativo)...'
+    : (mt === 'tv' ? 'Titolo, creatore, attore o parola chiave (facoltativo)...' : 'Titolo, regista, attore o parola chiave (facoltativo)...');
+
+  // Sources strip
+  let sourcesBarHtml = '';
+  if (mt === 'movie') {
+    const omdbLimited = cap.hasOmdb && Boolean(omdbQuotaStatus && omdbQuotaStatus.rate_limited);
+    const srcBtns = [
+      { key: 'all', label: 'Tutte le fonti', disabled: false, title: '' },
+      { key: 'local', label: 'Mereghetti 2011', dot: 'local', disabled: false, title: '' },
+      { key: 'tmdb', label: 'TMDB', dot: 'tmdb', disabled: !cap.hasTmdb || isOffline, title: isOffline ? OFFLINE_TOOLTIP : (!cap.hasTmdb ? 'Richiede chiave TMDB' : '') },
+      { key: 'omdb', label: 'OMDb', dot: 'omdb', disabled: !cap.hasOmdb || isOffline || omdbLimited, title: isOffline ? OFFLINE_TOOLTIP : (!cap.hasOmdb ? 'Richiede chiave OMDb' : (omdbLimited ? OMDB_RATE_LIMIT_TOOLTIP : '')) },
+    ].map(s => {
+      const active = d.source === s.key ? ' active' : '';
+      const dotHtml = s.dot ? `<span class="search-src-dot ${s.dot}" aria-hidden="true"></span>` : '';
+      const disAttr = s.disabled ? ' disabled' : '';
+      const titleAttr = s.title ? ` title="${escHtml(s.title)}"` : '';
+      return `<button type="button" class="dict-adv-source-chip${active}"${disAttr}${titleAttr} onclick="setDictAdvDraftSource('${s.key}')">${dotHtml}${escHtml(s.label)}</button>`;
+    }).join('');
+    sourcesBarHtml = `
+      <div class="dict-adv-sources-bar">
+        <span class="dict-adv-sources-label">Fonti</span>
+        <div class="dict-adv-sources-pills" role="group" aria-label="Fonti di ricerca">${srcBtns}</div>
+      </div>
+    `;
+  } else {
+    sourcesBarHtml = `
+      <div class="dict-adv-sources-bar">
+        <span class="dict-adv-sources-label">Fonte attiva</span>
+        <span class="dict-adv-source-readonly"><span class="search-src-dot tmdb" aria-hidden="true"></span>TMDB</span>
+      </div>
+    `;
+  }
+
+  // Band 1: Query + CAMPI DI RICERCA
+  const hasQuery = Boolean(String(d.query || '').trim());
+  const fieldDefs = DICT_ADV_FIELD_DEFS[mt] || DICT_ADV_FIELD_DEFS.movie;
+  const chosenFields = new Set(Array.isArray(d.fields) ? d.fields : getDictAdvDefaultFields(mt));
+  const fieldChipsHtml = fieldDefs.map(fd => {
+    const unavailable = Boolean(fd.localOnly && !cap.localActive);
+    const disabled = !hasQuery || unavailable;
+    const checked = !unavailable && chosenFields.has(fd.key);
+    const titleAttr = unavailable ? ' title="Disponibile solo con Mereghetti 2011 attivo"' : '';
+    return `<button type="button" class="adv-field-chip${checked ? ' is-checked' : ''}"${disabled ? ' disabled' : ''}${titleAttr} onclick="toggleDictAdvDraftField('${fd.key}')"><span class="adv-chip-check" aria-hidden="true">✓</span>${escHtml(fd.label)}</button>`;
+  }).join('');
+
+  // Genres select options
+  const genres = getDictGenresForMedia(mt);
+  const genreOptsHtml = '<option value="">Tutti i generi</option>' +
+    genres.map(g => `<option value="${escHtml(String(g.id))}"${String(d.genre) === String(g.id) ? ' selected' : ''}>${escHtml(g.name)}</option>`).join('');
+
+  // Stars / Votes options
+  const starOpts = (sel) => {
+    const vals = ['0.5', '1', '1.5', '2', '2.5', '3', '3.5', '4'];
+    return '<option value="">Qualsiasi</option>' +
+      vals.map(v => `<option value="${v}"${String(sel) === v ? ' selected' : ''}>${Number(v).toFixed(1)} ★</option>`).join('');
+  };
+  const voteOpts = (sel, prefix) => {
+    const vals = ['5', '6', '6.5', '7', '7.5', '8', '8.5'];
+    return '<option value="">Qualsiasi</option>' +
+      vals.map(v => `<option value="${v}"${String(sel) === v ? ' selected' : ''}>${prefix ? `${prefix} ${Number(v).toFixed(1)}` : `${Number(v).toFixed(1)}+`}</option>`).join('');
+  };
+
+  const tmdbReason = !cap.hasTmdb ? 'Richiede chiave TMDB' : (isOffline ? OFFLINE_TOOLTIP : 'Disponibile solo con TMDB attivo');
+  const localReason = 'Disponibile solo con Mereghetti 2011 attivo';
+  const personLabel = mt === 'anime' ? 'CREATORE' : (mt === 'tv' ? 'CREATORE / ATTORE' : 'REGISTA / ATTORE');
+  const personPlaceholder = mt === 'anime' ? 'es. Miyazaki, Anno...' : (mt === 'tv' ? 'es. Vince Gilligan, Cranston...' : 'es. Scorsese, De Niro...');
+
+  // Band 2: Common criteria
+  const durHtml = !cap.isTv ? `
+    <div class="adv-field${cap.durEnabled ? '' : ' disabled-filter'}"${cap.durEnabled ? '' : ' title="Non disponibile per solo OMDb"'}>
+      <label for="dictAdvDurMin">
+        <span>DURATA MIN</span>
+        <span class="adv-label-dots" title="Mereghetti · TMDB"><span class="search-src-dot local" aria-hidden="true"></span><span class="search-src-dot tmdb" aria-hidden="true"></span></span>
+      </label>
+      <input id="dictAdvDurMin" type="number" min="1" max="999" placeholder="es. 60" value="${escHtml(d.durMin)}"${cap.durEnabled ? '' : ' disabled'} oninput="setDictAdvDraftValue('durMin', this.value)" />
+    </div>
+    <div class="adv-field${cap.durEnabled ? '' : ' disabled-filter'}"${cap.durEnabled ? '' : ' title="Non disponibile per solo OMDb"'}>
+      <label for="dictAdvDurMax">
+        <span>DURATA MAX</span>
+        <span class="adv-label-dots" title="Mereghetti · TMDB"><span class="search-src-dot local" aria-hidden="true"></span><span class="search-src-dot tmdb" aria-hidden="true"></span></span>
+      </label>
+      <input id="dictAdvDurMax" type="number" min="1" max="999" placeholder="es. 150" value="${escHtml(d.durMax)}"${cap.durEnabled ? '' : ' disabled'} oninput="setDictAdvDraftValue('durMax', this.value)" />
+    </div>
+  ` : '';
+
+  const yearDotsHtml = !cap.isTv
+    ? '<span class="adv-label-dots" title="Mereghetti · TMDB · OMDb"><span class="search-src-dot local" aria-hidden="true"></span><span class="search-src-dot tmdb" aria-hidden="true"></span><span class="search-src-dot omdb" aria-hidden="true"></span></span>'
+    : '<span class="adv-label-dots" title="TMDB"><span class="search-src-dot tmdb" aria-hidden="true"></span></span>';
+  const paeseDotsHtml = !cap.isTv
+    ? '<span class="adv-label-dots" title="Mereghetti · TMDB"><span class="search-src-dot local" aria-hidden="true"></span><span class="search-src-dot tmdb" aria-hidden="true"></span></span>'
+    : '<span class="adv-label-dots" title="TMDB"><span class="search-src-dot tmdb" aria-hidden="true"></span></span>';
+
+  const tecnicaBandHtml = !cap.isTv ? `
+    <div class="adv-tecnica-band${cap.tecnicaEnabled ? '' : ' disabled-filter'}" title="${escHtml(cap.tecnicaEnabled ? 'Filtra per tecnica (TMDB). In «Tutte le fonti» i titoli presenti solo su Mereghetti 2011 vengono esclusi.' : tmdbReason)}">
+      <div class="adv-tecnica-label">
+        <span>TECNICA</span>
+        <span class="adv-label-dots" title="TMDB"><span class="search-src-dot tmdb" aria-hidden="true"></span></span>
+      </div>
+      <div class="adv-tecnica-controls">
+        <div class="adv-tecnica-segmented" role="group" aria-label="Tecnica film">
+          <button type="button" class="adv-tecnica-btn${!d.tecnica ? ' active' : ''}"${cap.tecnicaEnabled ? '' : ' disabled'} onclick="setDictAdvDraftTecnica('')">Tutte</button>
+          <button type="button" class="adv-tecnica-btn${d.tecnica === 'live' ? ' active' : ''}"${cap.tecnicaEnabled ? '' : ' disabled'} onclick="setDictAdvDraftTecnica('live')">Live-action</button>
+          <button type="button" class="adv-tecnica-btn${d.tecnica === 'animation' ? ' active' : ''}"${cap.tecnicaEnabled ? '' : ' disabled'} onclick="setDictAdvDraftTecnica('animation')">Animazione</button>
+        </div>
+        <span class="adv-tecnica-note">Esclude titoli solo Mereghetti 2011 privi di metadati TMDB</span>
+      </div>
+    </div>
+  ` : '';
+
+  // Band 3: Source-specific criteria
+  const movieSpecificHtml = !cap.isTv ? `
+    <div class="adv-field${cap.starsEnabled ? '' : ' disabled-filter'}"${cap.starsEnabled ? '' : ` title="${escHtml(localReason)}"`}>
+      <label for="dictAdvStarsMin"><span>STELLE MIN</span><span class="adv-label-dots" title="Mereghetti"><span class="search-src-dot local" aria-hidden="true"></span></span></label>
+      <select id="dictAdvStarsMin"${cap.starsEnabled ? '' : ' disabled'} onchange="setDictAdvDraftValue('starsMin', this.value)">${starOpts(d.starsMin)}</select>
+    </div>
+    <div class="adv-field${cap.starsEnabled ? '' : ' disabled-filter'}"${cap.starsEnabled ? '' : ` title="${escHtml(localReason)}"`}>
+      <label for="dictAdvStarsMax"><span>STELLE MAX</span><span class="adv-label-dots" title="Mereghetti"><span class="search-src-dot local" aria-hidden="true"></span></span></label>
+      <select id="dictAdvStarsMax"${cap.starsEnabled ? '' : ' disabled'} onchange="setDictAdvDraftValue('starsMax', this.value)">${starOpts(d.starsMax)}</select>
+    </div>
+    <div class="adv-field${cap.coloreEnabled ? '' : ' disabled-filter'}"${cap.coloreEnabled ? '' : ` title="${escHtml(localReason)}"`}>
+      <label for="dictAdvColore"><span>COLORE</span><span class="adv-label-dots" title="Mereghetti"><span class="search-src-dot local" aria-hidden="true"></span></span></label>
+      <select id="dictAdvColore"${cap.coloreEnabled ? '' : ' disabled'} onchange="setDictAdvDraftValue('colore', this.value)">
+        <option value=""${!d.colore ? ' selected' : ''}>Tutti</option>
+        <option value="col"${d.colore === 'col' ? ' selected' : ''}>Colori (col)</option>
+        <option value="b/n"${d.colore === 'b/n' ? ' selected' : ''}>Bianco e nero (b/n)</option>
+      </select>
+    </div>
+  ` : '';
+
+  const omdbEmptyNoteHtml = (!cap.isTv && !hasQuery && cap.omdbActive)
+    ? `<p class="dict-adv-omdb-note">Nota: OMDb richiede un testo di ricerca e verrà saltato automaticamente senza consumare quota giornaliera.</p>`
+    : '';
+
+  const canSubmit = hasQuery || countDictAdvCriteria(d, mt) > 0;
+  const legendHtml = !cap.isTv
+    ? `<div class="adv-dot-legend" aria-label="Legenda fonti">
+         <span class="adv-dot-legend-item"><span class="search-src-dot local" aria-hidden="true"></span>Mereghetti</span>
+         <span class="adv-dot-legend-item"><span class="search-src-dot tmdb" aria-hidden="true"></span>TMDB</span>
+         <span class="adv-dot-legend-item"><span class="search-src-dot omdb" aria-hidden="true"></span>IMDb/OMDb</span>
+       </div>`
+    : `<div class="adv-dot-legend" aria-label="Legenda fonti">
+         <span class="adv-dot-legend-item"><span class="search-src-dot tmdb" aria-hidden="true"></span>TMDB</span>
+         <span class="adv-dot-legend-item"><span class="search-src-dot omdb" aria-hidden="true"></span>IMDb locale</span>
+       </div>`;
+
+  dictAdvModal.innerHTML = `
+    <div class="dict-adv-card" onclick="event.stopPropagation()">
+      <div class="dict-adv-header">
+        <h3 id="dictAdvTitle" class="dict-adv-title">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"></line><line x1="4" y1="12" x2="20" y2="12"></line><line x1="4" y1="18" x2="20" y2="18"></line><circle cx="9" cy="6" r="2" fill="var(--surface-soft)"></circle><circle cx="15" cy="12" r="2" fill="var(--surface-soft)"></circle><circle cx="10" cy="18" r="2" fill="var(--surface-soft)"></circle></svg>
+          <span>Ricerca avanzata — ${escHtml(mediaLabel)}</span>
+        </h3>
+        <button type="button" class="dict-adv-close" aria-label="Chiudi" onclick="closeDictAdvModal()">×</button>
+      </div>
+      ${sourcesBarHtml}
+      <div class="dict-adv-body">
+        <div class="dict-adv-section">
+          <div class="dict-adv-section-head">
+            <label for="dictAdvQuery" class="dict-adv-section-title">Testo di ricerca (facoltativo)</label>
+          </div>
+          <input id="dictAdvQuery" type="text" class="dict-adv-query-input" placeholder="${escHtml(queryPlaceholder)}" value="${escHtml(d.query)}" oninput="onDictAdvQueryInput(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();submitDictAdvSearch();}" autocomplete="off" />
+          <div class="dict-adv-fields-wrap${hasQuery ? '' : ' is-dimmed'}">
+            <div class="dict-adv-fields-head">
+              <span class="adv-checks-title">CAMPI DI RICERCA</span>
+              ${hasQuery ? '' : '<span class="dict-adv-fields-note">Inserisci un testo per restringere i campi di ricerca</span>'}
+            </div>
+            <div class="adv-field-chips">${fieldChipsHtml}</div>
+          </div>
+        </div>
+
+        <div class="dict-adv-section">
+          <div class="dict-adv-section-head">
+            <span class="dict-adv-section-title">Criteri comuni</span>
+          </div>
+          <div class="dict-adv-grid${cap.isTv ? ' cols-3' : ''}">
+            <div class="adv-field">
+              <label for="dictAdvYearMin"><span>ANNO DA</span>${yearDotsHtml}</label>
+              <input id="dictAdvYearMin" type="number" min="1895" max="2027" placeholder="es. 1980" value="${escHtml(d.yearMin)}" oninput="setDictAdvDraftValue('yearMin', this.value)" />
+            </div>
+            <div class="adv-field">
+              <label for="dictAdvYearMax"><span>ANNO A</span>${yearDotsHtml}</label>
+              <input id="dictAdvYearMax" type="number" min="1895" max="2027" placeholder="es. 2025" value="${escHtml(d.yearMax)}" oninput="setDictAdvDraftValue('yearMax', this.value)" />
+            </div>
+            ${durHtml}
+            <div class="adv-field${cap.genreEnabled ? '' : ' disabled-filter'}"${cap.genreEnabled ? '' : ` title="${escHtml(tmdbReason)}"`}>
+              <label for="dictAdvGenre"><span>GENERE</span><span class="adv-label-dots" title="TMDB"><span class="search-src-dot tmdb" aria-hidden="true"></span></span></label>
+              <select id="dictAdvGenre"${cap.genreEnabled ? '' : ' disabled'} onchange="setDictAdvDraftValue('genre', this.value)">${genreOptsHtml}</select>
+            </div>
+            <div class="adv-field${cap.paeseEnabled ? '' : ' disabled-filter'}"${cap.paeseEnabled ? '' : ` title="${escHtml(cap.src === 'omdb' ? 'Non disponibile per solo OMDb' : tmdbReason)}"`}>
+              <label for="dictAdvPaese"><span>PAESE</span>${paeseDotsHtml}</label>
+              <input id="dictAdvPaese" type="text" list="tmdbCountryList" placeholder="es. Italia, USA, IT..." value="${escHtml(d.paese)}"${cap.paeseEnabled ? '' : ' disabled'} oninput="setDictAdvDraftValue('paese', this.value)" />
+            </div>
+            <div class="adv-field${cap.personEnabled ? '' : ' disabled-filter'}"${cap.personEnabled ? '' : ` title="${escHtml(tmdbReason)}"`}>
+              <label for="dictAdvPerson"><span>${escHtml(personLabel)}</span><span class="adv-label-dots" title="TMDB"><span class="search-src-dot tmdb" aria-hidden="true"></span></span></label>
+              <input id="dictAdvPerson" type="text" placeholder="${escHtml(personPlaceholder)}" value="${escHtml(d.person)}"${cap.personEnabled ? '' : ' disabled'} oninput="setDictAdvDraftValue('person', this.value)" />
+            </div>
+          </div>
+          ${tecnicaBandHtml}
+        </div>
+
+        <div class="dict-adv-section">
+          <div class="dict-adv-section-head">
+            <span class="dict-adv-section-title">Criteri specifici per fonte</span>
+            ${legendHtml}
+          </div>
+          <div class="dict-adv-grid${cap.isTv ? ' cols-2' : ' cols-3'}">
+            ${movieSpecificHtml}
+            <div class="adv-field${cap.voteEnabled ? '' : ' disabled-filter'}"${cap.voteEnabled ? '' : ` title="${escHtml(tmdbReason)}"`}>
+              <label for="dictAdvVoteMin"><span>VOTO TMDB MIN</span><span class="adv-label-dots" title="TMDB"><span class="search-src-dot tmdb" aria-hidden="true"></span></span></label>
+              <select id="dictAdvVoteMin"${cap.voteEnabled ? '' : ' disabled'} onchange="setDictAdvDraftValue('voteMin', this.value)">${voteOpts(d.voteMin, '')}</select>
+            </div>
+            <div class="adv-field${cap.imdbEnabled ? '' : ' disabled-filter'}"${cap.imdbEnabled ? '' : ' title="Richiede IMDb Datasets locale o chiave OMDb"'}>
+              <label for="dictAdvImdbMin"><span>VOTO IMDB MIN</span><span class="adv-label-dots" title="IMDb locale · OMDb"><span class="search-src-dot omdb" aria-hidden="true"></span></span></label>
+              <select id="dictAdvImdbMin"${cap.imdbEnabled ? '' : ' disabled'} onchange="setDictAdvDraftValue('imdbMin', this.value)">${voteOpts(d.imdbMin, '≥')}</select>
+            </div>
+          </div>
+          ${omdbEmptyNoteHtml}
+        </div>
+      </div>
+      <div class="dict-adv-footer">
+        <button type="button" class="adv-reset-pill" onclick="resetDictAdvDraft()">↻ Azzera campi</button>
+        <button type="button" id="dictAdvSubmitBtn" class="dict-adv-submit-pill"${canSubmit ? '' : ' disabled'} onclick="submitDictAdvSearch()">Avvia ricerca</button>
+      </div>
+    </div>
+  `;
+}
+
+window.openDictAdvModal = function() {
+  if (!dictAdvModal || appMode === 'discover') return;
+  const mt = normalizeMediaType(mediaType);
+  dictAdvDraft = cloneDictAdvState(dictAdvSavedByMedia[mt], mt);
+  dictAdvDraft.source = mt === 'movie' ? (searchSource === 'novita' ? 'all' : searchSource) : 'all';
+  const outerQuery = input ? input.value.trim() : '';
+  if (outerQuery) {
+    dictAdvDraft.query = outerQuery;
+  } else if (!dictAdvAppliedByMedia[mt]) {
+    dictAdvDraft.query = '';
+  }
+  dictAdvModalOpen = true;
+  dictAdvModal.classList.add('open');
+  if ((appSettings.tmdb_api_key || '').trim() && !isOffline) {
+    ensureTmdbGenresLoaded(mt);
+  }
+  renderDictAdvModal();
+  updateDictAdvOpenBtn();
+  const qEl = document.getElementById('dictAdvQuery');
+  if (qEl) setTimeout(() => qEl.focus(), 15);
+};
+
+window.closeDictAdvModal = function() {
+  if (!dictAdvModalOpen) return;
+  dictAdvModalOpen = false;
+  dictAdvDraft = null;
+  if (dictAdvModal) {
+    dictAdvModal.classList.remove('open');
+    dictAdvModal.innerHTML = '';
+  }
+  updateDictAdvOpenBtn();
+};
+
+if (dictAdvModal) {
+  dictAdvModal.addEventListener('mousedown', (e) => {
+    dictAdvBackdropMouseDown = (e.target === dictAdvModal);
+  });
+  dictAdvModal.addEventListener('click', (e) => {
+    if (Date.now() < ignoreBackdropClickUntil) return;
+    if (e.target === dictAdvModal && dictAdvBackdropMouseDown) closeDictAdvModal();
+    dictAdvBackdropMouseDown = false;
   });
 }
 
-function hasActiveAllFilters() {
-  return ADV_FILTER_IDS.some(id => {
-    const el = document.getElementById(id);
-    return el && !el.disabled && String(el.value || '').trim() !== '';
-  });
-}
+window.onDictAdvQueryInput = function(val) {
+  if (!dictAdvDraft) return;
+  const hadQuery = Boolean(String(dictAdvDraft.query || '').trim());
+  dictAdvDraft.query = val;
+  const hasQuery = Boolean(String(val || '').trim());
+  if (hadQuery !== hasQuery) {
+    renderDictAdvModal();
+    const qEl = document.getElementById('dictAdvQuery');
+    if (qEl) {
+      qEl.focus();
+      const len = qEl.value.length;
+      try { qEl.setSelectionRange(len, len); } catch { /* ignore */ }
+    }
+    return;
+  }
+  const btn = document.getElementById('dictAdvSubmitBtn');
+  if (btn) btn.disabled = !(hasQuery || countDictAdvCriteria(dictAdvDraft, mediaType) > 0);
+};
 
-function resetFiltersOnly() {
-  ADV_FILTER_IDS.forEach(id => {
-    const el = document.getElementById(id);
-    if (el) el.value = '';
-  });
-  syncSearchTecnicaUI();
-  document.querySelectorAll('input[name="fields"]').forEach(cb => { cb.checked = true; });
-  syncSearchFieldChipsUI();
-  updateAdvToggleLabel();
-}
+window.setDictAdvDraftValue = function(key, val) {
+  if (!dictAdvDraft) return;
+  dictAdvDraft[key] = String(val || '');
+  const btn = document.getElementById('dictAdvSubmitBtn');
+  if (btn) {
+    const hasQuery = Boolean(String(dictAdvDraft.query || '').trim());
+    btn.disabled = !(hasQuery || countDictAdvCriteria(dictAdvDraft, mediaType) > 0);
+  }
+};
+
+window.setDictAdvDraftSource = function(src) {
+  if (!dictAdvDraft) return;
+  const allowed = ['all', 'local', 'tmdb', 'omdb'];
+  dictAdvDraft.source = allowed.includes(src) ? src : 'all';
+  renderDictAdvModal();
+};
+
+window.setDictAdvDraftTecnica = function(val) {
+  if (!dictAdvDraft) return;
+  dictAdvDraft.tecnica = (val === 'live' || val === 'animation') ? val : '';
+  renderDictAdvModal();
+};
+
+window.toggleDictAdvDraftField = function(fieldKey) {
+  if (!dictAdvDraft) return;
+  const mt = normalizeMediaType(mediaType);
+  const current = new Set(Array.isArray(dictAdvDraft.fields) ? dictAdvDraft.fields : getDictAdvDefaultFields(mt));
+  if (current.has(fieldKey)) {
+    if (current.size <= 1) return; // keep at least one field active
+    current.delete(fieldKey);
+  } else {
+    current.add(fieldKey);
+  }
+  dictAdvDraft.fields = Array.from(current);
+  renderDictAdvModal();
+};
+
+window.resetDictAdvDraft = function() {
+  if (!dictAdvDraft) return;
+  const mt = normalizeMediaType(mediaType);
+  const curSrc = dictAdvDraft.source;
+  dictAdvDraft = createEmptyDictAdvState(mt);
+  dictAdvDraft.source = curSrc;
+  renderDictAdvModal();
+};
+
+window.submitDictAdvSearch = function() {
+  if (!dictAdvDraft) return;
+  const mt = normalizeMediaType(mediaType);
+  const hasQuery = Boolean(String(dictAdvDraft.query || '').trim());
+  const critCount = countDictAdvCriteria(dictAdvDraft, mt);
+  if (!hasQuery && critCount === 0) return;
+
+  const finalized = cloneDictAdvState(dictAdvDraft, mt);
+  finalized.query = String(finalized.query || '').trim();
+  dictAdvSavedByMedia[mt] = cloneDictAdvState(finalized, mt);
+  dictAdvAppliedByMedia[mt] = cloneDictAdvState(finalized, mt);
+
+  if (mt === 'movie' && finalized.source && finalized.source !== searchSource) {
+    searchSource = finalized.source;
+    searchTabState.searchSource = searchSource;
+  }
+  if (input) input.value = finalized.query;
+
+  closeDictAdvModal();
+  syncSourceButtonsAndFilters();
+  updateDictAdvOpenBtn();
+  runSearch(false, { fromAdvanced: true });
+};
+
+window.clearActiveDictAdvSearch = function() {
+  const mt = normalizeMediaType(mediaType);
+  dictAdvAppliedByMedia[mt] = null;
+  dictAdvSavedByMedia[mt] = createEmptyDictAdvState(mt);
+  updateDictAdvOpenBtn();
+  if (input && input.value.trim()) {
+    runSearch(false);
+  } else if (resultsSearchEl) {
+    resultsSearchEl.innerHTML = '';
+    heroEl.classList.remove('compact');
+  }
+};
 
 window.quickSearch = function(mode, value) {
   closeModal();
-  resetFiltersOnly();
-  const cbs = document.querySelectorAll('input[name="fields"]');
+  const mt = normalizeMediaType(mediaType);
+  const next = createEmptyDictAdvState(mt);
+  next.source = mt === 'movie' ? (searchSource === 'novita' ? 'all' : searchSource) : 'all';
   if (mode === 'person') {
-    input.value = value;
-    cbs.forEach(cb => cb.checked = (cb.value === 'regista' || cb.value === 'cast'));
+    next.query = value;
+    next.fields = mt === 'anime' ? ['regista'] : ['regista', 'cast'];
   } else if (mode === 'year') {
-    input.value = '';
-    const yMinEl = document.getElementById('allYearMin');
-    const yMaxEl = document.getElementById('allYearMax');
-    if (yMinEl) yMinEl.value = value;
-    if (yMaxEl) yMaxEl.value = value;
-    cbs.forEach(cb => cb.checked = true);
+    next.query = '';
+    next.yearMin = String(value);
+    next.yearMax = String(value);
   } else if (mode === 'country') {
-    input.value = '';
-    const pEl = document.getElementById('allPaese');
-    if (pEl) pEl.value = value;
-    cbs.forEach(cb => cb.checked = true);
+    next.query = '';
+    next.paese = String(value);
   } else if (mode === 'color') {
-    input.value = '';
-    const cEl = document.getElementById('allColore');
-    if (cEl) cEl.value = String(value).toLowerCase().startsWith('b') ? 'b/n' : 'col';
-    cbs.forEach(cb => cb.checked = true);
+    next.query = '';
+    next.colore = String(value).toLowerCase().startsWith('b') ? 'b/n' : 'col';
   }
-  syncSearchFieldChipsUI();
-  updateAdvToggleVisibility();
-  runSearch(false);
+  if (input) input.value = next.query;
+  dictAdvSavedByMedia[mt] = cloneDictAdvState(next, mt);
+  dictAdvAppliedByMedia[mt] = cloneDictAdvState(next, mt);
+  updateDictAdvOpenBtn();
+  runSearch(false, { fromAdvanced: true });
 };
-
-function updateAdvToggleLabel() {
-  if (!advToggle || !advPanel) return;
-  const open = advPanel.classList.contains('open');
-  const activeCount = countActiveAdvFilters();
-  const countSuffix = activeCount > 0 ? ` (${activeCount})` : '';
-  advToggle.textContent = `Filtri avanzati${countSuffix} ${open ? '▴' : '▾'}`;
-  advToggle.classList.toggle('is-active', open);
-  advToggle.classList.toggle('has-filters', activeCount > 0);
-  advToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-}
-
-function setAdvPanelOpen(open) {
-  if (!advPanel || !advToggle) return;
-  advPanel.classList.toggle('open', Boolean(open));
-  updateAdvToggleLabel();
-}
-
-function updateAdvToggleVisibility() {
-  if (!advToggle || !advPanel) return;
-  if (appMode === 'discover' || searchSource === 'novita') {
-    advToggle.style.display = 'none';
-    setAdvPanelOpen(false);
-    return;
-  }
-  advToggle.style.display = '';
-  updateAdvToggleLabel();
-}
 
 function exitNovitaToClassicSearch() {
   if (searchSource !== 'novita' && appMode !== 'discover') return;
   appMode = 'search';
   searchSource = 'all';
   syncSourceButtonsAndFilters();
-  updateAdvToggleVisibility();
+  updateDictAdvOpenBtn();
   if (input.value.trim()) {
     runSearch(false);
   } else if (resultsEl) {
@@ -2581,64 +2995,15 @@ input.addEventListener('focus', () => {
   }
 });
 
-advToggle.addEventListener('click', () => {
-  setAdvPanelOpen(!advPanel.classList.contains('open'));
-});
-
 input.addEventListener('input', () => {
   if (searchSource === 'novita') {
     exitNovitaToClassicSearch();
   }
   if (!input.value.trim()) lastQuery = '';
-  updateAdvToggleVisibility();
+  updateDictAdvOpenBtn();
 });
 
-const applyFiltersBtn = document.getElementById('applyFiltersBtn');
-const advFilterHint = document.getElementById('advFilterHint');
-
-function setFiltersDirty(dirty) {
-  if (applyFiltersBtn) applyFiltersBtn.disabled = !dirty;
-  if (advFilterHint) {
-    advFilterHint.classList.toggle('dirty', !!dirty);
-    advFilterHint.textContent = dirty
-      ? 'Ci sono modifiche ai filtri non ancora applicate: premi «Applica filtri»'
-      : 'Modifica i filtri e premi «Applica filtri» per aggiornare i risultati';
-  }
-}
-
-if (advPanel) {
-  advPanel.querySelectorAll('input, select').forEach(el => {
-    const evt = (el.tagName === 'SELECT' || el.type === 'checkbox') ? 'change' : 'input';
-    el.addEventListener(evt, () => {
-      if (el.type === 'checkbox' && el.name === 'fields') {
-        syncSearchFieldChipsUI();
-      }
-      setFiltersDirty(true);
-      updateAdvToggleLabel();
-    });
-  });
-}
-
-if (applyFiltersBtn) {
-  applyFiltersBtn.addEventListener('click', () => runSearch(false));
-}
-
-resetBtn.addEventListener('click', () => {
-  const hadActive = countActiveAdvFilters() > 0;
-  resetFiltersOnly();
-  setFiltersDirty(false);
-  setAdvPanelOpen(false);
-  if (input.value.trim()) {
-    if (hadActive) runSearch(false);
-  } else if (hadActive) {
-    resultsEl.innerHTML = '';
-    heroEl.classList.remove('compact');
-  }
-});
-
-syncSearchFieldChipsUI();
-setFiltersDirty(false);
-updateAdvToggleVisibility();
+updateDictAdvOpenBtn();
 
 let lastSearchEndpoint = '/api/search?';
 let lastSearchParamsStr = '';
@@ -3298,12 +3663,12 @@ function renderUnifiedResults(data, q, resetCategory = true) {
       .map(cat => `<button type="button" class="search-pill${activeUnifiedCategory === cat ? ' active' : ''}" onclick="setUnifiedCategory('${cat}')">${escHtml(catLabelFor(cat))} <span class="search-pill-count">${catCounts[cat]}</span></button>`),
   ].join('');
 
-  // Determine active primary sources to show in FONTE band (including 0-result or errored sources without redundant row)
+  // Determine active primary sources to show in FONTE band (including 0-result, non-queried OMDb, or errored sources)
   const primarySourcesToShow = UNIFIED_SOURCE_ORDER.filter(sKey => {
     if (sKey === 'web' || sKey === 'wikipedia' || sKey === 'imdb') return false;
     if (isTvSearch && (sKey === 'local' || sKey === 'omdb')) return false;
     const sInfo = st[sKey];
-    return Boolean((sInfo && sInfo.active) || (srcCounts[sKey] || 0) > 0);
+    return Boolean((sInfo && (sInfo.active || sInfo.reason === 'requires_query')) || (srcCounts[sKey] || 0) > 0);
   });
 
   const srcPillsHtml = [
@@ -3314,13 +3679,16 @@ function renderUnifiedResults(data, q, resetCategory = true) {
       const sInfo = st[sKey] || {};
       const errMsg = sInfo.error ? String(sInfo.error) : '';
       const isErr = Boolean(errMsg);
+      const isNotQueried = !isErr && sInfo.reason === 'requires_query';
       const isZero = !isErr && cnt === 0;
       const isActive = activeUnifiedSourceFilter === sKey;
       const cls = `search-pill${isActive ? ' active' : ''}${isErr ? ' is-error' : (isZero ? ' is-zero' : '')}`;
       const disabledAttr = (isErr || (isZero && !isActive)) ? ' disabled' : '';
       const titleAttr = isErr
         ? ` title="${escHtml(lbl + ': ' + errMsg)}"`
-        : (isZero ? ` title="${escHtml(lbl + ': nessun risultato')}"` : '');
+        : (isNotQueried
+            ? ` title="${escHtml(lbl + ': non interrogata (richiede un testo di ricerca)')}"`
+            : (isZero ? ` title="${escHtml(lbl + ': nessun risultato')}"` : ''));
       const rightHtml = isErr
         ? `<span class="search-pill-warn" aria-label="Errore">⚠</span>`
         : `<span class="search-pill-count">${cnt}</span>`;
@@ -3423,10 +3791,30 @@ function renderUnifiedResults(data, q, resetCategory = true) {
     truncated: false,
   }];
 
+  searchBadgeCheckGeneration += 1;
+  searchPendingBadgeChecks = 0;
+
+  const appliedAdv = dictAdvAppliedByMedia[mediaType];
+  const advSummaryTxt = appliedAdv ? formatDictAdvSummaryText(appliedAdv, mediaType) : '';
+  const isLocallyNarrowed = (activeUnifiedCategory !== 'all' || activeUnifiedSourceFilter !== 'all') && items.length !== allItems.length;
+  const countDisplay = (appliedAdv || isLocallyNarrowed)
+    ? `Mostrati ${items.length.toLocaleString('it-IT')} di ${allItems.length.toLocaleString('it-IT')} risultati`
+    : `${items.length.toLocaleString('it-IT')} ${items.length === 1 ? 'titolo' : 'titoli'}`;
+  const advSummaryHtml = appliedAdv && advSummaryTxt
+    ? `<span class="search-results-adv-summary">· Ricerca avanzata: <strong>${escHtml(advSummaryTxt)}</strong></span>`
+    : '';
+  const availNoteHtml = `<span id="searchAvailCheckingNote" class="search-results-avail-note" style="display:none;">· Verifica disponibilità in corso...</span>`;
+  const clearAdvBtnHtml = appliedAdv
+    ? `<button type="button" class="search-results-clear-btn" onclick="clearActiveDictAdvSearch()" title="Azzera criteri di ricerca avanzata">× Azzera</button>`
+    : '';
+
   html += `
     <div class="search-results-count-row">
       <strong>Titoli trovati:</strong>
-      <span>${items.length.toLocaleString('it-IT')} ${items.length === 1 ? 'titolo' : 'titoli'}</span>
+      <span>${escHtml(countDisplay)}</span>
+      ${advSummaryHtml}
+      ${availNoteHtml}
+      ${clearAdvBtnHtml}
     </div>
   `;
 
@@ -3478,6 +3866,7 @@ function renderUnifiedResults(data, q, resetCategory = true) {
   }
   html += `<div class="novita-cards-grid">${cardsHtml}</div>`;
   resultsEl.innerHTML = html;
+  syncSearchAvailCheckingNote();
 }
 
 function renderSingleTabWebIntegrationHtml(data, primarySourceKey, primaryCount) {
@@ -3709,11 +4098,16 @@ function adaptSingleSourceToUnified(data, sourceKey, q) {
   };
 }
 
-async function runSearch(keepScroll = false) {
-  const q = input.value.trim();
+async function runSearch(keepScroll = false, opts = {}) {
+  const fromAdvanced = Boolean(opts && opts.fromAdvanced);
+  const mt = normalizeMediaType(mediaType);
+  if (!fromAdvanced) {
+    dictAdvAppliedByMedia[mt] = null;
+    updateDictAdvOpenBtn();
+  }
+  const applied = fromAdvanced ? dictAdvAppliedByMedia[mt] : null;
+  const q = applied ? String(applied.query || '').trim() : input.value.trim();
   lastQuery = q;
-  setFiltersDirty(false);
-  setAdvPanelOpen(false);
 
   if (searchSource === 'tmdb' && !(appSettings.tmdb_api_key || '').trim()) {
     renderMissingApiKeyPrompt('tmdb');
@@ -3724,16 +4118,17 @@ async function runSearch(keepScroll = false) {
     return;
   }
 
-  if (searchSource === 'all' && !q && !hasActiveAllFilters()) {
-    resultsEl.innerHTML = '<div class="empty-msg">Inserisci un titolo, un regista, un attore o una parola per cercare in tutte le fonti attive.</div>';
+  const advCount = applied ? countDictAdvCriteria(applied, mt) : 0;
+  if (searchSource === 'all' && !q && advCount === 0) {
+    resultsEl.innerHTML = '<div class="empty-msg">Inserisci un titolo, un regista, un attore o una parola, oppure usa «Ricerca avanzata».</div>';
     return;
   }
   if (searchSource === 'wiki' && !q) {
     resultsEl.innerHTML = '<div class="empty-msg">Inserisci un titolo o un termine per cercare su Wikipedia.</div>';
     return;
   }
-  if (searchSource === 'tmdb' && !q && !hasActiveTmdbFilters()) {
-    resultsEl.innerHTML = '<div class="empty-msg">Inserisci un titolo, un regista o un attore, oppure usa i Filtri avanzati per cercare su TMDB.</div>';
+  if (searchSource === 'tmdb' && !q && advCount === 0) {
+    resultsEl.innerHTML = '<div class="empty-msg">Inserisci un titolo, un regista o un attore, oppure usa «Ricerca avanzata» per cercare su TMDB.</div>';
     return;
   }
   if (searchSource === 'omdb' && !q) {
@@ -3744,71 +4139,64 @@ async function runSearch(keepScroll = false) {
   const params = new URLSearchParams();
   if (q) params.set('q', q);
 
-  const checkedFields = Array.from(document.querySelectorAll('input[name="fields"]:checked')).map(cb => cb.value);
+  if (applied) {
+    const cap = getDictAdvFieldCapability(mt, searchSource);
+    const setIf = (k, v) => {
+      const val = String(v || '').trim();
+      if (val) params.set(k, val);
+    };
+    const isTv = isTvLikeMediaType(mt);
 
-  const readFilter = (elId) => {
-    const el = document.getElementById(elId);
-    return (el && !el.disabled) ? String(el.value || '').trim() : '';
-  };
+    if (isTv) {
+      setIf('year_min', applied.yearMin);
+      setIf('year_max', applied.yearMax);
+      if (cap.genreEnabled) setIf('genre', applied.genre);
+      if (cap.paeseEnabled) setIf('country', applied.paese);
+      if (cap.personEnabled) setIf('person', applied.person);
+      if (cap.voteEnabled) setIf('vote_min', applied.voteMin);
+      if (cap.imdbEnabled) setIf('imdb_min', applied.imdbMin);
+    } else if (searchSource === 'all') {
+      setIf('year_min', applied.yearMin);
+      setIf('year_max', applied.yearMax);
+      if (cap.durEnabled) { setIf('dur_min', applied.durMin); setIf('dur_max', applied.durMax); }
+      if (cap.genreEnabled) setIf('genre', applied.genre);
+      if (cap.paeseEnabled) setIf('paese', applied.paese);
+      if (cap.personEnabled) setIf('person', applied.person);
+      if (cap.tecnicaEnabled) setIf('tecnica', applied.tecnica);
+      if (cap.coloreEnabled) setIf('colore', applied.colore);
+      if (cap.starsEnabled) { setIf('stars_min', applied.starsMin); setIf('stars_max', applied.starsMax); }
+      if (cap.voteEnabled) setIf('vote_min', applied.voteMin);
+      if (cap.imdbEnabled) setIf('imdb_min', applied.imdbMin);
+    } else if (searchSource === 'local') {
+      setIf('year_min', applied.yearMin);
+      setIf('year_max', applied.yearMax);
+      setIf('dur_min', applied.durMin);
+      setIf('dur_max', applied.durMax);
+      setIf('paese', applied.paese);
+      setIf('colore', applied.colore);
+      setIf('stars_min', applied.starsMin);
+      setIf('stars_max', applied.starsMax);
+      if (cap.imdbEnabled) setIf('imdb_min', applied.imdbMin);
+    } else if (searchSource === 'tmdb') {
+      setIf('year_min', applied.yearMin);
+      setIf('year_max', applied.yearMax);
+      setIf('dur_min', applied.durMin);
+      setIf('dur_max', applied.durMax);
+      setIf('genre', applied.genre);
+      setIf('country', applied.paese);
+      setIf('person', applied.person);
+      setIf('tecnica', applied.tecnica);
+      setIf('vote_min', applied.voteMin);
+      if (cap.imdbEnabled) setIf('imdb_min', applied.imdbMin);
+    } else if (searchSource === 'omdb') {
+      setIf('year_min', applied.yearMin);
+      setIf('year_max', applied.yearMax);
+      if (cap.imdbEnabled) setIf('imdb_min', applied.imdbMin);
+    }
 
-  if (searchSource === 'all') {
-    const allIds = [
-      ['stars_min', 'allStarsMin'], ['stars_max', 'allStarsMax'],
-      ['year_min', 'allYearMin'], ['year_max', 'allYearMax'],
-      ['dur_min', 'allDurMin'], ['dur_max', 'allDurMax'],
-      ['colore', 'allColore'], ['paese', 'allPaese'],
-      ['genre', 'allTmdbGenre'], ['vote_min', 'allTmdbVoteMin'],
-      ['person', 'allTmdbPerson'], ['imdb_min', 'allImdbMin'],
-      ['tecnica', 'allTecnica'],
-    ];
-    for (const [paramName, elId] of allIds) {
-      const v = readFilter(elId);
-      if (!v) continue;
-      if (isTvLikeMediaType(mediaType) && paramName === 'paese') {
-        params.set('country', v);
-      } else {
-        params.set(paramName, v);
-      }
+    if (q && Array.isArray(applied.fields) && applied.fields.length > 0) {
+      params.set('fields', applied.fields.join(','));
     }
-    if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
-  } else if (searchSource === 'local') {
-    const localIds = [
-      ['stars_min', 'allStarsMin'], ['stars_max', 'allStarsMax'],
-      ['year_min', 'allYearMin'], ['year_max', 'allYearMax'],
-      ['dur_min', 'allDurMin'], ['dur_max', 'allDurMax'],
-      ['colore', 'allColore'], ['paese', 'allPaese'],
-      ['imdb_min', 'allImdbMin'],
-    ];
-    for (const [paramName, elId] of localIds) {
-      const v = readFilter(elId);
-      if (v) params.set(paramName, v);
-    }
-    if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
-  } else if (searchSource === 'tmdb') {
-    const tmdbIds = [
-      ['year_min', 'allYearMin'], ['year_max', 'allYearMax'],
-      ['genre', 'allTmdbGenre'], ['country', 'allPaese'],
-      ['vote_min', 'allTmdbVoteMin'], ['person', 'allTmdbPerson'],
-      ['dur_min', 'allDurMin'], ['dur_max', 'allDurMax'],
-      ['imdb_min', 'allImdbMin'], ['tecnica', 'allTecnica'],
-    ];
-    for (const [paramName, elId] of tmdbIds) {
-      const v = readFilter(elId);
-      if (v) params.set(paramName, v);
-    }
-    if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
-  } else if (searchSource === 'omdb') {
-    const omdbIds = [
-      ['year_min', 'allYearMin'], ['year_max', 'allYearMax'],
-      ['imdb_min', 'allImdbMin'],
-    ];
-    for (const [paramName, elId] of omdbIds) {
-      const v = readFilter(elId);
-      if (v) params.set(paramName, v);
-    }
-    if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
-  } else {
-    if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
   }
 
   heroEl.classList.add('compact');
@@ -4198,7 +4586,7 @@ window.setMediaType = function(nextType) {
     loadDiscoverStateIntoGlobals(next);
     showActiveResultsPane();
     syncSourceButtonsAndFilters();
-    updateAdvToggleVisibility();
+    updateDictAdvOpenBtn();
     if (!(appSettings.tmdb_api_key || '').trim()) {
       renderMissingApiKeyPrompt('tmdb');
       return;
@@ -4214,22 +4602,21 @@ window.setMediaType = function(nextType) {
   }
 
   if (mediaType === next) return;
+  closeDictAdvModal();
   mediaType = next;
   searchTabState.mediaType = next;
-  // Reset incompatible residual advanced filters on search media switch
-  ['allTmdbGenre', 'allTmdbPerson', 'allDurMin', 'allDurMax', 'allColore', 'allStarsMin', 'allStarsMax', 'allTecnica'].forEach(id => {
-    const el = document.getElementById(id);
-    if (el) el.value = '';
-  });
-  syncSearchTecnicaUI();
   if (isTvLikeMediaType(next) && (searchSource === 'local' || searchSource === 'omdb')) {
     searchSource = 'all';
   }
   searchTabState.searchSource = searchSource;
   showActiveResultsPane();
   syncSourceButtonsAndFilters();
-  updateAdvToggleVisibility();
-  if (input.value.trim()) {
+  updateDictAdvOpenBtn();
+  const applied = dictAdvAppliedByMedia[next];
+  if (applied) {
+    if (input) input.value = applied.query || '';
+    runSearch(false, { fromAdvanced: true });
+  } else if (input.value.trim()) {
     runSearch(false);
   } else {
     resultsSearchEl.innerHTML = '';
@@ -7500,7 +7887,10 @@ window.saveApiKeyFromCard = async function(kind, inputId, context = 'settings') 
 
   if (val) {
     if (kind === 'tmdb') ensureTmdbGenresLoaded();
-    if (input.value.trim() || (kind === 'tmdb' && hasActiveTmdbFilters())) {
+    const applied = dictAdvAppliedByMedia[mediaType];
+    if (applied) {
+      runSearch(false, { fromAdvanced: true });
+    } else if (input.value.trim()) {
       runSearch(false);
     } else {
       resultsEl.innerHTML = `<div class="empty-msg">Chiave API ${label} salvata! Inserisci un titolo per cercare su ${label}.</div>`;

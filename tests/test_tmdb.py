@@ -1568,6 +1568,80 @@ class TestTmdbSearch(unittest.TestCase):
         self.assertEqual(wp["media_type"], "anime")
         self.assertTrue(any("/tv/456/watch/providers" in u for u in wp_urls))
 
+    def test_search_tmdb_tv_filter_only_discover_and_person_fields(self) -> None:
+        from app import tmdb as tmdb_mod
+
+        calls: list[tuple[str, dict]] = []
+
+        def fake_tmdb(path: str, api_key: str, extra: dict | None = None) -> dict:
+            params = dict(extra or {})
+            calls.append((path, params))
+            if path == "/discover/tv":
+                if "16" in str(params.get("with_genres") or ""):
+                    return {
+                        "total_results": 1,
+                        "results": [{"id": 501, "name": "Cowboy Bebop", "genre_ids": [16, 10759], "first_air_date": "1998-04-03"}],
+                    }
+                return {
+                    "total_results": 1,
+                    "results": [{"id": 601, "name": "Breaking Bad", "genre_ids": [18, 80], "first_air_date": "2008-01-20"}],
+                }
+            if path == "/search/person":
+                return {"results": [{"id": 77, "name": "Shinichiro Watanabe"}]}
+            if path == "/person/77/tv_credits":
+                return {
+                    "crew": [{"id": 501, "name": "Cowboy Bebop", "genre_ids": [16, 10759], "first_air_date": "1998-04-03"}],
+                    "cast": [{"id": 502, "name": "Voice Only Anime", "genre_ids": [16], "first_air_date": "2001-01-01"}],
+                }
+            if path == "/search/tv":
+                return {
+                    "total_pages": 1,
+                    "results": [
+                        {"id": 601, "name": "Breaking Bad", "genre_ids": [18, 80], "first_air_date": "2008-01-20"},
+                    ],
+                }
+            if path == "/tv/501":
+                return {
+                    "id": 501, "name": "Cowboy Bebop", "original_name": "Cowboy Bebop",
+                    "first_air_date": "1998-04-03", "origin_country": ["JP"], "vote_average": 8.5, "vote_count": 1000,
+                    "genres": [{"id": 16, "name": "Animazione"}, {"id": 10759, "name": "Action & Adventure"}],
+                    "created_by": [{"name": "Shinichiro Watanabe"}], "credits": {"cast": [{"name": "Koichi Yamadera"}], "crew": []},
+                }
+            if path == "/tv/601":
+                return {
+                    "id": 601, "name": "Breaking Bad", "original_name": "Breaking Bad",
+                    "first_air_date": "2008-01-20", "origin_country": ["US"], "vote_average": 8.9, "vote_count": 5000,
+                    "genres": [{"id": 18, "name": "Dramma"}, {"id": 80, "name": "Crime"}],
+                    "created_by": [{"name": "Vince Gilligan"}], "credits": {"cast": [{"name": "Bryan Cranston"}], "crew": []},
+                }
+            return {}
+
+        with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb):
+            # 1) Filter-only TV uses /discover/tv with without_genres=16
+            res_tv = tmdb_mod.search_tmdb_tv("", "k", filters={"media_type": "tv", "year_min": "2008", "genre": "18"})
+            self.assertEqual([it["id"] for it in res_tv["groups"][0]["items"]], [601])
+            disc_tv_calls = [p for path, p in calls if path == "/discover/tv" and p.get("without_genres") == "16"]
+            self.assertTrue(disc_tv_calls)
+
+            # 2) Filter-only Anime uses /discover/tv with with_genres=16,10759
+            res_an = tmdb_mod.search_tmdb_tv("", "k", filters={"media_type": "anime", "genre": "10759"})
+            self.assertEqual([it["id"] for it in res_an["groups"][0]["items"]], [501])
+            disc_an_calls = [p for path, p in calls if path == "/discover/tv" and p.get("with_genres") == "16,10759"]
+            self.assertTrue(disc_an_calls)
+
+            # 3) Filter-only Anime with person resolves crew only (excludes cast-only credit 502)
+            res_an_p = tmdb_mod.search_tmdb_tv("", "k", filters={"media_type": "anime", "person": "Watanabe"})
+            self.assertEqual([it["id"] for it in res_an_p["groups"][0]["items"]], [501])
+
+            # 4) Text + filters uses /search/tv (never /discover/tv) and enforces fields restriction
+            calls.clear()
+            res_txt = tmdb_mod.search_tmdb_tv("Breaking", "k", filters={"media_type": "tv", "person": "Cranston", "fields": "titolo_it"})
+            self.assertFalse(any(path == "/discover/tv" for path, _ in calls))
+            self.assertEqual([it["id"] for it in res_txt["groups"][0]["items"]], [601])
+
+            res_txt_miss = tmdb_mod.search_tmdb_tv("Breaking", "k", filters={"media_type": "tv", "fields": "regista"})
+            self.assertEqual(res_txt_miss["groups"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1208,7 +1208,7 @@ def search_all_sources(
         if local_only_filters or tmdb_only_filters or has_tecnica or any(str(flt.get(k) or "").strip() for k in ("dur_min", "dur_max", "paese")):
             return [], {"active": False, "reason": "filter_incompatible", "count": 0, "quota": get_omdb_quota_status()}
         if not q:
-            return [], {"active": True, "count": 0, "quota": get_omdb_quota_status()}
+            return [], {"active": False, "reason": "requires_query", "count": 0, "quota": get_omdb_quota_status()}
         ckey = ("omdb", q.lower(), tuple(sorted(omdb_params.items())))
         hit, cached = _cache_get(ckey)
         if hit:

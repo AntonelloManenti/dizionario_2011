@@ -607,6 +607,31 @@ class TestUnifiedSearchMatching(unittest.TestCase):
         finally:
             reset_network_cache_for_tests(online=None)
 
+    def test_search_all_sources_empty_query_skips_omdb_and_wikipedia(self) -> None:
+        from pathlib import Path
+        from unittest.mock import patch
+        from app.unified_search import reset_network_cache_for_tests, search_all_sources
+
+        reset_network_cache_for_tests(online=True)
+        try:
+            with patch("app.unified_search.search_films", return_value=[]), \
+                 patch("app.unified_search.search_tmdb", return_value={"groups": []}), \
+                 patch("app.unified_search.search_omdb") as mock_omdb, \
+                 patch("app.unified_search.search_wikipedia_entries") as mock_wiki:
+                res = search_all_sources(
+                    Path("dummy.db"),
+                    "",
+                    {"year_min": "2020"},
+                    {"tmdb_api_key": "tk", "omdb_api_key": "ok"},
+                )
+            mock_omdb.assert_not_called()
+            mock_wiki.assert_not_called()
+            self.assertFalse(res["sources_status"]["omdb"]["active"])
+            self.assertEqual(res["sources_status"]["omdb"]["reason"], "requires_query")
+            self.assertEqual(res["sources_status"]["omdb"]["count"], 0)
+        finally:
+            reset_network_cache_for_tests(online=None)
+
 
 if __name__ == "__main__":
     unittest.main()
