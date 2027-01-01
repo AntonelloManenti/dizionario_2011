@@ -5,25 +5,19 @@
 
 ## Git & Version State
 <!-- SNAPSHOT_GIT_START -->
-- **Ultimo aggiornamento:** `2027-01-01 02:40 UTC`
+- **Ultimo aggiornamento:** `2027-01-01 02:41 UTC`
 - **Branch attivo:** `dev`
-- **Versione:** `1.0.41-beta.1 (beta, from app/__init__.py)`
+- **Versione:** `1.0.41 (stable, from app/__init__.py)`
 - **Stato Git (`git status --short`):**
-  - `M .github/workflows/build.yml`
-  - ` M STATO_PROGETTO.md`
+  - `M STATO_PROGETTO.md`
   - ` M app/__init__.py`
-  - ` M app/tmdb.py`
-  - ` M app/ui/app.js`
-  - ` M app/unified_search.py`
-  - ` M tests/test_tmdb.py`
-  - ` M tests/test_unified_search.py`
 - **Ultimi commit:**
+  - `5d924d7 fix(search): pre-filter TMDB stubs before slicing, improve unified ranking/filters, and release v1.0.41-beta.1`
   - `dc5f0dd chore(release): bump version to 1.0.40`
   - `b44dbc6 chore(release): bump version to v1.0.40-beta.6`
   - `c801051 feat(search): split search selectors into 2 centered rows and fix crimson adv toggle active state`
   - `c4c3d3c feat(search): restyle 4x3 advanced filter drawer, add TROVATO IN and IMDb sort in results panel`
-  - `0f224cf feat(search): unify filter panel, 2-col cards, modal metadata, and same-director/creator filmography`
-- **Ultimi tag:** `v1.0.40`, `v1.0.40-beta.6`, `v1.0.40-beta.5`, `v1.0.40-beta.4`, `v1.0.40-beta.3`
+- **Ultimi tag:** `v1.0.41-beta.1`, `v1.0.40`, `v1.0.40-beta.6`, `v1.0.40-beta.5`, `v1.0.40-beta.4`
 <!-- SNAPSHOT_GIT_END -->
 
 ## Governance Files

@@ -1,13 +1,13 @@
 # STATO PROGETTO: MESTOLO 2011
-Ultimo aggiornamento: 01/01/2027 03:40
+Ultimo aggiornamento: 01/01/2027 03:41
 
 ## 0. Regola di priorità
 Questo documento riflette lo stato reale del codice e ha priorità assoluta su tutte le vecchie conversazioni o appunti precedenti in caso di contrasto.
 
 ## 1. Struttura file e architettura
-- **Stack tecnico:** Python (stdlib HTTP server `ThreadingHTTPServer`, `sqlite3`, `urllib`, `gzip`, `csv`), `pywebview>=5.3`, `certifi>=2024.8.30`, `openpyxl>=3.1.2`, `fpdf2>=2.8.1`, `python-docx>=1.1.2`; frontend vanilla HTML/CSS/JS; target desktop Windows x64 e macOS Apple Silicon (arm64) via `.github/workflows/build.yml`. Versione corrente: `1.0.41-beta.1`.
+- **Stack tecnico:** Python (stdlib HTTP server `ThreadingHTTPServer`, `sqlite3`, `urllib`, `gzip`, `csv`), `pywebview>=5.3`, `certifi>=2024.8.30`, `openpyxl>=3.1.2`, `fpdf2>=2.8.1`, `python-docx>=1.1.2`; frontend vanilla HTML/CSS/JS; target desktop Windows x64 e macOS Apple Silicon (arm64) via `.github/workflows/build.yml`. Versione corrente: `1.0.41`.
 - **File principali:**
-  - `app/__init__.py` — versione pacchetto (`1.0.41-beta.1`).
+  - `app/__init__.py` — versione pacchetto (`1.0.41`).
   - `app/main.py` — entry point `pywebview` e bridge HTTP locale (`/api/*`).
   - `app/config.py` — percorsi OS scrivibili, SSL/CA bundle e `settings.json` (`DEFAULT_SETTINGS` con merge dict annidati).
   - `app/db.py` — copy-once del DB locale, ricerca FTS5/LIKE, `editato`/`verificato`.
