@@ -4233,16 +4233,23 @@ function renderModalView(itemKey) {
     const posterHtml = renderModalPosterHtml(f);
     const fs = f.field_sources || {};
     const isTvItem = f.media_type === 'tv';
-    const useDiscoverTvMeta = isDiscoverOnly && isTvItem;
+    const useDiscoverMeta = isDiscoverOnly;
     let metaBlockHtml = '';
-    if (useDiscoverTvMeta) {
+    if (useDiscoverMeta) {
       const metaRows = [];
       const metaPills = [];
-      if (f.stagioni) {
-        metaPills.push(`<span class="tv-seasons-pill">${escHtml(f.stagioni + (f.stagioni === 1 ? ' stagione' : ' stagioni'))}</span>`);
-      }
-      if (f.episodi) {
-        metaPills.push(`<span class="tv-seasons-pill">${escHtml(f.episodi + ' episodi')}</span>`);
+      if (isTvItem) {
+        if (f.stagioni) {
+          metaPills.push(`<span class="tv-seasons-pill">${escHtml(f.stagioni + (f.stagioni === 1 ? ' stagione' : ' stagioni'))}</span>`);
+        }
+        if (f.episodi) {
+          metaPills.push(`<span class="tv-seasons-pill">${escHtml(f.episodi + ' episodi')}</span>`);
+        }
+      } else {
+        const durTxt = formatRuntimeMinutes(f.durata_min);
+        if (durTxt) {
+          metaPills.push(`<span class="tv-seasons-pill">${escHtml(durTxt)}</span>`);
+        }
       }
       if (metaPills.length) {
         metaRows.push(`<div class="modal-meta-pills">${metaPills.join('')}</div>`);
@@ -4263,6 +4270,12 @@ function renderModalView(itemKey) {
       }
       if (f.generi) {
         metaRows.push(`<div class="novita-card-meta-row"><strong>Genere:</strong> ${escHtml(f.generi)}</div>`);
+      }
+      if (f.regista) {
+        metaRows.push(`<div class="novita-card-meta-row"><strong>${isTvItem ? 'Creatori' : 'Regia'}:</strong> ${escHtml(f.regista)}</div>`);
+      }
+      if (f.cast) {
+        metaRows.push(`<div class="novita-card-meta-row"><strong>Cast:</strong> ${escHtml(f.cast)}</div>`);
       }
       metaBlockHtml = metaRows.length ? `<div class="modal-meta-list">${metaRows.join('')}</div>` : '';
     } else {
@@ -4343,8 +4356,8 @@ function renderModalView(itemKey) {
         <div class="unified-card-main">
           <h2 class="modal-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2>
           ${metaBlockHtml}
-          ${f.regista ? `<div class="modal-meta"${useDiscoverTvMeta ? ' style="margin-top:6px;"' : ''}><strong>${isTvItem ? 'Creatori' : 'Regia'}:</strong> ${escHtml(f.regista)}</div>` : ''}
-          ${f.cast ? `<div class="modal-meta"><strong>Cast:</strong> ${escHtml(f.cast)}</div>` : ''}
+          ${(!useDiscoverMeta && f.regista) ? `<div class="modal-meta"><strong>${isTvItem ? 'Creatori' : 'Regia'}:</strong> ${escHtml(f.regista)}</div>` : ''}
+          ${(!useDiscoverMeta && f.cast) ? `<div class="modal-meta"><strong>Cast:</strong> ${escHtml(f.cast)}</div>` : ''}
           ${alertHtml}
           ${renderDiscrepanciesHtml(f.discrepancies)}
           ${renderUnifiedRatingsHtml(f.ratings, { hideTmdbBadge: isDiscoverOnly })}
@@ -4404,7 +4417,7 @@ function renderModalView(itemKey) {
     const tmdbMovieId = (!isTvItem && Array.isArray(f.sources) && f.sources.includes('tmdb') && f.tmdb_url)
       ? (String(f.tmdb_url).match(/\/movie\/(\d+)/) || [])[1]
       : '';
-    if (!isTvItem && tmdbMovieId && !f._movieDetailsLoaded && !f.trailer) {
+    if (!isTvItem && tmdbMovieId && !f._movieDetailsLoaded && (!f.trailer || !f.cast)) {
       f._movieDetailsLoaded = true;
       fetch(`${API_ENDPOINTS.tmdbMovie}?id=${encodeURIComponent(tmdbMovieId)}`)
         .then(r => r.json())
@@ -4413,7 +4426,13 @@ function renderModalView(itemKey) {
           const det = d.film;
           currentItemsMap[itemKey] = {
             ...f,
-            trailer: det.trailer || null,
+            titolo_orig: f.titolo_orig || det.titolo_orig || '',
+            paese: f.paese || det.paese || '',
+            durata_min: f.durata_min || det.durata_min || null,
+            generi: f.generi || det.generi || '',
+            regista: f.regista || det.regista || '',
+            cast: f.cast || det.cast || '',
+            trailer: det.trailer || f.trailer || null,
             poster_path: det.poster_path || f.poster_path || '',
             poster_hd_url: det.poster_hd_url || f.poster_hd_url || '',
             _movieDetailsLoaded: true,
