@@ -2063,48 +2063,10 @@ body.novita-modal-open {
   background: var(--ink-teal-dark);
   border-color: var(--ink-teal-dark);
 }
-.novita-tool-filter {
-  background: var(--surface-chip);
-  border-color: rgba(17, 94, 99, 0.42);
-  color: var(--ink-teal-dark);
-}
-.novita-tool-filter:hover:not(:disabled),
-.novita-tool-filter.is-open {
-  background: var(--bg-paper-deep);
-  border-color: var(--ink-teal);
-}
-.novita-tool-filter.has-active {
-  background: var(--ink-teal);
-  border-color: var(--ink-teal);
-  color: #ffffff;
-  box-shadow: 0 2px 6px rgba(17, 94, 99, 0.28);
-}
-.novita-tool-filter.has-active:hover:not(:disabled) {
-  background: var(--ink-teal-dark);
-  border-color: var(--ink-teal-dark);
-}
-.novita-filter-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 999px;
-  font-size: 0.7rem;
-  font-weight: 800;
-  line-height: 1;
-  background: var(--ink-teal);
-  color: #ffffff;
-}
-.novita-tool-filter.has-active .novita-filter-badge {
-  background: #ffffff;
-  color: var(--ink-teal);
-}
 .novita-similar-wrap {
   display: inline-flex;
 }
-/* Discover centered modals (Simili a…, Cerca, Filtra) */
+/* Discover centered modals (Simili a…, Cerca / Ricerca avanzata) */
 .novita-modal-backdrop {
   display: none;
   position: fixed;
