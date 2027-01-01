@@ -1688,9 +1688,9 @@ def discover_latest_tmdb_movies(
 
     raw_preset = str(flt.get("preset") or "").strip().lower()
     valid_presets = (
-        {"latest", "top_rated", "hidden_gems", "miniseries", "classics", "catalog"}
+        {"latest", "top_rated", "hidden_gems", "miniseries", "classics", "catalog", "advanced"}
         if is_tv
-        else {"latest", "top_rated", "hidden_gems", "short", "classics", "catalog"}
+        else {"latest", "top_rated", "hidden_gems", "short", "classics", "catalog", "advanced"}
     )
     active_preset = raw_preset if raw_preset in valid_presets else "latest"
 
@@ -1706,7 +1706,11 @@ def discover_latest_tmdb_movies(
     preset_extra: dict[str, Any] = {}
     use_tv_without_genres = is_tv
 
-    if active_preset == "catalog":
+    if active_preset == "advanced":
+        # Standalone catalog search: no editorial constraints from presets
+        preset_default_sort = default_sort
+        preset_date_lte = today_str
+    elif active_preset == "catalog":
         preset_default_sort = "popularity.desc"
         preset_date_lte = None
     elif active_preset == "top_rated":
@@ -1735,9 +1739,12 @@ def discover_latest_tmdb_movies(
         preset_default_sort = default_sort
         preset_date_lte = today_str
 
+    oldest_sort = "first_air_date.asc" if is_tv else "primary_release_date.asc"
     if has_custom_sort:
         if requested_sort in ("rating", "vote_average.desc"):
             sort_by = "vote_average.desc"
+        elif requested_sort in ("oldest", "primary_release_date.asc", "first_air_date.asc"):
+            sort_by = oldest_sort
         elif requested_sort in ("latest", "year", "primary_release_date.desc", "first_air_date.desc", "seasons", "episodes"):
             sort_by = default_sort
         elif requested_sort in ("popularity", "popularity.desc"):
@@ -1749,6 +1756,8 @@ def discover_latest_tmdb_movies(
 
     if active_preset == "latest":
         preset_vote_count_min = 20 if ((has_filters or has_custom_sort) and sort_by == "vote_average.desc") else 5
+    elif active_preset == "advanced" and sort_by == "vote_average.desc":
+        preset_vote_count_min = 10
 
     # Compute user date bounds and intersect in AND with preset_date_lte
     user_gte: str | None = None
@@ -1823,6 +1832,8 @@ def discover_latest_tmdb_movies(
         if eff_gte and eff_lte and eff_gte > eff_lte:
             empty_intersection = True
         else:
+            if active_preset == "advanced" and sort_by == oldest_sort and not eff_gte:
+                eff_gte = "1890-01-01"
             if eff_gte:
                 params[date_gte_key] = eff_gte
             if eff_lte:

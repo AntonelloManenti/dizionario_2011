@@ -1237,6 +1237,63 @@ class TestTmdbSearch(unittest.TestCase):
         # AND directed films (702, 701) MUST rank ahead of the higher-popularity cast cameo (703)
         self.assertEqual(ids, [702, 701, 703])
 
+    def test_discover_advanced_standalone_preset(self) -> None:
+        import app.tmdb as tmdb_mod
+
+        seen_params: list[dict] = []
+
+        def fake_tmdb(path: str, api_key: str, extra_params: dict | None = None) -> dict:
+            if path == "/genre/movie/list":
+                return {"genres": [{"id": 35, "name": "Commedia"}, {"id": 18, "name": "Dramma"}]}
+            if path == "/genre/tv/list":
+                return {"genres": [{"id": 18, "name": "Dramma"}, {"id": 10764, "name": "Reality"}, {"id": 10763, "name": "News"}]}
+            if path in ("/discover/movie", "/discover/tv"):
+                seen_params.append(dict(extra_params or {}))
+                return {"results": [], "total_results": 0, "total_pages": 1}
+            return {}
+
+        with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb):
+            # 1) 0 params on movie -> full catalog, lte=today, primary_release_date.desc, no vote_count min
+            r0 = tmdb_mod.discover_latest_tmdb_movies("k", filters={"media_type": "movie", "preset": "advanced"})
+            self.assertTrue(r0["ok"])
+            self.assertEqual(r0["preset"], "advanced")
+            self.assertEqual(seen_params[-1]["sort_by"], "primary_release_date.desc")
+            self.assertIn("primary_release_date.lte", seen_params[-1])
+            self.assertNotIn("vote_count.gte", seen_params[-1])
+
+            # 2) oldest sort on movie -> primary_release_date.asc with gte=1890-01-01
+            r_old = tmdb_mod.discover_latest_tmdb_movies(
+                "k", filters={"media_type": "movie", "preset": "advanced", "sort_by": "oldest"}
+            )
+            self.assertTrue(r_old["ok"])
+            self.assertEqual(seen_params[-1]["sort_by"], "primary_release_date.asc")
+            self.assertEqual(seen_params[-1]["primary_release_date.gte"], "1890-01-01")
+
+            # 3) rating sort -> vote_average.desc with vote_count.gte=10
+            r_rate = tmdb_mod.discover_latest_tmdb_movies(
+                "k", filters={"media_type": "movie", "preset": "advanced", "sort_by": "rating"}
+            )
+            self.assertTrue(r_rate["ok"])
+            self.assertEqual(seen_params[-1]["sort_by"], "vote_average.desc")
+            self.assertEqual(seen_params[-1]["vote_count.gte"], 10)
+
+            # 4) TV advanced with 0 params -> no 30-day air_date window, keeps without_genres
+            r_tv0 = tmdb_mod.discover_latest_tmdb_movies(
+                "k", filters={"media_type": "tv", "preset": "advanced"}
+            )
+            self.assertTrue(r_tv0["ok"])
+            self.assertEqual(seen_params[-1]["sort_by"], "first_air_date.desc")
+            self.assertNotIn("air_date.gte", seen_params[-1])
+            self.assertEqual(seen_params[-1]["without_genres"], "10763,10764,10766,10767")
+
+            # 5) TV advanced with explicit Reality (10764) -> removed from without_genres
+            r_tv_fmt = tmdb_mod.discover_latest_tmdb_movies(
+                "k", filters={"media_type": "tv", "preset": "advanced", "genres": "10764"}
+            )
+            self.assertTrue(r_tv_fmt["ok"])
+            self.assertEqual(seen_params[-1]["with_genres"], "10764")
+            self.assertEqual(seen_params[-1]["without_genres"], "10763,10766,10767")
+
 
 if __name__ == "__main__":
     unittest.main()
