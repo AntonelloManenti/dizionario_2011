@@ -687,10 +687,20 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     if mode == "list" and export_all and filters is not None:
                         if source == "tmdb":
                             settings = load_settings(ctx.settings_path)
-                            tmdb_res = search_tmdb(
-                                query or str(filters.get("q") or ""),
-                                settings.get("tmdb_api_key", ""),
-                                filters={**filters, "show_all": "1", "export_all": "1"},
+                            export_mtype = normalize_media_type(filters.get("media_type"))
+                            export_filters = {**filters, "show_all": "1", "export_all": "1"}
+                            tmdb_res = (
+                                search_tv_sources(
+                                    query or str(filters.get("q") or ""),
+                                    settings.get("tmdb_api_key", ""),
+                                    filters=export_filters,
+                                )
+                                if is_tv_like(export_mtype)
+                                else search_tmdb(
+                                    query or str(filters.get("q") or ""),
+                                    settings.get("tmdb_api_key", ""),
+                                    filters=export_filters,
+                                )
                             )
                             if tmdb_res.get("groups"):
                                 groups = tmdb_res["groups"]

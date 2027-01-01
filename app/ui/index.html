@@ -41,6 +41,7 @@
         <div class="source-toggle" role="tablist" aria-label="Tipo di contenuto">
           <button type="button" id="mediaFilmBtn" class="source-btn active" role="tab" aria-selected="true" onclick="setMediaType('movie')">Film</button>
           <button type="button" id="mediaTvBtn" class="source-btn" role="tab" aria-selected="false" onclick="setMediaType('tv')">Serie TV</button>
+          <button type="button" id="mediaAnimeBtn" class="source-btn" role="tab" aria-selected="false" onclick="setMediaType('anime')">Anime</button>
         </div>
       </div>
       <div id="searchFiltersRow" class="search-filters-row">
@@ -111,7 +112,6 @@
           <option value="">Tutti i generi</option>
           <option value="28">Azione</option>
           <option value="12">Avventura</option>
-          <option value="16">Animazione</option>
           <option value="35">Commedia</option>
           <option value="80">Crime</option>
           <option value="99">Documentario</option>
@@ -250,6 +250,24 @@
       </div>
     </div>
 
+    <div id="fieldAllTecnica" class="adv-tecnica-band" title="Filtra per tecnica (TMDB). In «Tutte le fonti» i titoli presenti solo su Mereghetti 2011 (privi di metadati TMDB) vengono esclusi.">
+      <div class="adv-tecnica-label">
+        <span>TECNICA</span>
+        <span class="adv-label-dots" title="TMDB — i titoli solo Mereghetti 2011 sono esclusi quando il filtro è attivo">
+          <span class="search-src-dot tmdb" aria-hidden="true"></span>
+        </span>
+      </div>
+      <div class="adv-tecnica-controls">
+        <input type="hidden" id="allTecnica" value="" />
+        <div class="adv-tecnica-segmented" role="group" aria-label="Tecnica film">
+          <button type="button" class="adv-tecnica-btn active" data-tecnica="" onclick="setSearchTecnica('')">Tutte</button>
+          <button type="button" class="adv-tecnica-btn" data-tecnica="live" onclick="setSearchTecnica('live')">Live-action</button>
+          <button type="button" class="adv-tecnica-btn" data-tecnica="animation" onclick="setSearchTecnica('animation')">Animazione</button>
+        </div>
+        <span class="adv-tecnica-note" title="Il database locale Mereghetti 2011 non contiene metadati di tecnica/animazione">Esclude titoli solo Mereghetti 2011 privi di metadati TMDB</span>
+      </div>
+    </div>
+
     <div class="adv-checks">
       <div class="adv-checks-title">CAMPI DI RICERCA</div>
       <div class="adv-checks-row">
@@ -283,6 +301,7 @@
     <div id="resultsSearch" class="results-pane"></div>
     <div id="resultsDiscoverMovie" class="results-pane" style="display:none;"></div>
     <div id="resultsDiscoverTv" class="results-pane" style="display:none;"></div>
+    <div id="resultsDiscoverAnime" class="results-pane" style="display:none;"></div>
   </div>
 
   <div id="modal" class="modal-backdrop" role="dialog" aria-modal="true">
