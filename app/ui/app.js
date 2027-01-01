@@ -52,6 +52,23 @@ const modalClose = document.getElementById('modalClose');
 
 
 let currentItemsMap = {};
+
+function clearItemsMapByScope(scope) {
+  const keys = Object.keys(currentItemsMap);
+  if (scope === 'novita_movie' || scope === 'novita_tv') {
+    const prefix = `${scope}_`;
+    for (const k of keys) {
+      if (k.startsWith(prefix)) delete currentItemsMap[k];
+    }
+    return;
+  }
+  // Default 'search' scope: clear everything except persistent discover panes
+  for (const k of keys) {
+    if (!k.startsWith('novita_movie_') && !k.startsWith('novita_tv_')) {
+      delete currentItemsMap[k];
+    }
+  }
+}
 let activeKey = null;
 let lastQuery = '';
 let currentAppVersion = '0.1.0';
@@ -1958,7 +1975,7 @@ function renderTvSeasonsBoxHtml(f) {
   }).join('');
   return `
     <div class="tv-seasons-box">
-      <div class="tv-seasons-box-title">Stagioni uscite</div>
+      <div class="tv-seasons-box-title">Stagioni</div>
       <ul class="tv-seasons-list">${rowsHtml}</ul>
     </div>
   `;
@@ -2919,7 +2936,7 @@ async function runSearch(keepScroll = false) {
   }
 
   heroEl.classList.add('compact');
-  currentItemsMap = {};
+  clearItemsMapByScope('search');
 
   if (searchSource === 'all') {
     resultsEl.innerHTML = '<div class="empty-msg">Ricerca in parallelo su tutte le fonti attive...</div>';
@@ -3593,7 +3610,7 @@ function reorderNovitaGridNodes() {
 
 function renderNovitaView(items, options = {}) {
   novitaLastItems = Array.isArray(items) ? items : [];
-  currentItemsMap = {};
+  clearItemsMapByScope(`novita_${novitaMediaType}`);
   novitaNextKeyIdx = 0;
   let html = renderNovitaFilterBoxHtml();
 
@@ -4220,6 +4237,16 @@ function renderModalView(itemKey) {
     let metaBlockHtml = '';
     if (useDiscoverTvMeta) {
       const metaRows = [];
+      const metaPills = [];
+      if (f.stagioni) {
+        metaPills.push(`<span class="tv-seasons-pill">${escHtml(f.stagioni + (f.stagioni === 1 ? ' stagione' : ' stagioni'))}</span>`);
+      }
+      if (f.episodi) {
+        metaPills.push(`<span class="tv-seasons-pill">${escHtml(f.episodi + ' episodi')}</span>`);
+      }
+      if (metaPills.length) {
+        metaRows.push(`<div class="modal-meta-pills">${metaPills.join('')}</div>`);
+      }
       const normTitleIt = String(f.titolo_it || '').trim().toLowerCase();
       const normTitleOrig = String(f.titolo_orig || '').trim().toLowerCase();
       if (normTitleOrig && normTitleOrig !== normTitleIt) {
@@ -4233,16 +4260,6 @@ function renderModalView(itemKey) {
         : (f.release_date ? String(f.release_date).slice(0, 4) : '');
       if (yearVal) {
         metaRows.push(`<div class="novita-card-meta-row"><strong>Anno uscita:</strong> ${escHtml(yearVal)}</div>`);
-      }
-      const metaPills = [];
-      if (f.stagioni) {
-        metaPills.push(`<span class="tv-seasons-pill">${escHtml(f.stagioni + (f.stagioni === 1 ? ' stagione' : ' stagioni'))}</span>`);
-      }
-      if (f.episodi) {
-        metaPills.push(`<span class="tv-seasons-pill">${escHtml(f.episodi + ' episodi')}</span>`);
-      }
-      if (metaPills.length) {
-        metaRows.push(`<div class="modal-meta-pills">${metaPills.join('')}</div>`);
       }
       if (f.generi) {
         metaRows.push(`<div class="novita-card-meta-row"><strong>Genere:</strong> ${escHtml(f.generi)}</div>`);
