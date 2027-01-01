@@ -1745,8 +1745,13 @@ def discover_latest_tmdb_movies(
     }
     params.update(preset_extra)
 
+    raw_vcount_min = str(flt.get("vote_count_min") or "").strip()
+    user_vcount_min = int(raw_vcount_min) if raw_vcount_min.isdigit() else None
     if preset_vote_count_min is not None:
-        params["vote_count.gte"] = preset_vote_count_min
+        eff_vcount_min = max(preset_vote_count_min, user_vcount_min) if user_vcount_min is not None else preset_vote_count_min
+        params["vote_count.gte"] = eff_vcount_min
+    elif user_vcount_min is not None:
+        params["vote_count.gte"] = user_vcount_min
     if preset_vote_count_max is not None:
         params["vote_count.lte"] = preset_vote_count_max
 
@@ -1771,7 +1776,7 @@ def discover_latest_tmdb_movies(
             if eff_lte:
                 params[date_lte_key] = eff_lte
 
-    if is_tv and active_preset == "latest" and (has_filters or has_custom_sort) and not has_year_filter:
+    if is_tv and active_preset == "latest":
         thirty_days_ago_str = (now_dt - timedelta(days=30)).strftime("%Y-%m-%d")
         params["air_date.gte"] = thirty_days_ago_str
         params["air_date.lte"] = today_str
@@ -1839,97 +1844,17 @@ def discover_latest_tmdb_movies(
             "genres": genres_list,
         }
 
-    # Unfiltered initial view -> pages 1, 2, 3 -> up to 60 titles
+    # TV 'latest' with preset default sort (unfiltered OR filtered):
+    # always stays inside the 30-day air_date window (max 3 pages = 60 titles)
+    # and sorts by last_episode_to_air.air_date desc.
     fast_mode = str(flt.get("fast") or "").strip().lower() in ("1", "true", "yes")
-    if not has_filters and not has_custom_sort and active_preset == "latest":
-        if is_tv:
-            thirty_days_ago_str = (now_dt - timedelta(days=30)).strftime("%Y-%m-%d")
-            tv_init_params: dict[str, Any] = {
-                "language": "it-IT",
-                "include_adult": "false",
-                "air_date.gte": thirty_days_ago_str,
-                "air_date.lte": today_str,
-                "vote_count.gte": 5,
-                "without_genres": "10763,10764,10766,10767",
-                "sort_by": "popularity.desc",
-            }
+    if is_tv and active_preset == "latest" and not has_custom_sort:
+        tv_latest_params = dict(params)
+        tv_latest_params["sort_by"] = "popularity.desc"
 
-            if fast_mode:
-                try:
-                    data = _tmdb_get(discover_path, key, {**tv_init_params, "page": req_page})
-                except WikiHttpError as exc:
-                    if exc.status == 401:
-                        return {"ok": False, "error": "API Key TMDB non valida (401).", "items": [], "genres": genres_list}
-                    return {"ok": False, "error": f"Errore TMDB (HTTP {exc.status}).", "items": [], "genres": genres_list}
-                except Exception as exc:
-                    return {"ok": False, "error": f"Errore connessione TMDB: {exc}", "items": [], "genres": genres_list}
-
-                raw_results = data.get("results") or []
-                total_pages_api = max(1, min(3, int(data.get("total_pages") or 1)))
-                seen_tv_ids_fast: set[int] = set()
-                tv_items_fast: list[dict[str, Any]] = []
-                missing_summary_ids: list[int] = []
-                for stub in raw_results:
-                    sid = stub.get("id")
-                    if sid is None:
-                        continue
-                    sid_int = int(sid)
-                    if sid_int in seen_tv_ids_fast:
-                        continue
-                    seen_tv_ids_fast.add(sid_int)
-                    base_item = _format_discover_movie_as_unified(stub, genre_map, media_type="tv")
-                    cached = _get_cached_tv_summary(sid_int)
-                    if cached is not None:
-                        last_air = str(cached.get("last_episode_air_date") or "").strip()
-                        if not last_air or last_air > today_str:
-                            continue
-                        base_item["stagioni"] = cached.get("stagioni")
-                        base_item["episodi"] = cached.get("episodi")
-                        base_item["seasons"] = cached.get("seasons") or []
-                        base_item["last_episode_air_date"] = last_air
-                        if cached.get("durata_min"):
-                            base_item["durata_min"] = cached.get("durata_min")
-                        base_item["popularity"] = float(cached.get("popularity") or stub.get("popularity") or 0.0)
-                        base_item["summary_cached"] = True
-                    else:
-                        base_item["popularity"] = float(stub.get("popularity") or 0.0)
-                        base_item["summary_cached"] = False
-                        missing_summary_ids.append(sid_int)
-                    tv_items_fast.append(base_item)
-                    if len(tv_items_fast) >= 20:
-                        break
-
-                if not missing_summary_ids:
-                    tv_items_fast.sort(
-                        key=lambda it: (
-                            str(it.get("last_episode_air_date") or ""),
-                            float(it.get("popularity") or 0.0),
-                        ),
-                        reverse=True,
-                    )
-
-                return {
-                    "ok": True,
-                    "mode": "latest60_fast",
-                    "media_type": media_type,
-                    "sort_by": "last_episode_air_date.desc" if not missing_summary_ids else "popularity.desc",
-                    "page": req_page,
-                    "total_pages": total_pages_api,
-                    "total_results": len(tv_items_fast),
-                    "has_more": req_page < total_pages_api,
-                    "missing_summary_ids": missing_summary_ids,
-                    "items": tv_items_fast,
-                    "total": len(tv_items_fast),
-                    "genres": genres_list,
-                }
-
-            def _fetch_tv_init_page(page_num: int) -> list[dict[str, Any]]:
-                data = _tmdb_get(discover_path, key, {**tv_init_params, "page": page_num})
-                return data.get("results") or []
-
+        if fast_mode:
             try:
-                with ThreadPoolExecutor(max_workers=3) as pool:
-                    pages = list(pool.map(_fetch_tv_init_page, (1, 2, 3)))
+                data = _tmdb_get(discover_path, key, {**tv_latest_params, "page": req_page})
             except WikiHttpError as exc:
                 if exc.status == 401:
                     return {"ok": False, "error": "API Key TMDB non valida (401).", "items": [], "genres": genres_list}
@@ -1937,82 +1862,183 @@ def discover_latest_tmdb_movies(
             except Exception as exc:
                 return {"ok": False, "error": f"Errore connessione TMDB: {exc}", "items": [], "genres": genres_list}
 
-            seen_tv_ids: set[int] = set()
-            tv_stubs: list[dict[str, Any]] = []
-            for page_items in pages:
-                for stub in page_items:
-                    sid = stub.get("id")
-                    if sid is None or sid in seen_tv_ids:
-                        continue
-                    seen_tv_ids.add(int(sid))
-                    tv_stubs.append(stub)
-                    if len(tv_stubs) >= 60:
-                        break
-                if len(tv_stubs) >= 60:
-                    break
-
-            any_new_summary = False
-
-            def _enrich_tv_stub(stub: dict[str, Any]) -> dict[str, Any] | None:
-                nonlocal any_new_summary
+            raw_results = data.get("results") or []
+            raw_total_results = int(data.get("total_results") or len(raw_results))
+            raw_total_pages = max(1, int(data.get("total_pages") or 1))
+            total_pages_api = max(1, min(3, raw_total_pages))
+            capped = raw_total_pages > 3 or raw_total_results > 60
+            seen_tv_ids_fast: set[int] = set()
+            tv_items_fast: list[dict[str, Any]] = []
+            missing_summary_ids: list[int] = []
+            for stub in raw_results:
                 sid = stub.get("id")
                 if sid is None:
-                    return None
+                    continue
                 sid_int = int(sid)
+                if sid_int in seen_tv_ids_fast:
+                    continue
+                seen_tv_ids_fast.add(sid_int)
+                if apply_exact_years_postfilter and selected_years_set:
+                    y_val = _extract_year(stub.get(date_field))
+                    if y_val not in selected_years_set:
+                        continue
+                base_item = _format_discover_movie_as_unified(stub, genre_map, media_type="tv")
                 cached = _get_cached_tv_summary(sid_int)
                 if cached is not None:
-                    det = cached
+                    last_air = str(cached.get("last_episode_air_date") or "").strip()
+                    if not last_air or last_air > today_str:
+                        continue
+                    base_item["stagioni"] = cached.get("stagioni")
+                    base_item["episodi"] = cached.get("episodi")
+                    base_item["seasons"] = cached.get("seasons") or []
+                    base_item["last_episode_air_date"] = last_air
+                    if cached.get("durata_min"):
+                        base_item["durata_min"] = cached.get("durata_min")
+                    base_item["popularity"] = float(cached.get("popularity") or stub.get("popularity") or 0.0)
+                    base_item["summary_cached"] = True
                 else:
-                    det = _get_tmdb_tv_summary_cached(sid_int, key, persist=False)
-                    if det is not None:
-                        any_new_summary = True
-                if not det:
-                    return None
-                last_air = str(det.get("last_episode_air_date") or "").strip()
-                if not last_air or last_air > today_str:
-                    return None
-                base_item = _format_discover_movie_as_unified(stub, genre_map, media_type="tv")
-                base_item["stagioni"] = det.get("stagioni")
-                base_item["episodi"] = det.get("episodi")
-                base_item["seasons"] = det.get("seasons") or []
-                base_item["last_episode_air_date"] = last_air
-                if det.get("durata_min"):
-                    base_item["durata_min"] = det.get("durata_min")
-                base_item["popularity"] = float(det.get("popularity") or stub.get("popularity") or 0.0)
-                return base_item
+                    base_item["popularity"] = float(stub.get("popularity") or 0.0)
+                    base_item["summary_cached"] = False
+                    missing_summary_ids.append(sid_int)
+                tv_items_fast.append(base_item)
+                if len(tv_items_fast) >= 20:
+                    break
 
-            tv_items: list[dict[str, Any]] = []
-            with ThreadPoolExecutor(max_workers=6) as pool:
-                for enriched in pool.map(_enrich_tv_stub, tv_stubs):
-                    if enriched is not None:
-                        tv_items.append(enriched)
-
-            if any_new_summary:
-                with _TV_SUMMARY_CACHE_LOCK:
-                    _load_tv_summary_cache_locked()
-                    _save_tv_summary_cache_locked()
-
-            tv_items.sort(
-                key=lambda it: (
-                    str(it.get("last_episode_air_date") or ""),
-                    float(it.get("popularity") or 0.0),
-                ),
-                reverse=True,
-            )
+            if not missing_summary_ids:
+                tv_items_fast.sort(
+                    key=lambda it: (
+                        str(it.get("last_episode_air_date") or ""),
+                        float(it.get("popularity") or 0.0),
+                    ),
+                    reverse=True,
+                )
 
             return {
                 "ok": True,
-                "mode": "latest60",
+                "mode": "latest60_fast",
+                "preset": "",
                 "media_type": media_type,
-                "sort_by": "last_episode_air_date.desc",
-                "page": 1,
-                "total_pages": 1,
-                "total_results": len(tv_items),
-                "has_more": False,
-                "items": tv_items,
-                "total": len(tv_items),
+                "sort_by": "last_episode_air_date.desc" if not missing_summary_ids else "popularity.desc",
+                "page": req_page,
+                "total_pages": total_pages_api,
+                "total_results": len(tv_items_fast),
+                "tmdb_total_results": raw_total_results,
+                "capped": capped,
+                "has_more": req_page < total_pages_api,
+                "missing_summary_ids": missing_summary_ids,
+                "items": tv_items_fast,
+                "total": len(tv_items_fast),
                 "genres": genres_list,
             }
+
+        def _fetch_tv_latest_page(page_num: int) -> list[dict[str, Any]]:
+            pdata = _tmdb_get(discover_path, key, {**tv_latest_params, "page": page_num})
+            return pdata.get("results") or []
+
+        try:
+            page1_data = _tmdb_get(discover_path, key, {**tv_latest_params, "page": 1})
+            page1_results = page1_data.get("results") or []
+            raw_total_results = int(page1_data.get("total_results") or len(page1_results))
+            raw_total_pages = max(1, int(page1_data.get("total_pages") or 1))
+            max_pages_sync = min(3, raw_total_pages)
+            capped = raw_total_pages > 3 or raw_total_results > 60
+            pages: list[list[dict[str, Any]]] = [page1_results]
+            if max_pages_sync > 1:
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    pages.extend(list(pool.map(_fetch_tv_latest_page, range(2, max_pages_sync + 1))))
+        except WikiHttpError as exc:
+            if exc.status == 401:
+                return {"ok": False, "error": "API Key TMDB non valida (401).", "items": [], "genres": genres_list}
+            return {"ok": False, "error": f"Errore TMDB (HTTP {exc.status}).", "items": [], "genres": genres_list}
+        except Exception as exc:
+            return {"ok": False, "error": f"Errore connessione TMDB: {exc}", "items": [], "genres": genres_list}
+
+        seen_tv_ids: set[int] = set()
+        tv_stubs: list[dict[str, Any]] = []
+        for page_items in pages:
+            for stub in page_items:
+                sid = stub.get("id")
+                if sid is None or int(sid) in seen_tv_ids:
+                    continue
+                if apply_exact_years_postfilter and selected_years_set:
+                    y_val = _extract_year(stub.get(date_field))
+                    if y_val not in selected_years_set:
+                        continue
+                seen_tv_ids.add(int(sid))
+                tv_stubs.append(stub)
+                if len(tv_stubs) >= 60:
+                    break
+            if len(tv_stubs) >= 60:
+                break
+
+        any_new_summary = False
+
+        def _enrich_tv_stub(stub: dict[str, Any]) -> dict[str, Any] | None:
+            nonlocal any_new_summary
+            sid = stub.get("id")
+            if sid is None:
+                return None
+            sid_int = int(sid)
+            cached = _get_cached_tv_summary(sid_int)
+            if cached is not None:
+                det = cached
+            else:
+                det = _get_tmdb_tv_summary_cached(sid_int, key, persist=False)
+                if det is not None:
+                    any_new_summary = True
+            if not det:
+                return None
+            last_air = str(det.get("last_episode_air_date") or "").strip()
+            if not last_air or last_air > today_str:
+                return None
+            base_item = _format_discover_movie_as_unified(stub, genre_map, media_type="tv")
+            base_item["stagioni"] = det.get("stagioni")
+            base_item["episodi"] = det.get("episodi")
+            base_item["seasons"] = det.get("seasons") or []
+            base_item["last_episode_air_date"] = last_air
+            if det.get("durata_min"):
+                base_item["durata_min"] = det.get("durata_min")
+            base_item["popularity"] = float(det.get("popularity") or stub.get("popularity") or 0.0)
+            return base_item
+
+        tv_items: list[dict[str, Any]] = []
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for enriched in pool.map(_enrich_tv_stub, tv_stubs):
+                if enriched is not None:
+                    tv_items.append(enriched)
+
+        if any_new_summary:
+            with _TV_SUMMARY_CACHE_LOCK:
+                _load_tv_summary_cache_locked()
+                _save_tv_summary_cache_locked()
+
+        tv_items.sort(
+            key=lambda it: (
+                str(it.get("last_episode_air_date") or ""),
+                float(it.get("popularity") or 0.0),
+            ),
+            reverse=True,
+        )
+
+        return {
+            "ok": True,
+            "mode": "latest60",
+            "preset": "",
+            "media_type": media_type,
+            "sort_by": "last_episode_air_date.desc",
+            "page": 1,
+            "total_pages": 1,
+            "total_results": len(tv_items),
+            "tmdb_total_results": raw_total_results,
+            "capped": capped,
+            "has_more": False,
+            "items": tv_items,
+            "total": len(tv_items),
+            "genres": genres_list,
+        }
+
+    # Unfiltered initial Film view -> pages 1, 2, 3 -> up to 60 titles
+    if not is_tv and not has_filters and not has_custom_sort and active_preset == "latest":
 
         def _fetch_page_init(page_num: int) -> list[dict[str, Any]]:
             data = _tmdb_get(discover_path, key, {**params, "page": page_num})

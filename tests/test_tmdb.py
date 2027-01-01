@@ -305,11 +305,13 @@ class TestTmdbSearch(unittest.TestCase):
         from app.tmdb import _TV_DETAIL_CACHE, get_tmdb_tv_detail
         _TV_DETAIL_CACHE.clear()
         with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
-            res_tv = discover_latest_tmdb_movies("fake-key", filters={"media_type": "tv", "years": "2024", "page": "1"})
+            res_tv = discover_latest_tmdb_movies("fake-key", filters={"media_type": "tv", "years": "2024", "page": "1", "fast": "1"})
         self.assertTrue(res_tv["ok"])
         self.assertIn("/discover/tv", seen_paths)
         self.assertEqual(seen_params[0]["first_air_date_year"], 2024)
-        self.assertEqual(seen_params[0]["sort_by"], "first_air_date.desc")
+        self.assertIn("air_date.gte", seen_params[0])
+        self.assertIn("air_date.lte", seen_params[0])
+        self.assertEqual(seen_params[0]["sort_by"], "popularity.desc")
         self.assertEqual(res_tv["items"][0]["media_type"], "tv")
 
         # 4) Decade pill: 1990s (movie) & pre-1970 (tv)
@@ -326,10 +328,11 @@ class TestTmdbSearch(unittest.TestCase):
         from app.tmdb import _TV_DETAIL_CACHE, get_tmdb_tv_detail
         _TV_DETAIL_CACHE.clear()
         with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
-            discover_latest_tmdb_movies("fake-key", filters={"media_type": "tv", "decade": "pre-1970"})
+            discover_latest_tmdb_movies("fake-key", filters={"media_type": "tv", "decade": "pre-1970", "fast": "1"})
         self.assertNotIn("first_air_date.gte", seen_params[0])
         self.assertEqual(seen_params[0]["first_air_date.lte"], "1969-12-31")
-        self.assertEqual(seen_params[0]["sort_by"], "first_air_date.desc")
+        self.assertIn("air_date.gte", seen_params[0])
+        self.assertEqual(seen_params[0]["sort_by"], "popularity.desc")
 
         # 5) Free range Da/A: only Da, exact same year, and range on TV
         seen_params.clear()
@@ -352,10 +355,11 @@ class TestTmdbSearch(unittest.TestCase):
         from app.tmdb import _TV_DETAIL_CACHE, get_tmdb_tv_detail
         _TV_DETAIL_CACHE.clear()
         with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb_get):
-            discover_latest_tmdb_movies("fake-key", filters={"media_type": "tv", "year_from": "1985", "year_to": "1980"})
+            discover_latest_tmdb_movies("fake-key", filters={"media_type": "tv", "year_from": "1985", "year_to": "1980", "fast": "1"})
         self.assertEqual(seen_params[0]["first_air_date.gte"], "1980-01-01")
         self.assertEqual(seen_params[0]["first_air_date.lte"], "1985-12-31")
-        self.assertEqual(seen_params[0]["sort_by"], "first_air_date.desc")
+        self.assertIn("air_date.gte", seen_params[0])
+        self.assertEqual(seen_params[0]["sort_by"], "popularity.desc")
 
     def test_pick_best_trailer_priority_and_hd_poster(self) -> None:
         from app.tmdb import _pick_best_trailer, get_tmdb_movie_detail, get_tmdb_tv_detail
@@ -1058,6 +1062,93 @@ class TestTmdbSearch(unittest.TestCase):
             tv_ids = [it["id"] for it in tv_res["items"]]
             self.assertEqual(tv_ids, [1396, 60059])
             self.assertNotIn(777, tv_ids)
+
+    def test_tv_latest_filtered_keeps_30_day_window_and_last_episode_sort(self) -> None:
+        from datetime import datetime, timedelta
+        import app.tmdb as tmdb_mod
+
+        today = datetime.now()
+        today_str = today.strftime("%Y-%m-%d")
+        yesterday_str = (today - timedelta(days=1)).strftime("%Y-%m-%d")
+        three_days_ago_str = (today - timedelta(days=3)).strftime("%Y-%m-%d")
+        ten_days_ago_str = (today - timedelta(days=10)).strftime("%Y-%m-%d")
+        tomorrow_str = (today + timedelta(days=1)).strftime("%Y-%m-%d")
+
+        captured_params: list[dict] = []
+
+        def fake_tmdb(path: str, api_key: str, extra_params: dict | None = None) -> dict:
+            if path == "/genre/tv/list":
+                return {"genres": [{"id": 35, "name": "Commedia"}, {"id": 10767, "name": "Talk"}]}
+            if path == "/discover/tv":
+                p = dict(extra_params or {})
+                captured_params.append(p)
+                if p.get("page") == 1:
+                    return {
+                        "total_pages": 5,
+                        "total_results": 94,
+                        "results": [
+                            {"id": 107113, "name": "Only Murders in the Building", "first_air_date": "2021-08-31", "popularity": 120.0, "vote_count": 2000, "genre_ids": [35]},
+                            {"id": 200, "name": "Commedia Vecchia Episodio", "first_air_date": "2025-11-01", "popularity": 200.0, "vote_count": 100, "genre_ids": [35]},
+                            {"id": 201, "name": "Commedia Futura", "first_air_date": "2026-01-01", "popularity": 300.0, "vote_count": 50, "genre_ids": [35]},
+                        ],
+                    }
+                if p.get("page") == 2:
+                    return {
+                        "total_pages": 5,
+                        "total_results": 94,
+                        "results": [
+                            {"id": 202, "name": "Commedia Pagina 2 Recente", "first_air_date": "2023-04-10", "popularity": 60.0, "vote_count": 80, "genre_ids": [35]},
+                        ],
+                    }
+                return {"total_pages": 5, "total_results": 94, "results": []}
+            if path == "/tv/107113":
+                return {"id": 107113, "name": "Only Murders in the Building", "popularity": 120.0, "number_of_seasons": 5, "last_episode_to_air": {"air_date": three_days_ago_str}, "seasons": []}
+            if path == "/tv/200":
+                return {"id": 200, "name": "Commedia Vecchia Episodio", "popularity": 200.0, "number_of_seasons": 1, "last_episode_to_air": {"air_date": ten_days_ago_str}, "seasons": []}
+            if path == "/tv/201":
+                return {"id": 201, "name": "Commedia Futura", "popularity": 300.0, "number_of_seasons": 1, "last_episode_to_air": {"air_date": tomorrow_str}, "seasons": []}
+            if path == "/tv/202":
+                return {"id": 202, "name": "Commedia Pagina 2 Recente", "popularity": 60.0, "number_of_seasons": 2, "last_episode_to_air": {"air_date": yesterday_str}, "seasons": []}
+            return {}
+
+        tmdb_mod._TV_SUMMARY_CACHE.clear()
+        tmdb_mod._TV_SUMMARY_CACHE_LOADED = True
+        with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb), patch("app.tmdb._save_tv_summary_cache_locked"):
+            # 1) Ultime uscite (TV) + Commedia keeps 30-day window, sorts by last_episode desc across pages, and reports cap
+            res = tmdb_mod.discover_latest_tmdb_movies(
+                "k",
+                filters={"media_type": "tv", "preset": "latest", "genres": "35"},
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["sort_by"], "last_episode_air_date.desc")
+            self.assertEqual(res["mode"], "latest60")
+            self.assertTrue(res["capped"])
+            self.assertEqual(res["tmdb_total_results"], 94)
+            # Page 2 show (yesterday) MUST come before Only Murders (3 days ago) and 10 days ago; future show excluded
+            self.assertEqual([it["id"] for it in res["items"]], [202, 107113, 200])
+            p0 = captured_params[0]
+            self.assertIn("air_date.gte", p0)
+            self.assertEqual(p0["air_date.lte"], today_str)
+            self.assertEqual(p0["vote_count.gte"], 5)
+            self.assertEqual(p0["with_genres"], "35")
+            self.assertEqual(p0["without_genres"], "10763,10764,10766,10767")
+            self.assertEqual(p0["sort_by"], "popularity.desc")
+
+            # 2) Ultime uscite (TV) + explicit TV format (Talk=10767) + past first_air_date year (2021)
+            captured_params.clear()
+            res_talk = tmdb_mod.discover_latest_tmdb_movies(
+                "k",
+                filters={"media_type": "tv", "preset": "latest", "genres": "10767", "years": "2021", "fast": "1"},
+            )
+            self.assertTrue(res_talk["ok"])
+            p_talk = captured_params[0]
+            self.assertIn("air_date.gte", p_talk)
+            self.assertEqual(p_talk["air_date.lte"], today_str)
+            self.assertEqual(p_talk["first_air_date_year"], 2021)
+            self.assertEqual(p_talk["with_genres"], "10767")
+            self.assertEqual(p_talk["without_genres"], "10763,10764,10766")
+            self.assertTrue(res_talk["capped"])
+            self.assertEqual(res_talk["tmdb_total_results"], 94)
 
 
 if __name__ == "__main__":

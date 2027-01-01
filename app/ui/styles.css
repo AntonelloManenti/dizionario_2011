@@ -2180,17 +2180,17 @@ body.mode-discover .unified-categories-row {
   background: #f5ecd6;
   border-top: 1px solid #e5dac3;
   border-radius: 0 0 15px 15px;
-  padding: 12px 20px;
+  padding: 12px 16px;
 }
 .novita-footer-bar {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 10px;
 }
 .novita-footer-group {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
 }
 .novita-footer-divider {
@@ -2205,7 +2205,7 @@ body.mode-discover .unified-categories-row {
   align-items: center;
   gap: 6px;
   height: 32px;
-  padding: 0 14px;
+  padding: 0 12px;
   border-radius: 999px;
   border: 1px solid #dfb3ae;
   background: #fffdf8;
@@ -2213,6 +2213,7 @@ body.mode-discover .unified-categories-row {
   font-size: 0.81rem;
   font-weight: 700;
   white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
@@ -2331,7 +2332,7 @@ body.mode-discover .unified-categories-row {
   align-items: center;
   justify-content: center;
   height: 100%;
-  padding: 0 13px;
+  padding: 0 10px;
   border: none;
   border-right: 1px solid #e5dac3;
   background: transparent;
@@ -2501,14 +2502,7 @@ body.mode-discover .unified-categories-row {
   color: var(--ink-teal-dark);
   font-weight: 700;
 }
-@media (max-width: 1020px) {
-  .novita-drawer-two-col {
-    grid-template-columns: 1fr;
-  }
-  .novita-drawer-col-year {
-    border-right: none;
-    border-bottom: 1px solid #e5dac3;
-  }
+@media (max-width: 1080px) {
   .novita-footer-bar {
     flex-wrap: wrap;
     gap: 10px 14px;
@@ -2518,6 +2512,15 @@ body.mode-discover .unified-categories-row {
   }
   .novita-reset-btn {
     margin-left: 0;
+  }
+}
+@media (max-width: 1020px) {
+  .novita-drawer-two-col {
+    grid-template-columns: 1fr;
+  }
+  .novita-drawer-col-year {
+    border-right: none;
+    border-bottom: 1px solid #e5dac3;
   }
 }
 @media (max-width: 900px) {

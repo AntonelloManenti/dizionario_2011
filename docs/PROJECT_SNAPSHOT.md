@@ -5,23 +5,22 @@
 
 ## Git & Version State
 <!-- SNAPSHOT_GIT_START -->
-- **Ultimo aggiornamento:** `2027-01-01 01:17 UTC`
+- **Ultimo aggiornamento:** `2027-01-01 01:50 UTC`
 - **Branch attivo:** `dev`
 - **Versione:** `1.0.40-beta.5 (beta, from app/__init__.py)`
 - **Stato Git (`git status --short`):**
   - `M STATO_PROGETTO.md`
-  - ` M app/__init__.py`
   - ` M app/tmdb.py`
   - ` M app/ui/app.js`
   - ` M app/ui/styles.css`
   - ` M tests/test_tmdb.py`
 - **Ultimi commit:**
+  - `0195e15 feat(discover): redesign 3-band filter drawer, expose all TV genres, and bump to v1.0.40-beta.5`
   - `35ae518 feat: replace Sorprendimi with Discover Cerca popover for title, director/creator, and cast`
   - `2a0cf1a feat(discover): simplify header, add full catalog preset, and combine filters with presets in AND`
   - `ac8c04b feat: redesign discover top bar with quick presets, similar-to popover, surprise pick, and collapsible filters (v1.0.40-beta.4)`
   - `091eda4 chore(release): bump version to 1.0.40-beta.3`
-  - `dd0a584 feat: extend vertical detail modal metadata layout to discover movies`
-- **Ultimi tag:** `v1.0.40-beta.4`, `v1.0.40-beta.3`, `v1.0.40-beta.2`, `v1.0.40-beta.1`, `v1.0.39`
+- **Ultimi tag:** `v1.0.40-beta.5`, `v1.0.40-beta.4`, `v1.0.40-beta.3`, `v1.0.40-beta.2`, `v1.0.40-beta.1`
 <!-- SNAPSHOT_GIT_END -->
 
 ## Governance Files

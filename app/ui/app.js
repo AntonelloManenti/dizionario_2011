@@ -1191,6 +1191,8 @@ let novitaSortBy = '';
 let novitaPage = 1;
 let novitaTotalPages = 1;
 let novitaTotalResults = 0;
+let novitaTmdbTotalResults = 0;
+let novitaCapped = false;
 let novitaHasMore = false;
 let novitaLoadingMore = false;
 let novitaRequestId = 0;
@@ -1198,6 +1200,7 @@ let novitaNextKeyIdx = 0;
 let novitaDistChecking = false;
 let novitaActivePreset = 'latest';
 let novitaFiltersOpen = false;
+let novitaPendingFilterResetReload = false;
 let novitaSimilarTo = null; // { id, title, year } | null
 let novitaSimilarOpen = false;
 let novitaSimilarSuggestTimer = null;
@@ -1229,12 +1232,15 @@ function createEmptyDiscoverState() {
     page: 1,
     totalPages: 1,
     totalResults: 0,
+    tmdbTotalResults: 0,
+    capped: false,
     hasMore: false,
     loadingMore: false,
     nextKeyIdx: 0,
     distChecking: false,
     activePreset: 'latest',
     filtersOpen: false,
+    pendingFilterResetReload: false,
     similarTo: null,
     discoverSearch: null,
   };
@@ -1292,12 +1298,15 @@ function saveCurrentDiscoverState(mtype) {
   st.page = novitaPage;
   st.totalPages = novitaTotalPages;
   st.totalResults = novitaTotalResults;
+  st.tmdbTotalResults = novitaTmdbTotalResults;
+  st.capped = novitaCapped;
   st.hasMore = novitaHasMore;
   st.loadingMore = novitaLoadingMore;
   st.nextKeyIdx = novitaNextKeyIdx;
   st.distChecking = novitaDistChecking;
   st.activePreset = novitaActivePreset;
   st.filtersOpen = novitaFiltersOpen;
+  st.pendingFilterResetReload = novitaPendingFilterResetReload;
   st.similarTo = novitaSimilarTo ? { ...novitaSimilarTo } : null;
   st.discoverSearch = novitaDiscoverSearch ? { ...novitaDiscoverSearch } : null;
 }
@@ -1324,12 +1333,15 @@ function loadDiscoverStateIntoGlobals(mtype) {
   novitaPage = st.page;
   novitaTotalPages = st.totalPages;
   novitaTotalResults = st.totalResults;
+  novitaTmdbTotalResults = Number(st.tmdbTotalResults || 0);
+  novitaCapped = Boolean(st.capped);
   novitaHasMore = st.hasMore;
   novitaLoadingMore = st.loadingMore;
   novitaNextKeyIdx = st.nextKeyIdx;
   novitaDistChecking = st.distChecking;
   novitaActivePreset = st.activePreset !== undefined ? st.activePreset : 'latest';
   novitaFiltersOpen = Boolean(st.filtersOpen);
+  novitaPendingFilterResetReload = Boolean(st.pendingFilterResetReload);
   novitaSimilarTo = st.similarTo ? { ...st.similarTo } : null;
   novitaSimilarOpen = false;
   novitaDiscoverSearch = st.discoverSearch ? { ...st.discoverSearch } : null;
@@ -3170,6 +3182,66 @@ function clearNovitaManualFiltersState() {
   novitaUserSort = 'preset';
 }
 
+function clearNovitaYearFilterOnly() {
+  novitaSelectedYears.clear();
+  novitaSelectedDecade = '';
+  novitaYearFrom = '';
+  novitaYearTo = '';
+}
+
+function isManualYearIncompatibleWithMaxYear(maxYear) {
+  if (novitaYearFrom || novitaYearTo) {
+    const lo = novitaYearFrom ? parseInt(novitaYearFrom, 10) : 1890;
+    const hi = novitaYearTo ? parseInt(novitaYearTo, 10) : 9999;
+    return Math.min(lo, hi) > maxYear;
+  }
+  if (novitaSelectedDecade) {
+    const decadeMinMap = {
+      '2010s': 2010,
+      '2000s': 2000,
+      '1990s': 1990,
+      '1980s': 1980,
+      '1970s': 1970,
+      'pre-1970': 1890,
+    };
+    const dMin = decadeMinMap[novitaSelectedDecade];
+    return typeof dMin === 'number' && dMin > maxYear;
+  }
+  if (novitaSelectedYears.size > 0) {
+    for (const y of novitaSelectedYears) {
+      if (parseInt(y, 10) <= maxYear) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function isManualYearIncompatibleWithMovieLatest() {
+  const now = new Date();
+  const cutoff = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+  const minAllowedYear = cutoff.getFullYear();
+  const maxAllowedYear = now.getFullYear();
+  if (novitaYearFrom || novitaYearTo) {
+    const lo = novitaYearFrom ? parseInt(novitaYearFrom, 10) : 1890;
+    const hi = novitaYearTo ? parseInt(novitaYearTo, 10) : maxAllowedYear;
+    const effLo = Math.min(lo, hi);
+    const effHi = Math.max(lo, hi);
+    return effHi < minAllowedYear || effLo > maxAllowedYear;
+  }
+  if (novitaSelectedDecade) {
+    // Decade options are 2010s and earlier (all strictly before the last 30 days)
+    return true;
+  }
+  if (novitaSelectedYears.size > 0) {
+    for (const y of novitaSelectedYears) {
+      const yi = parseInt(y, 10);
+      if (yi >= minAllowedYear && yi <= maxAllowedYear) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 function syncNovitaPresetWithManualFilters() {
   if (novitaSimilarTo || novitaDiscoverSearch) {
     // /recommendations and /search do not support /discover filters: switch cleanly to Intero catalogo + filter
@@ -3181,10 +3253,75 @@ function syncNovitaPresetWithManualFilters() {
   if (!novitaActivePreset) {
     novitaActivePreset = 'latest';
   }
+  // On Film, primary_release_date coincides with release window: if user picks a past year/decade
+  // outside the last 30 days while on 'Ultime uscite', switch cleanly to 'Intero catalogo'.
+  if (novitaMediaType === 'movie' && novitaActivePreset === 'latest' && isManualYearIncompatibleWithMovieLatest()) {
+    novitaActivePreset = 'catalog';
+  }
   return false;
 }
 
-function closeNovitaSimilarPopover() {
+function setNovitaFiltersPanelOpen(isOpen) {
+  novitaFiltersOpen = Boolean(isOpen);
+  const panel = resultsEl ? resultsEl.querySelector('.novita-filters-collapsible') : null;
+  const btn = resultsEl ? resultsEl.querySelector('.novita-tool-filter') : null;
+  if (panel) panel.classList.toggle('open', novitaFiltersOpen);
+  if (btn) {
+    btn.classList.toggle('is-open', novitaFiltersOpen);
+    btn.setAttribute('aria-expanded', novitaFiltersOpen ? 'true' : 'false');
+    const chevron = btn.querySelector('.novita-filter-chevron');
+    if (chevron) chevron.textContent = novitaFiltersOpen ? '▴' : '▾';
+  }
+  saveCurrentDiscoverState(novitaMediaType);
+}
+
+function syncNovitaManualFiltersUiInPlace() {
+  if (!resultsEl) return;
+  resultsEl.querySelectorAll('.novita-filter-chip.active').forEach(el => el.classList.remove('active'));
+  resultsEl.querySelectorAll('.country-more-item.active').forEach(el => el.classList.remove('active'));
+  ['year-from', 'year-to', 'vote-min', 'vote-max'].forEach(field => {
+    const sel = resultsEl.querySelector(`[data-novita-field="${field}"]`);
+    if (sel) sel.value = '';
+  });
+  const sortSel = resultsEl.querySelector('[data-novita-field="sort-select"]');
+  if (sortSel) sortSel.value = 'preset';
+  resultsEl.querySelectorAll('.novita-dist-btn').forEach((btn, idx) => {
+    btn.classList.toggle('active', idx === 0);
+  });
+  const distNote = resultsEl.querySelector('.novita-drawer-dist-note');
+  if (distNote) distNote.remove();
+  const filterBtn = resultsEl.querySelector('.novita-tool-filter');
+  if (filterBtn) {
+    filterBtn.classList.remove('has-active');
+    const labelSpan = filterBtn.querySelector('span:not(.novita-filter-chevron)');
+    if (labelSpan) labelSpan.textContent = 'Filtra';
+  }
+}
+
+function closeAndResetNovitaFiltersForPopover() {
+  const hadManualFilters = hasActiveNovitaFilters() || (novitaUserSort && novitaUserSort !== 'preset');
+  if (novitaFiltersOpen) {
+    setNovitaFiltersPanelOpen(false);
+  }
+  if (hadManualFilters) {
+    clearNovitaManualFiltersState();
+    syncNovitaManualFiltersUiInPlace();
+    if (!novitaSimilarTo && !novitaDiscoverSearch) {
+      novitaPendingFilterResetReload = true;
+    }
+    saveCurrentDiscoverState(novitaMediaType);
+  }
+}
+
+function maybeReloadAfterPopoverCancel() {
+  if (!novitaSimilarOpen && !novitaSearchOpen && novitaPendingFilterResetReload) {
+    novitaPendingFilterResetReload = false;
+    saveCurrentDiscoverState(novitaMediaType);
+    loadNovita(true, false);
+  }
+}
+
+function closeNovitaSimilarPopover(skipCancelReload = false) {
   novitaSimilarOpen = false;
   if (novitaSimilarSuggestTimer) {
     clearTimeout(novitaSimilarSuggestTimer);
@@ -3196,9 +3333,10 @@ function closeNovitaSimilarPopover() {
   }
   document.querySelectorAll('.novita-similar-only-popover.open').forEach(el => el.classList.remove('open'));
   document.querySelectorAll('.novita-tool-similar[aria-expanded="true"]').forEach(el => el.setAttribute('aria-expanded', 'false'));
+  if (!skipCancelReload) maybeReloadAfterPopoverCancel();
 }
 
-function closeNovitaSearchPopover() {
+function closeNovitaSearchPopover(skipCancelReload = false) {
   novitaSearchOpen = false;
   if (novitaSearchSuggestTimer) {
     clearTimeout(novitaSearchSuggestTimer);
@@ -3210,6 +3348,7 @@ function closeNovitaSearchPopover() {
   }
   document.querySelectorAll('.novita-search-popover.open').forEach(el => el.classList.remove('open'));
   document.querySelectorAll('.novita-tool-search[aria-expanded="true"]').forEach(el => el.setAttribute('aria-expanded', 'false'));
+  if (!skipCancelReload) maybeReloadAfterPopoverCancel();
 }
 
 const NOVITA_RECENT_YEARS = ['2026', '2025', '2024', '2023', '2022', '2021', '2020'];
@@ -3295,8 +3434,8 @@ window.setMediaType = function(nextType) {
   const next = nextType === 'tv' ? 'tv' : 'movie';
   if (appMode === 'discover') {
     if (discoverMediaType === next) return;
-    closeNovitaSimilarPopover();
-    closeNovitaSearchPopover();
+    closeNovitaSimilarPopover(true);
+    closeNovitaSearchPopover(true);
     discoverStates[discoverMediaType].scrollY = window.scrollY;
     saveCurrentDiscoverState(discoverMediaType);
     discoverMediaType = next;
@@ -3346,36 +3485,50 @@ window.setNovitaMediaType = function(mtype) {
 };
 
 window.selectNovitaPreset = function(presetKey) {
-  const key = String(presetKey || 'latest').trim();
+  const key = String(presetKey || 'latest').trim() || 'latest';
+  novitaPendingFilterResetReload = false;
   novitaSimilarTo = null;
   novitaDiscoverSearch = null;
-  closeNovitaSimilarPopover();
-  closeNovitaSearchPopover();
-  novitaActivePreset = key || 'latest';
-  novitaUserSort = 'preset';
+  closeNovitaSimilarPopover(true);
+  closeNovitaSearchPopover(true);
+  novitaActivePreset = key;
+
+  // Resolve only direct single-parameter conflicts with the target preset,
+  // preserving all other active manual filters and keeping the filter drawer open if open.
+  if (key === 'classics') {
+    const maxClassicYear = novitaMediaType === 'tv' ? 1999 : 1989;
+    if (isManualYearIncompatibleWithMaxYear(maxClassicYear)) {
+      clearNovitaYearFilterOnly();
+    }
+  } else if (key === 'latest' && novitaMediaType === 'movie') {
+    if (isManualYearIncompatibleWithMovieLatest()) {
+      clearNovitaYearFilterOnly();
+    }
+  } else if (key === 'hidden_gems') {
+    if (novitaVoteMax && parseFloat(novitaVoteMax) < 7.3) {
+      novitaVoteMax = '';
+    }
+  }
+
+  normalizeNovitaUserSort();
   loadNovita(true, false);
 };
 
 window.toggleNovitaFiltersPanel = function() {
-  novitaFiltersOpen = !novitaFiltersOpen;
-  const panel = resultsEl ? resultsEl.querySelector('.novita-filters-collapsible') : null;
-  const btn = resultsEl ? resultsEl.querySelector('.novita-tool-filter') : null;
-  if (panel) panel.classList.toggle('open', novitaFiltersOpen);
-  if (btn) {
-    btn.classList.toggle('is-open', novitaFiltersOpen);
-    btn.setAttribute('aria-expanded', novitaFiltersOpen ? 'true' : 'false');
-    const chevron = btn.querySelector('.novita-filter-chevron');
-    if (chevron) chevron.textContent = novitaFiltersOpen ? '▴' : '▾';
-  }
-  saveCurrentDiscoverState(novitaMediaType);
+  setNovitaFiltersPanelOpen(!novitaFiltersOpen);
 };
 
 window.toggleNovitaSimilarPopover = function(ev) {
   if (ev) ev.stopPropagation();
   const nextOpen = !novitaSimilarOpen;
-  closeNovitaSimilarPopover();
-  closeNovitaSearchPopover();
-  if (!nextOpen || !resultsEl) return;
+  if (!nextOpen) {
+    closeNovitaSimilarPopover(false);
+    return;
+  }
+  closeNovitaSimilarPopover(true);
+  closeNovitaSearchPopover(true);
+  closeAndResetNovitaFiltersForPopover();
+  if (!resultsEl) return;
   novitaSimilarOpen = true;
   const pop = resultsEl.querySelector('.novita-similar-only-popover');
   const btn = resultsEl.querySelector('.novita-tool-similar');
@@ -3393,9 +3546,14 @@ window.toggleNovitaSimilarPopover = function(ev) {
 window.toggleNovitaSearchPopover = function(ev) {
   if (ev) ev.stopPropagation();
   const nextOpen = !novitaSearchOpen;
-  closeNovitaSimilarPopover();
-  closeNovitaSearchPopover();
-  if (!nextOpen || !resultsEl) return;
+  if (!nextOpen) {
+    closeNovitaSearchPopover(false);
+    return;
+  }
+  closeNovitaSimilarPopover(true);
+  closeNovitaSearchPopover(true);
+  closeAndResetNovitaFiltersForPopover();
+  if (!resultsEl) return;
   novitaSearchOpen = true;
   const pop = resultsEl.querySelector('.novita-search-popover');
   const btn = resultsEl.querySelector('.novita-tool-search');
@@ -3418,7 +3576,8 @@ window.onNovitaSearchKeydown = function(ev, rawVal) {
   ev.preventDefault();
   const q = String(rawVal || '').trim();
   if (!q) return;
-  closeNovitaSearchPopover();
+  novitaPendingFilterResetReload = false;
+  closeNovitaSearchPopover(true);
   clearNovitaManualFiltersState();
   novitaActivePreset = '';
   novitaSimilarTo = null;
@@ -3519,7 +3678,8 @@ window.onNovitaSearchInput = function(rawVal) {
 window.selectNovitaSearchPerson = function(idx) {
   const person = (novitaSearchSuggestions.people || [])[Number(idx)];
   if (!person || !person.id) return;
-  closeNovitaSearchPopover();
+  novitaPendingFilterResetReload = false;
+  closeNovitaSearchPopover(true);
   clearNovitaManualFiltersState();
   novitaActivePreset = '';
   novitaSimilarTo = null;
@@ -3535,7 +3695,8 @@ window.selectNovitaSearchPerson = function(idx) {
 window.selectNovitaSearchTitle = function(idx) {
   const item = (novitaSearchSuggestions.titles || [])[Number(idx)];
   if (!item || !item.titolo_it) return;
-  closeNovitaSearchPopover();
+  novitaPendingFilterResetReload = false;
+  closeNovitaSearchPopover(true);
   clearNovitaManualFiltersState();
   novitaActivePreset = '';
   novitaSimilarTo = null;
@@ -3679,8 +3840,9 @@ window.onNovitaSimilarInput = function(rawVal) {
 window.selectNovitaSimilarSuggestion = function(idx) {
   const item = novitaSimilarSuggestions[Number(idx)];
   if (!item || !item.id) return;
-  closeNovitaSimilarPopover();
-  closeNovitaSearchPopover();
+  novitaPendingFilterResetReload = false;
+  closeNovitaSimilarPopover(true);
+  closeNovitaSearchPopover(true);
   clearNovitaManualFiltersState();
   novitaActivePreset = '';
   novitaDiscoverSearch = null;
@@ -3845,14 +4007,16 @@ window.setNovitaSortBy = function(nextSort) {
 };
 
 window.resetNovitaFilters = function() {
+  novitaPendingFilterResetReload = false;
   clearNovitaManualFiltersState();
   if (novitaSimilarTo || novitaDiscoverSearch || !novitaActivePreset) {
     novitaSimilarTo = null;
     novitaDiscoverSearch = null;
     novitaActivePreset = 'latest';
   }
-  closeNovitaSimilarPopover();
-  closeNovitaSearchPopover();
+  setNovitaFiltersPanelOpen(false);
+  closeNovitaSimilarPopover(true);
+  closeNovitaSearchPopover(true);
   loadNovita(true, false);
 };
 
@@ -4125,7 +4289,7 @@ function renderNovitaFilterBoxHtml(options = {}) {
               <span class="novita-drawer-label-inline">ORDINA PER</span>
               <select data-novita-field="sort-select" class="novita-pill-select novita-sort-select" onchange="setNovitaSortBy(this.value)">${sortOptionsHtml}</select>
             </div>
-            <button type="button" class="novita-reset-btn" onclick="resetNovitaFilters()">↻ Azzera filtri</button>
+            <button type="button" class="novita-reset-btn" onclick="resetNovitaFilters()">↻ Chiudi e azzera filtri</button>
           </div>
           ${localFilterNoteHtml}
         </div>
@@ -4145,9 +4309,15 @@ function getNovitaFilterCountLabel() {
     return `${tot.toLocaleString('it-IT')} ${tot === 1 ? 'titolo' : 'titoli'}`;
   }
   if (novitaLastItems.length === 0) return '0 titoli';
-  return novitaMediaType === 'tv'
-    ? `${novitaLastItems.length} titoli · ordinati per ultimo episodio`
-    : `${novitaLastItems.length} titoli · ordinati per data di uscita`;
+  if (novitaMediaType === 'tv') {
+    const shown = novitaLastItems.length;
+    const tmdbTot = Number(novitaTmdbTotalResults || 0);
+    if (novitaCapped && tmdbTot > shown) {
+      return `${shown} titoli (su ${tmdbTot.toLocaleString('it-IT')} negli ultimi 30 gg) · ordinati per ultimo episodio`;
+    }
+    return `${shown} ${shown === 1 ? 'titolo' : 'titoli'} · ordinati per ultimo episodio`;
+  }
+  return `${novitaLastItems.length} titoli · ordinati per data di uscita`;
 }
 
 function evaluateNovitaDistributionForItem(item) {
@@ -4504,12 +4674,34 @@ async function applyNovitaDistributionOnLoadedItems() {
   renderNovitaView(novitaLastItems, { skipAutoHydrate: true });
 }
 
+function buildNovitaDiscoverQueryParams(reqMediaType, targetPage, opts = {}) {
+  const effectivePreset = novitaActivePreset || 'latest';
+  const activeSort = normalizeNovitaUserSort();
+  const hasCustomSort = Boolean(activeSort && activeSort !== 'preset');
+  const params = new URLSearchParams();
+  params.set('media_type', reqMediaType);
+  params.set('page', String(targetPage));
+  if (opts.fast) params.set('fast', '1');
+  if (effectivePreset) params.set('preset', effectivePreset);
+  if (hasCustomSort) params.set('sort_by', activeSort);
+  if (novitaSelectedGenres.size > 0) params.set('genres', Array.from(novitaSelectedGenres).join(','));
+  if (novitaYearFrom) params.set('year_from', novitaYearFrom);
+  if (novitaYearTo) params.set('year_to', novitaYearTo);
+  if (!novitaYearFrom && !novitaYearTo && novitaSelectedDecade) params.set('decade', novitaSelectedDecade);
+  if (!novitaYearFrom && !novitaYearTo && !novitaSelectedDecade && novitaSelectedYears.size > 0) {
+    params.set('years', Array.from(novitaSelectedYears).join(','));
+  }
+  if (novitaVoteMin) params.set('vote_min', novitaVoteMin);
+  if (novitaVoteMax) params.set('vote_max', novitaVoteMax);
+  if (novitaSelectedCountries.size > 0) params.set('countries', Array.from(novitaSelectedCountries).join(','));
+  return params;
+}
+
 async function hydrateAndLoadMoreNovitaTv(reqId, initialMissingIds, initialHasMore, initialTotalPages) {
   const isStale = () => (
     reqId !== novitaRequestId
     || searchSource !== 'novita'
     || novitaMediaType !== 'tv'
-    || hasActiveNovitaFilters()
     || (novitaActivePreset && novitaActivePreset !== 'latest')
     || (novitaUserSort && novitaUserSort !== 'preset')
     || Boolean(novitaSimilarTo)
@@ -4535,6 +4727,10 @@ async function hydrateAndLoadMoreNovitaTv(reqId, initialMissingIds, initialHasMo
           continue;
         }
         updateNovitaCardInPlace(item, tvId, true);
+      } else if (tvId && initialMissingIds.includes(Number(tvId))) {
+        const cardEl = resultsEl.querySelector(`.card.unified-card[data-tv-id="${tvId}"]`);
+        if (cardEl) cardEl.remove();
+        continue;
       }
       if (tvId) seenIds.add(tvId);
       validItems.push(item);
@@ -4544,18 +4740,16 @@ async function hydrateAndLoadMoreNovitaTv(reqId, initialMissingIds, initialHasMo
     novitaLastItems = validItems;
     reorderNovitaGridNodes();
     updateNovitaFilterCountText();
+    saveCurrentDiscoverState('tv');
   }
 
-  // 2) Load pages 2 and 3 in background without blocking initial render
+  // 2) Load pages 2 and 3 in background (preserving all manual filters) and keep global date sort
   if (!initialHasMore || initialTotalPages <= 1) return;
   const maxPage = Math.min(3, initialTotalPages);
   for (let p = 2; p <= maxPage; p++) {
     if (isStale()) return;
     try {
-      const params = new URLSearchParams();
-      params.set('media_type', 'tv');
-      params.set('page', String(p));
-      params.set('fast', '1');
+      const params = buildNovitaDiscoverQueryParams('tv', p, { fast: true });
       const resp = await fetch(`${API_ENDPOINTS.tmdbNovita}?${params.toString()}`);
       if (!resp.ok || isStale()) return;
       const data = await resp.json();
@@ -4586,7 +4780,6 @@ async function hydrateAndLoadMoreNovitaTv(reqId, initialMissingIds, initialHasMo
       }
 
       if (pageValid.length > 0) {
-        sortNovitaItemsByLastEpisode(pageValid);
         const gridEl = resultsEl.querySelector('.novita-cards-grid');
         const frag = document.createElement('div');
         for (const item of pageValid) {
@@ -4599,7 +4792,10 @@ async function hydrateAndLoadMoreNovitaTv(reqId, initialMissingIds, initialHasMo
             gridEl.appendChild(frag.firstChild);
           }
         }
+        sortNovitaItemsByLastEpisode(novitaLastItems);
+        reorderNovitaGridNodes();
         updateNovitaFilterCountText();
+        saveCurrentDiscoverState('tv');
       }
       novitaPage = p;
       novitaHasMore = p < maxPage && Boolean(data.has_more);
@@ -4620,23 +4816,8 @@ async function loadNovita(keepScroll = false, append = false) {
   const effectivePreset = novitaActivePreset || 'latest';
   const activeSort = normalizeNovitaUserSort();
   const hasCustomSort = Boolean(activeSort && activeSort !== 'preset');
-  const isUnfilteredTvFast = !append && reqMediaType === 'tv' && !hasFilters && !hasCustomSort && effectivePreset === 'latest';
-  const params = new URLSearchParams();
-  params.set('media_type', reqMediaType);
-  params.set('page', String(targetPage));
-  if (isUnfilteredTvFast) params.set('fast', '1');
-  if (effectivePreset) params.set('preset', effectivePreset);
-  if (hasCustomSort) params.set('sort_by', activeSort);
-  if (novitaSelectedGenres.size > 0) params.set('genres', Array.from(novitaSelectedGenres).join(','));
-  if (novitaYearFrom) params.set('year_from', novitaYearFrom);
-  if (novitaYearTo) params.set('year_to', novitaYearTo);
-  if (!novitaYearFrom && !novitaYearTo && novitaSelectedDecade) params.set('decade', novitaSelectedDecade);
-  if (!novitaYearFrom && !novitaYearTo && !novitaSelectedDecade && novitaSelectedYears.size > 0) {
-    params.set('years', Array.from(novitaSelectedYears).join(','));
-  }
-  if (novitaVoteMin) params.set('vote_min', novitaVoteMin);
-  if (novitaVoteMax) params.set('vote_max', novitaVoteMax);
-  if (novitaSelectedCountries.size > 0) params.set('countries', Array.from(novitaSelectedCountries).join(','));
+  const isTvLatestFast = !append && reqMediaType === 'tv' && !hasCustomSort && effectivePreset === 'latest';
+  const params = buildNovitaDiscoverQueryParams(reqMediaType, targetPage, { fast: isTvLatestFast });
 
   if (append) {
     novitaLoadingMore = true;
@@ -4648,13 +4829,15 @@ async function loadNovita(keepScroll = false, append = false) {
   } else {
     novitaPage = 1;
     novitaHasMore = false;
+    novitaTmdbTotalResults = 0;
+    novitaCapped = false;
     novitaDistChecking = false;
     const boxHtml = renderNovitaFilterBoxHtml({ loading: true }) + renderNovitaViewHeaderHtml({ loading: true });
     const loadingMsg = hasFilters
       ? 'Ricerca titoli filtrati su TMDB...'
       : ((effectivePreset && effectivePreset !== 'latest')
         ? `Caricamento «${getNovitaPresetLabel(effectivePreset, reqMediaType)}» da TMDB...`
-        : (isUnfilteredTvFast ? 'Caricamento prime Serie TV da TMDB...' : 'Caricamento delle ultime 60 novità da TMDB...'));
+        : (isTvLatestFast ? 'Caricamento prime Serie TV da TMDB...' : 'Caricamento delle ultime 60 novità da TMDB...'));
     reqResultsEl.innerHTML = boxHtml + `<div class="empty-msg">${loadingMsg}</div>`;
   }
 
@@ -4681,6 +4864,8 @@ async function loadNovita(keepScroll = false, append = false) {
     novitaPage = Number(data.page || targetPage);
     novitaTotalPages = Number(data.total_pages || 1);
     novitaTotalResults = Number(data.total_results || 0);
+    novitaTmdbTotalResults = Number(data.tmdb_total_results || 0);
+    novitaCapped = Boolean(data.capped);
     novitaHasMore = Boolean(data.has_more);
 
     const newItems = Array.isArray(data.items) ? data.items : [];
@@ -4697,7 +4882,7 @@ async function loadNovita(keepScroll = false, append = false) {
     if (!keepScroll && !append) window.scrollTo({ top: 0, behavior: 'smooth' });
 
     const missingIds = Array.isArray(data.missing_summary_ids) ? data.missing_summary_ids : [];
-    if (isUnfilteredTvFast) {
+    if (isTvLatestFast) {
       hydrateAndLoadMoreNovitaTv(reqId, missingIds, novitaHasMore, novitaTotalPages);
     } else if (reqMediaType === 'tv') {
       hydrateNovitaTvFilteredSummaries(reqId, missingIds, (activeSort === 'seasons' || activeSort === 'episodes') ? activeSort : '');
