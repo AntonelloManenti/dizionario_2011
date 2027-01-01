@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import html
 import json
 import re
@@ -27,6 +28,14 @@ DEFAULT_ACTIVE_FREE_ORDER: tuple[str, ...] = (
     "ilgeniodellostreaming_cam",
     "altadefinizione01",
 )
+DEFAULT_ACTIVE_ANIME_ORDER: tuple[str, ...] = (
+    "streamingcommunity",
+    "animeunity",
+    "animesaturn",
+    "animeforce",
+    "animeworld",
+)
+_ANIME_SPA_SOURCES: frozenset[str] = frozenset({"animeunity"})
 STREAM4ME_PRIORITY_ORDER: tuple[str, ...] = (
     "cineblog001",
     "ilgeniodellostreaming_cam",
@@ -48,7 +57,14 @@ KNOWN_SOURCE_LABELS: dict[str, str] = {
     "italiastreaming": "ItaliaStreaming",
     "filmpolo": "FilmPolo",
     "toonitalia": "ToonItalia",
+    "animeunity": "AnimeUnity",
     "animesaturn": "AnimeSaturn",
+    "animeforce": "AnimeForce",
+    "animeworld": "AnimeWorld",
+    "aniplay": "AniPlay",
+    "dreamsub": "DreamSub",
+    "cb01anime": "CB01 Anime",
+    "animealtadefinizione": "AnimeAltaDefinizione",
 }
 KNOWN_SEARCH_PATHS: dict[str, str] = {
     "streamingcommunity": "it/search?q={q}",
@@ -66,8 +82,12 @@ KNOWN_SEARCH_PATHS: dict[str, str] = {
     "italiastreaming": "?s={q}",
     "filmpolo": "?s={q}",
     "toonitalia": "?s={q}",
-    "animesaturn": "animelist?search={q}",
+    "animesaturn": "filter?key={q}",
+    "animeworld": "search?keyword={q}",
+    "animeforce": "?s={q}",
+    "cb01anime": "?s={q}",
 }
+_BUILTIN_STREAMING_KEYS: frozenset[str] = frozenset(DEFAULT_ACTIVE_FREE_ORDER) | frozenset(DEFAULT_ACTIVE_ANIME_ORDER) | frozenset(KNOWN_SOURCE_LABELS.keys())
 STREAM4ME_FALLBACK_ORDER: tuple[tuple[str, str, str], ...] = (
     ("cineblog001", "Cineblog01", "?s={q}"),
     ("ilgeniodellostreaming_cam", "IlGenioDelloStreaming", "?s={q}"),
@@ -314,6 +334,8 @@ _EXCLUDED_FREE_JSON_TOKENS: tuple[str, ...] = (
     "now_tv",
     "skygo",
     "sky_go",
+    "discoveryplus",
+    "justwatch",
 )
 
 _COUNTRY_NAMES_IT: dict[str, str] = {
@@ -693,9 +715,13 @@ def _classify_net_error(exc: Exception) -> str:
         return f"HTTP {code}" if code else "Errore HTTP"
     if isinstance(exc, (TimeoutError, socket.timeout)):
         return "Timeout"
+    if isinstance(exc, ConnectionResetError):
+        return "Reset connessione TCP / possibile blocco DNS"
     msg = str(exc).lower()
     if "timed out" in msg:
         return "Timeout"
+    if "10054" in msg or "forcibly closed" in msg or "connection reset" in msg or "eof occurred" in msg:
+        return "Reset connessione TCP / possibile blocco DNS"
     if "name or service not known" in msg or "getaddrinfo" in msg or "nodename" in msg or "dns" in msg:
         return "DNS / Dominio offline"
     return "Dominio offline"
@@ -1243,6 +1269,8 @@ def _format_attempt_reason(status_code: int, raw_err: str, timeout_sec: float = 
     low = str(raw_err or "").strip().lower()
     if status_code == 404:
         return "errore 404 (pagina non trovata)"
+    if status_code == 410:
+        return "errore 410 (sito dismesso / Gone)"
     if status_code in (403, 429):
         return f"bloccato (errore {status_code} / Cloudflare)"
     if status_code >= 500:
@@ -1251,7 +1279,7 @@ def _format_attempt_reason(status_code: int, raw_err: str, timeout_sec: float = 
         return f"errore HTTP {status_code}"
     if "timeout" in low or "timed out" in low:
         return "timeout (nessuna risposta)"
-    if "dns" in low or "getaddrinfo" in low or "nodename" in low:
+    if "10054" in low or "reset" in low or "forcibly closed" in low or "dns" in low or "getaddrinfo" in low or "nodename" in low:
         return "errore di rete / possibile blocco DNS"
     if "dominio scaduto o parcheggiato" in low or "dominio scaduto o non valido" in low:
         return "dominio scaduto o parcheggiato"
@@ -1306,6 +1334,8 @@ _PARKED_TEXT_MARKERS: tuple[str, ...] = (
 _STREAMING_CONTENT_CUES: tuple[str, ...] = (
     "film",
     "serie",
+    "anime",
+    "manga",
     "streaming",
     "guarda",
     "cinema",
@@ -1316,6 +1346,8 @@ _STREAMING_CONTENT_CUES: tuple[str, ...] = (
     "cerca",
     "catalogo",
     "episod",
+    "sub ita",
+    "doppiat",
 )
 
 
@@ -1388,6 +1420,25 @@ def _human_source_label(key: str) -> str:
     return cleaned.title() if cleaned else "Sito streaming"
 
 
+_HTTP_HTML_MAX_BYTES = 1024 * 1024  # 1 MB cap (handles heavy anime search pages e.g. AnimeSaturn)
+
+
+def _decode_http_body_bytes(raw_bytes: bytes, content_encoding: str = "", max_bytes: int = _HTTP_HTML_MAX_BYTES) -> str:
+    """Safely decode raw HTTP bytes, handling gzip compression within max_bytes."""
+    if not raw_bytes:
+        return ""
+    is_gzip = "gzip" in str(content_encoding or "").lower() or raw_bytes[:2] == b"\x1f\x8b"
+    data = raw_bytes
+    if is_gzip:
+        try:
+            data = gzip.decompress(raw_bytes)[:max_bytes]
+        except OSError:
+            data = raw_bytes[:max_bytes]
+    else:
+        data = raw_bytes[:max_bytes]
+    return data.decode("utf-8", errors="replace")
+
+
 def _http_get_html_probe(url: str, timeout: float = 3.0) -> tuple[bool, int, str, str]:
     """Fetch HTML live (no cache) following redirects. Returns (ok, status_code, final_url, body_or_err)."""
     req = urllib.request.Request(
@@ -1396,6 +1447,7 @@ def _http_get_html_probe(url: str, timeout: float = 3.0) -> tuple[bool, int, str
             "User-Agent": _BROWSER_UA,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "it-IT,it;q=0.9,en;q=0.7",
+            "Accept-Encoding": "gzip, identity",
             "Cache-Control": "no-cache",
             "Pragma": "no-cache",
         },
@@ -1405,7 +1457,10 @@ def _http_get_html_probe(url: str, timeout: float = 3.0) -> tuple[bool, int, str
         with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:
             status = int(getattr(resp, "status", 200))
             final_url = str(resp.geturl() or url)
-            body = resp.read(512 * 1024).decode("utf-8", errors="replace")
+            raw_bytes = resp.read(_HTTP_HTML_MAX_BYTES)
+            headers = getattr(resp, "headers", None)
+            enc = headers.get("Content-Encoding", "") if headers is not None and hasattr(headers, "get") else ""
+            body = _decode_http_body_bytes(raw_bytes, content_encoding=enc, max_bytes=_HTTP_HTML_MAX_BYTES)
             if status >= 400:
                 return False, status, final_url, f"HTTP {status}"
             if _is_cf_challenge_html(body):
@@ -2261,6 +2316,10 @@ def resolve_live_streaming_search(
     fallback_domains: dict[str, str] | None = None,
     domain_order: list[str] | None = None,
     enabled_domains: dict[str, bool] | None = None,
+    anime_fallback_domains: dict[str, str] | None = None,
+    anime_domain_order: list[str] | None = None,
+    anime_enabled_domains: dict[str, bool] | None = None,
+    anime_custom_sources: list[dict[str, Any]] | None = None,
     raiplay_enabled: bool = True,
     tmdb_api_key: str = "",
     tmdb_id: int | str | None = None,
@@ -2272,6 +2331,28 @@ def resolve_live_streaming_search(
     progress_cb: Any = None,
 ) -> dict[str, Any]:
     """Resolve a live streaming search URL in exact user order, with cooldown auto-refresh on total failure."""
+    if str(media_type or "").strip().lower() == "anime":
+        return resolve_live_anime_streaming_search(
+            title_it,
+            title_orig=title_orig,
+            year=year,
+            hub_url=hub_url,
+            channels_url=channels_url,
+            channels_last_updated=channels_last_updated,
+            auto_refresh_cooldown_sec=auto_refresh_cooldown_sec,
+            allow_auto_refresh=allow_auto_refresh,
+            fallback_enabled=fallback_enabled,
+            shared_domains=fallback_domains,
+            anime_fallback_domains=anime_fallback_domains,
+            anime_domain_order=anime_domain_order if anime_domain_order is not None else domain_order,
+            anime_enabled_domains=anime_enabled_domains if anime_enabled_domains is not None else enabled_domains,
+            anime_custom_sources=anime_custom_sources,
+            timeout=timeout,
+            hub_timeout=hub_timeout,
+            channels_timeout=channels_timeout,
+            progress_cb=progress_cb,
+        )
+
     base_title = str(title_it or "").strip() or str(title_orig or "").strip()
     year_int: int | None = None
     if year not in (None, ""):
@@ -2675,6 +2756,1193 @@ def resolve_live_streaming_search(
         "channels_updated_at": new_updated_at,
         "refreshed_domains": refreshed_domains,
         "cooldown_active": cooldown_active,
+        "skipped": list(final_attempts),
+        "attempts": final_attempts,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Dedicated Anime Free Streaming (Unofficial) — Exact-Title Ordered Resolver
+# ---------------------------------------------------------------------------
+
+_ANIME_SUFFIX_RE = re.compile(
+    r"(?:\s*(?:\((?:sub\s*ita|ita|sub|dub)\)|\[(?:sub\s*ita|ita|sub|dub)\]))+\s*$",
+    re.IGNORECASE,
+)
+_ANIME_TRAIL_TOKEN_RE = re.compile(r"\s+(?:sub\s+ita|ita|dub)$", re.IGNORECASE)
+_ANIMESATURN_LEAD_BADGE_RE = re.compile(
+    r"^(?:(?:tv|movie|ova|ona|special|dub|sub|ita)\s+)*(?:\d+(?:[.,]\d+)?\s+)?",
+    re.IGNORECASE,
+)
+_ANIMESATURN_TAIL_META_RE = re.compile(
+    r"\s+\b\d{1,2}\s+[a-zàèéìòù]+\s+(?:19|20)\d{2}\b.*$|\s+·\s*\d+\s*ep.*$",
+    re.IGNORECASE,
+)
+
+
+def normalize_anime_custom_sources(raw: Any) -> list[dict[str, str]]:
+    """Validate and normalize user-added custom anime streaming sources.
+
+    Only http:// and https:// URLs are accepted, and IDs never collide with built-in keys.
+    """
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, str]] = []
+    seen_ids: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        ok_u, cleaned_url = validate_streaming_url(str(item.get("url") or "").strip())
+        if not ok_u:
+            continue
+        base_url = _normalize_base_url(cleaned_url)
+        if not base_url or _is_meme_hub_url(base_url):
+            continue
+        raw_id = str(item.get("id") or "").strip().lower()
+        safe_id = re.sub(r"[^a-z0-9_-]+", "_", raw_id).strip("_")
+        if (
+            not safe_id
+            or safe_id in _BUILTIN_STREAMING_KEYS
+            or _is_excluded_free_json_key(safe_id)
+            or safe_id in seen_ids
+        ):
+            slug_seed = re.sub(r"[^a-z0-9]+", "_", str(item.get("name") or _canonical_origin_key(base_url)).lower()).strip("_")[:24]
+            safe_id = f"custom_anime_{slug_seed or uuid.uuid4().hex[:8]}"
+            while safe_id in seen_ids or safe_id in _BUILTIN_STREAMING_KEYS or _is_excluded_free_json_key(safe_id):
+                safe_id = f"custom_anime_{uuid.uuid4().hex[:8]}"
+        seen_ids.add(safe_id)
+        name = str(item.get("name") or "").strip() or _canonical_origin_key(base_url) or safe_id
+        raw_search = str(item.get("search_path") or "").strip()
+        if raw_search and "{q}" not in raw_search:
+            raw_search = ""
+        out.append(
+            {
+                "id": safe_id,
+                "name": name,
+                "url": base_url,
+                "search_path": raw_search,
+            }
+        )
+    return out
+
+
+def _resolve_active_anime_order(
+    domain_order: list[str] | None,
+    enabled_domains: dict[str, bool] | None,
+    custom_sources: list[dict[str, str]] | None = None,
+    *,
+    fallback_enabled: bool = True,
+) -> list[str]:
+    """Compute the exact ordered list of enabled unofficial anime streaming sources."""
+    enabled_map = enabled_domains if isinstance(enabled_domains, dict) else {}
+    has_explicit = len(enabled_map) > 0
+    custom_ids = {c["id"] for c in (custom_sources or []) if isinstance(c, dict) and c.get("id")}
+
+    def _is_allowed_key(key: str) -> bool:
+        if not key:
+            return False
+        if key == "streamingcommunity" or key in custom_ids:
+            return True
+        return not _is_excluded_free_json_key(key)
+
+    def _is_enabled(key: str) -> bool:
+        if has_explicit:
+            return enabled_map.get(key) is True
+        return key in DEFAULT_ACTIVE_ANIME_ORDER
+
+    ordered: list[str] = []
+    raw_order = domain_order if isinstance(domain_order, list) else []
+    for raw_k in raw_order:
+        k = str(raw_k or "").strip()
+        if not k or k in ordered or not _is_allowed_key(k):
+            continue
+        if _is_enabled(k):
+            ordered.append(k)
+
+    for k in DEFAULT_ACTIVE_ANIME_ORDER:
+        if k not in ordered and _is_enabled(k):
+            ordered.append(k)
+    for raw_k, val in enabled_map.items():
+        k = str(raw_k or "").strip()
+        if val is True and k and k not in ordered and _is_allowed_key(k):
+            ordered.append(k)
+
+    if not fallback_enabled:
+        ordered = [k for k in ordered if k == "streamingcommunity"]
+    return ordered
+
+
+def _norm_anime_card_title(raw: str | None) -> str:
+    """Normalize an anime card title, stripping trailing (ITA)/(SUB ITA)/(DUB) tags."""
+    txt = str(raw or "").strip()
+    if not txt:
+        return ""
+    cleaned = _ANIME_SUFFIX_RE.sub("", txt).strip()
+    norm = _norm_stream_title(cleaned)
+    norm = _ANIME_TRAIL_TOKEN_RE.sub("", norm).strip()
+    return norm
+
+
+def _has_latin_letters(text: str) -> bool:
+    return bool(re.search(r"[A-Za-z]", str(text or "")))
+
+
+def _build_anime_search_queries(title_it: str, title_orig: str = "") -> tuple[list[str], list[str]]:
+    """Return (search_queries_to_try, target_titles_for_exact_match).
+
+    Skips title_orig when empty, non-Latin (e.g. Kanji/Kana only), or identical to title_it once normalized.
+    """
+    t_it = str(title_it or "").strip()
+    t_orig = str(title_orig or "").strip()
+    queries: list[str] = []
+    targets: list[str] = []
+
+    if t_it:
+        queries.append(t_it)
+        targets.append(t_it)
+
+    if t_orig and _has_latin_letters(t_orig):
+        norm_it = _norm_anime_card_title(t_it)
+        norm_orig = _norm_anime_card_title(t_orig)
+        if norm_orig and norm_orig != norm_it:
+            queries.append(t_orig)
+            targets.append(t_orig)
+    elif not queries and t_orig:
+        queries.append(t_orig)
+        targets.append(t_orig)
+
+    return queries, targets
+
+
+def _is_network_dns_error(status_code: int, raw_err: str) -> bool:
+    """Return True ONLY for network/DNS/timeout/TCP-reset errors (never 404/410/parked/0-hits)."""
+    if status_code >= 400:
+        return False
+    low = str(raw_err or "").strip().lower()
+    if any(tok in low for tok in ("parcheggiato", "scaduto", "link non estratto", "non ancora sincronizzato")):
+        return False
+    if status_code == 0:
+        return any(
+            tok in low
+            for tok in (
+                "timeout",
+                "timed out",
+                "dns",
+                "getaddrinfo",
+                "nodename",
+                "10054",
+                "reset",
+                "forcibly closed",
+                "offline",
+                "rete",
+                "connection",
+            )
+        ) or not low
+    return False
+
+
+def _looks_like_js_spa_shell(page_html: str) -> bool:
+    """Detect JS-only SPA pages that have no server-rendered catalog links."""
+    if not page_html:
+        return False
+    low = page_html[:24576].lower()
+    has_root = bool(re.search(r'<div\b[^>]*id\s*=\s*["\'](?:app|root|__nuxt|__next)["\'][^>]*>\s*</div>', low))
+    has_module_script = 'type="module"' in low or "app-entrypoint" in low or "rolldown-runtime" in low
+    return has_root and has_module_script
+
+
+def _extract_anime_candidates(
+    page_html: str,
+    base_url: str,
+    source_id: str,
+) -> tuple[bool, list[dict[str, Any]]]:
+    """Extract anime search result candidates. Returns (is_verifiable_ssr, candidates)."""
+    if not page_html:
+        return False, []
+    sid = str(source_id or "").strip().lower()
+
+    # 1. StreamingCommunity: strictly requires Inertia data-page props.titles (never blind search)
+    if sid == "streamingcommunity":
+        if "data-page=" not in page_html:
+            return False, []
+        m = re.search(r'data-page="([^"]+)"', page_html) or re.search(r"data-page='([^']+)'", page_html)
+        if not m:
+            return False, []
+        try:
+            data = json.loads(html.unescape(m.group(1)))
+        except (ValueError, TypeError):
+            return False, []
+        props = data.get("props") if isinstance(data, dict) else None
+        if not isinstance(props, dict) or not isinstance(props.get("titles"), list):
+            return False, []
+        locale = str(props.get("locale") or "it").strip("/") or "it"
+        out_sc: list[dict[str, Any]] = []
+        for item in props["titles"]:
+            if not isinstance(item, dict):
+                continue
+            tid = item.get("id")
+            slug = str(item.get("slug") or "").strip()
+            if not tid or not slug:
+                continue
+            name = str(item.get("name") or item.get("title") or "").strip()
+            orig_name = str(item.get("original_name") or item.get("original_title") or "").strip()
+            names = [n for n in (_norm_anime_card_title(name), _norm_anime_card_title(orig_name)) if n]
+            slug_norm = _norm_anime_card_title(slug.replace("-", " ").replace("_", " "))
+            date_blob = " ".join(
+                str(item.get(k) or "") for k in ("last_air_date", "release_date", "first_air_date", "year")
+            )
+            years = [int(y) for y in re.findall(r"\b(?:19|20)\d{2}\b", date_blob)]
+            out_sc.append(
+                {
+                    "url": urllib.parse.urljoin(base_url, f"/{locale}/titles/{tid}-{slug}"),
+                    "norm_names": names,
+                    "norm_slug": slug_norm,
+                    "years": years,
+                }
+            )
+        return True, out_sc
+
+    # 2. AnimeWorld: /play/<slug> anchors with visible title + data-jtitle
+    if sid == "animeworld":
+        if _looks_like_js_spa_shell(page_html):
+            return False, []
+        by_url: dict[str, dict[str, Any]] = {}
+        anchor_re = re.compile(
+            r"<a\b([^>]*href\s*=\s*['\"]([^'\"]*/play/[^'\"]+)['\"][^>]*)>(.*?)</a>",
+            re.IGNORECASE | re.DOTALL,
+        )
+        badge_only = {"dub", "sub", "movie", "ova", "ona", "special", "tv", "ita", "ep"}
+        for m in anchor_re.finditer(page_html):
+            attrs = m.group(1) or ""
+            raw_href = html.unescape(m.group(2)).strip()
+            abs_url = urllib.parse.urljoin(base_url, raw_href)
+            label_raw = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(m.group(3)))).strip()
+            jt_m = re.search(r"data-jtitle\s*=\s*['\"]([^'\"]+)['\"]", attrs, re.IGNORECASE)
+            jtitle_raw = html.unescape(jt_m.group(1)).strip() if jt_m else ""
+
+            norm_names: list[str] = []
+            if label_raw and label_raw.lower() not in badge_only:
+                nl = _norm_anime_card_title(label_raw)
+                if nl:
+                    norm_names.append(nl)
+            if jtitle_raw:
+                nj = _norm_anime_card_title(jtitle_raw)
+                if nj and nj not in norm_names:
+                    norm_names.append(nj)
+            if not norm_names:
+                continue
+
+            slug_part = urllib.parse.urlparse(abs_url).path.rstrip("/").split("/")[-1].split(".")[0]
+            norm_slug = _norm_anime_card_title(slug_part.replace("-", " ").replace("_", " "))
+            years = [int(y) for y in re.findall(r"\b(?:19|20)\d{2}\b", f"{label_raw} {jtitle_raw}")]
+            if abs_url in by_url:
+                existing = by_url[abs_url]
+                for nn in norm_names:
+                    if nn not in existing["norm_names"]:
+                        existing["norm_names"].append(nn)
+                for yr in years:
+                    if yr not in existing["years"]:
+                        existing["years"].append(yr)
+            else:
+                by_url[abs_url] = {
+                    "url": abs_url,
+                    "norm_names": norm_names,
+                    "norm_slug": norm_slug,
+                    "years": years,
+                }
+        return True, list(by_url.values())
+
+    # 3. AnimeSaturn: /anime/<slug> cards with inline badges, score, title, date & episodes
+    if sid == "animesaturn":
+        if _looks_like_js_spa_shell(page_html):
+            return False, []
+        by_url_as: dict[str, dict[str, Any]] = {}
+        anchor_re = re.compile(
+            r"<a\b([^>]*href\s*=\s*['\"]([^'\"]*/anime/[^'\"]+)['\"][^>]*)>(.*?)</a>",
+            re.IGNORECASE | re.DOTALL,
+        )
+        for m in anchor_re.finditer(page_html):
+            attrs = m.group(1) or ""
+            raw_href = html.unescape(m.group(2)).strip()
+            abs_url = urllib.parse.urljoin(base_url, raw_href)
+            inner_html = m.group(3) or ""
+            title_attr_m = re.search(r"title\s*=\s*['\"]([^'\"]+)['\"]", attrs, re.IGNORECASE)
+            title_attr = html.unescape(title_attr_m.group(1)).strip() if title_attr_m else ""
+            raw_txt = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(inner_html))).strip()
+            years = [int(y) for y in re.findall(r"\b(?:19|20)\d{2}\b", raw_txt)]
+
+            cleaned_txt = _ANIMESATURN_TAIL_META_RE.sub("", raw_txt).strip()
+            cleaned_txt = _ANIMESATURN_LEAD_BADGE_RE.sub("", cleaned_txt).strip()
+            # Also extract heading text inside card if present
+            heading_m = re.search(r"<h[1-6]\b[^>]*>(.*?)</h[1-6]>", inner_html, re.IGNORECASE | re.DOTALL)
+            heading_txt = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(heading_m.group(1)))).strip() if heading_m else ""
+
+            norm_names: list[str] = []
+            for cand_txt in (heading_txt, title_attr, cleaned_txt):
+                nn = _norm_anime_card_title(cand_txt)
+                if nn and nn not in norm_names:
+                    norm_names.append(nn)
+            if not norm_names:
+                continue
+
+            # Strip trailing random token (e.g. "-jrXDE" / "-QJJfX") from AnimeSaturn slug
+            slug_raw = urllib.parse.urlparse(abs_url).path.rstrip("/").split("/")[-1]
+            slug_no_id = re.sub(r"-[A-Za-z0-9]{4,8}$", "", slug_raw)
+            norm_slug = _norm_anime_card_title(slug_no_id.replace("-", " ").replace("_", " "))
+            if abs_url not in by_url_as:
+                by_url_as[abs_url] = {
+                    "url": abs_url,
+                    "norm_names": norm_names,
+                    "norm_slug": norm_slug,
+                    "years": years,
+                }
+        return True, list(by_url_as.values())
+
+    # 4. Generic SSR HTML portals (AnimeForce, CB01Anime, ToonItalia, custom sources with {q})
+    if _looks_like_js_spa_shell(page_html):
+        return False, []
+    raw_cands = _extract_streaming_candidates(page_html, base_url)
+    out_gen: list[dict[str, Any]] = []
+    for c in raw_cands:
+        nn = _norm_anime_card_title(c.get("norm_name"))
+        ns = _norm_anime_card_title(c.get("norm_slug"))
+        names = [x for x in (nn,) if x]
+        if not names and not ns:
+            continue
+        out_gen.append(
+            {
+                "url": c["url"],
+                "norm_names": names,
+                "norm_slug": ns,
+                "years": list(c.get("years") or []),
+            }
+        )
+    return True, out_gen
+
+
+def _evaluate_anime_candidates(
+    candidates: list[dict[str, Any]],
+    target_titles: list[str],
+    year_int: int | None = None,
+) -> tuple[str, str]:
+    """Evaluate extracted anime candidates against exact normalized targets.
+
+    Returns:
+      - ("exact_match", direct_url) for a single unambiguous exact match
+      - ("ambiguous_match", "") for 2+ plausible exact matches (e.g. SUB + ITA or multiple seasons)
+      - ("not_found", "") when no exact match exists
+    """
+    norm_targets = [_norm_anime_card_title(t) for t in target_titles if _norm_anime_card_title(t)]
+    if not norm_targets or not candidates:
+        return "not_found", ""
+
+    exact_matches: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+    for cand in candidates:
+        url = str(cand.get("url") or "").strip()
+        if not url or url in seen_urls:
+            continue
+        c_names = [n for n in (cand.get("norm_names") or []) if n]
+        c_slug = str(cand.get("norm_slug") or "").strip()
+        matched = any(
+            _titles_match_exact(nt, cn)
+            for nt in norm_targets
+            for cn in c_names
+        ) or (bool(c_slug) and any(_titles_match_exact(nt, c_slug) for nt in norm_targets))
+        if not matched:
+            continue
+        # Year ±1 guard: apply ONLY when the candidate card actually exposes a year
+        c_years = cand.get("years") or []
+        if year_int is not None and c_years:
+            if not any(abs(y - year_int) <= 1 for y in c_years):
+                continue
+        seen_urls.add(url)
+        exact_matches.append(cand)
+
+    if not exact_matches:
+        return "not_found", ""
+    if len(exact_matches) == 1:
+        return "exact_match", exact_matches[0]["url"]
+
+    # Multiple exact matches (e.g. SUB + ITA or multiple seasons/homonyms):
+    # If year is given and strictly disambiguates to 1 candidate that exposes a year, pick it;
+    # otherwise open the search results page of that site.
+    if year_int is not None:
+        dated = [c for c in exact_matches if c.get("years")]
+        if len(dated) == 1 and any(abs(y - year_int) <= 1 for y in dated[0]["years"]):
+            # Only disambiguate if the other candidates also had years (already filtered out above)
+            if len(dated) == len(exact_matches):
+                return "exact_match", dated[0]["url"]
+    return "ambiguous_match", ""
+
+
+def resolve_live_anime_streaming_search(
+    title_it: str,
+    title_orig: str = "",
+    year: int | str | None = None,
+    *,
+    hub_url: str | None = None,
+    channels_url: str | None = None,
+    channels_last_updated: str = "",
+    auto_refresh_cooldown_sec: float = STREAM4ME_AUTO_REFRESH_COOLDOWN_SEC,
+    allow_auto_refresh: bool = True,
+    fallback_enabled: bool = True,
+    shared_domains: dict[str, str] | None = None,
+    anime_fallback_domains: dict[str, str] | None = None,
+    anime_domain_order: list[str] | None = None,
+    anime_enabled_domains: dict[str, bool] | None = None,
+    anime_custom_sources: list[dict[str, Any]] | None = None,
+    timeout: float = 2.5,
+    hub_timeout: float = 3.0,
+    channels_timeout: float = 4.0,
+    progress_cb: Any = None,
+) -> dict[str, Any]:
+    """Resolve an anime exact-title streaming match strictly in user order (NO AnimeUnity fallback)."""
+    year_int: int | None = None
+    if year not in (None, ""):
+        try:
+            year_int = int(str(year).strip()[:4])
+        except ValueError:
+            year_int = None
+
+    search_queries, target_titles = _build_anime_search_queries(title_it, title_orig)
+    primary_query = search_queries[0] if search_queries else str(title_it or title_orig or "").strip()
+    primary_url = str(hub_url or "").strip() or DEFAULT_STREAMING_HUB_URL
+    active_channels_url = str(channels_url or "").strip() or STREAM4ME_CHANNELS_URL
+
+    norm_custom = normalize_anime_custom_sources(anime_custom_sources)
+    custom_map: dict[str, dict[str, str]] = {c["id"]: c for c in norm_custom}
+
+    active_keys = _resolve_active_anime_order(
+        anime_domain_order,
+        anime_enabled_domains,
+        norm_custom,
+        fallback_enabled=fallback_enabled,
+    )
+
+    def _emit(event: dict[str, Any]) -> None:
+        if callable(progress_cb):
+            try:
+                progress_cb(event)
+            except Exception:
+                pass
+
+    def _source_label(key: str) -> str:
+        if key in custom_map:
+            return custom_map[key]["name"]
+        return _human_source_label(key)
+
+    def _probe_single_anime_source(
+        idx: int,
+        key: str,
+        domains_map: dict[str, str],
+    ) -> dict[str, Any]:
+        label = _source_label(key)
+
+        # --- Case 1: StreamingCommunity via .meme bridge (never append /it/search?q= to .meme) ---
+        if key == "streamingcommunity":
+            ok_hub, hub_code, hub_final, hub_body = _http_get_html_probe(primary_url, timeout=hub_timeout)
+            if not ok_hub:
+                if hub_code in (403, 429):
+                    return {
+                        "index": idx,
+                        "source_id": key,
+                        "source_name": "StreamingCommunity (.meme)",
+                        "ok": False,
+                        "outcome": "unverifiable",
+                        "status_code": hub_code,
+                        "reason": f"online, ricerca non verificabile (Cloudflare {hub_code})",
+                        "is_network_error": False,
+                        "url": primary_url,
+                        "open_url": "",
+                        "search_url": "",
+                        "base_url": "",
+                    }
+                return {
+                    "index": idx,
+                    "source_id": key,
+                    "source_name": "StreamingCommunity (.meme)",
+                    "ok": False,
+                    "outcome": "offline",
+                    "status_code": hub_code,
+                    "reason": _format_attempt_reason(hub_code, hub_body, hub_timeout),
+                    "is_network_error": _is_network_dns_error(hub_code, hub_body),
+                    "url": primary_url,
+                    "open_url": "",
+                    "search_url": "",
+                    "base_url": "",
+                }
+
+            extracted = extract_hub_target_url(hub_body, hub_final or primary_url, target_name="StreamingCommunity")
+            if not extracted or _is_meme_hub_url(extracted):
+                return {
+                    "index": idx,
+                    "source_id": key,
+                    "source_name": "StreamingCommunity (.meme)",
+                    "ok": False,
+                    "outcome": "offline",
+                    "status_code": 0,
+                    "reason": "link non estratto da .meme",
+                    "is_network_error": False,
+                    "url": primary_url,
+                    "open_url": "",
+                    "search_url": "",
+                    "base_url": "",
+                }
+
+            ok_target, t_code, t_res = _probe_url_status(extracted, timeout=timeout)
+            if not ok_target:
+                if t_code in (403, 429):
+                    return {
+                        "index": idx,
+                        "source_id": key,
+                        "source_name": label,
+                        "ok": False,
+                        "outcome": "unverifiable",
+                        "status_code": t_code,
+                        "reason": f"online, ricerca non verificabile (Cloudflare {t_code})",
+                        "is_network_error": False,
+                        "url": extracted,
+                        "open_url": "",
+                        "search_url": "",
+                        "base_url": "",
+                    }
+                return {
+                    "index": idx,
+                    "source_id": key,
+                    "source_name": label,
+                    "ok": False,
+                    "outcome": "offline",
+                    "status_code": t_code,
+                    "reason": _format_attempt_reason(t_code, t_res, timeout),
+                    "is_network_error": _is_network_dns_error(t_code, t_res),
+                    "url": extracted,
+                    "open_url": "",
+                    "search_url": "",
+                    "base_url": "",
+                }
+
+            real_base = _normalize_base_url(t_res) or _normalize_base_url(extracted)
+            if not real_base or _is_meme_hub_url(real_base):
+                return {
+                    "index": idx,
+                    "source_id": key,
+                    "source_name": "StreamingCommunity (.meme)",
+                    "ok": False,
+                    "outcome": "offline",
+                    "status_code": 0,
+                    "reason": "link non estratto da .meme",
+                    "is_network_error": False,
+                    "url": extracted,
+                    "open_url": "",
+                    "search_url": "",
+                    "base_url": "",
+                }
+
+            # Verify exact title via Inertia SSR search (NEVER open /it/search?q= blindly in anime mode)
+            last_search_url = ""
+            saw_unverifiable_reason = ""
+            for q in (search_queries or [primary_query]):
+                search_url = _build_streaming_search_url(real_base, q, "it/search?q={q}")
+                last_search_url = search_url
+                ok_s, s_code, s_final, s_body = _http_get_html_probe(search_url, timeout=timeout)
+                if not ok_s:
+                    if s_code in (403, 429):
+                        return {
+                            "index": idx,
+                            "source_id": key,
+                            "source_name": label,
+                            "ok": False,
+                            "outcome": "unverifiable",
+                            "status_code": s_code,
+                            "reason": f"online, ricerca non verificabile (Cloudflare {s_code})",
+                            "is_network_error": False,
+                            "url": search_url,
+                            "open_url": "",
+                            "search_url": "",
+                            "base_url": real_base,
+                        }
+                    if s_code == 404:
+                        return {
+                            "index": idx,
+                            "source_id": key,
+                            "source_name": label,
+                            "ok": False,
+                            "outcome": "unverifiable",
+                            "status_code": 404,
+                            "reason": "online, ricerca non verificabile (percorso ricerca 404)",
+                            "is_network_error": False,
+                            "url": search_url,
+                            "open_url": "",
+                            "search_url": "",
+                            "base_url": real_base,
+                        }
+                    return {
+                        "index": idx,
+                        "source_id": key,
+                        "source_name": label,
+                        "ok": False,
+                        "outcome": "offline",
+                        "status_code": s_code,
+                        "reason": _format_attempt_reason(s_code, s_body, timeout),
+                        "is_network_error": _is_network_dns_error(s_code, s_body),
+                        "url": search_url,
+                        "open_url": "",
+                        "search_url": "",
+                        "base_url": real_base,
+                    }
+                if _is_parked_or_expired_html(s_body, search_url, s_final):
+                    return {
+                        "index": idx,
+                        "source_id": key,
+                        "source_name": label,
+                        "ok": False,
+                        "outcome": "offline",
+                        "status_code": s_code,
+                        "reason": "dominio scaduto o parcheggiato",
+                        "is_network_error": False,
+                        "url": search_url,
+                        "open_url": "",
+                        "search_url": "",
+                        "base_url": real_base,
+                    }
+                final_search_url = (
+                    s_final
+                    if isinstance(s_final, str) and s_final.startswith(("http://", "https://")) and not _is_meme_hub_url(s_final)
+                    else search_url
+                )
+                verifiable, candidates = _extract_anime_candidates(s_body, final_search_url, "streamingcommunity")
+                if not verifiable:
+                    saw_unverifiable_reason = "online, ricerca non verificabile (SPA / ricerca solo JS)"
+                    break
+                outcome, direct_url = _evaluate_anime_candidates(candidates, target_titles, year_int)
+                if outcome == "exact_match":
+                    return {
+                        "index": idx,
+                        "source_id": key,
+                        "source_name": label,
+                        "ok": True,
+                        "outcome": "exact_match",
+                        "status_code": s_code,
+                        "reason": "match esatto univoco",
+                        "is_network_error": False,
+                        "url": direct_url,
+                        "open_url": direct_url,
+                        "direct_url": direct_url,
+                        "search_url": final_search_url,
+                        "base_url": _normalize_base_url(final_search_url) or real_base,
+                        "query_used": q,
+                    }
+                if outcome == "ambiguous_match":
+                    return {
+                        "index": idx,
+                        "source_id": key,
+                        "source_name": label,
+                        "ok": True,
+                        "outcome": "ambiguous_match",
+                        "status_code": s_code,
+                        "reason": "più candidati (pagina ricerca)",
+                        "is_network_error": False,
+                        "url": final_search_url,
+                        "open_url": final_search_url,
+                        "direct_url": "",
+                        "search_url": final_search_url,
+                        "base_url": _normalize_base_url(final_search_url) or real_base,
+                        "query_used": q,
+                    }
+            if saw_unverifiable_reason:
+                return {
+                    "index": idx,
+                    "source_id": key,
+                    "source_name": label,
+                    "ok": False,
+                    "outcome": "unverifiable",
+                    "status_code": 200,
+                    "reason": saw_unverifiable_reason,
+                    "is_network_error": False,
+                    "url": last_search_url or real_base,
+                    "open_url": "",
+                    "search_url": "",
+                    "base_url": real_base,
+                }
+            return {
+                "index": idx,
+                "source_id": key,
+                "source_name": label,
+                "ok": False,
+                "outcome": "not_found",
+                "status_code": 200,
+                "reason": "online, 0 riscontri",
+                "is_network_error": False,
+                "url": last_search_url or real_base,
+                "open_url": "",
+                "search_url": "",
+                "base_url": real_base,
+            }
+
+        # --- Case 2: JSON / built-in / custom anime portal ---
+        is_custom = key in custom_map
+        raw_domain = custom_map[key]["url"] if is_custom else str(domains_map.get(key) or "").strip()
+        candidate_base = _normalize_base_url(raw_domain)
+        if not candidate_base or _is_meme_hub_url(candidate_base):
+            return {
+                "index": idx,
+                "source_id": key,
+                "source_name": label,
+                "ok": False,
+                "outcome": "offline",
+                "status_code": 0,
+                "reason": "dominio non ancora sincronizzato",
+                "is_network_error": False,
+                "url": raw_domain,
+                "open_url": "",
+                "search_url": "",
+                "base_url": "",
+                "is_custom": is_custom,
+            }
+
+        path_tmpl = custom_map[key]["search_path"] if is_custom else KNOWN_SEARCH_PATHS.get(key.lower(), "")
+
+        # Case 2a: Known JS-only SPA (e.g. AnimeUnity) or source without search template
+        if key.lower() in _ANIME_SPA_SOURCES or not path_tmpl:
+            ok_home, h_code, h_final, h_body = _http_get_html_probe(candidate_base, timeout=timeout)
+            if not ok_home:
+                if h_code in (403, 429):
+                    return {
+                        "index": idx,
+                        "source_id": key,
+                        "source_name": label,
+                        "ok": False,
+                        "outcome": "unverifiable",
+                        "status_code": h_code,
+                        "reason": f"online, ricerca non verificabile (Cloudflare {h_code})",
+                        "is_network_error": False,
+                        "url": candidate_base,
+                        "open_url": "",
+                        "search_url": "",
+                        "base_url": candidate_base,
+                        "is_custom": is_custom,
+                    }
+                return {
+                    "index": idx,
+                    "source_id": key,
+                    "source_name": label,
+                    "ok": False,
+                    "outcome": "offline",
+                    "status_code": h_code,
+                    "reason": _format_attempt_reason(h_code, h_body, timeout),
+                    "is_network_error": _is_network_dns_error(h_code, h_body),
+                    "url": candidate_base,
+                    "open_url": "",
+                    "search_url": "",
+                    "base_url": candidate_base,
+                    "is_custom": is_custom,
+                }
+            if _is_parked_or_expired_html(h_body, candidate_base, h_final):
+                return {
+                    "index": idx,
+                    "source_id": key,
+                    "source_name": label,
+                    "ok": False,
+                    "outcome": "offline",
+                    "status_code": h_code,
+                    "reason": "dominio scaduto o parcheggiato",
+                    "is_network_error": False,
+                    "url": candidate_base,
+                    "open_url": "",
+                    "search_url": "",
+                    "base_url": candidate_base,
+                    "is_custom": is_custom,
+                }
+            unverifiable_detail = (
+                "online, ricerca non verificabile (SPA / ricerca solo JS)"
+                if key.lower() in _ANIME_SPA_SOURCES
+                else "online, ricerca non verificabile (nessun template di ricerca)"
+            )
+            return {
+                "index": idx,
+                "source_id": key,
+                "source_name": label,
+                "ok": False,
+                "outcome": "unverifiable",
+                "status_code": h_code,
+                "reason": unverifiable_detail,
+                "is_network_error": False,
+                "url": h_final or candidate_base,
+                "open_url": "",
+                "search_url": "",
+                "base_url": _normalize_base_url(h_final) or candidate_base,
+                "is_custom": is_custom,
+            }
+
+        # Case 2b: Portal with real SSR search template (AnimeSaturn, AnimeWorld, AnimeForce, custom with {q}, etc.)
+        last_search_url = ""
+        for q in (search_queries or [primary_query]):
+            probe_url = _build_streaming_search_url(candidate_base, q, path_tmpl)
+            last_search_url = probe_url
+            ok_cand, c_code, cand_final, cand_body = _http_get_html_probe(probe_url, timeout=timeout)
+            if not ok_cand:
+                if c_code in (403, 429):
+                    return {
+                        "index": idx,
+                        "source_id": key,
+                        "source_name": label,
+                        "ok": False,
+                        "outcome": "unverifiable",
+                        "status_code": c_code,
+                        "reason": f"online, ricerca non verificabile (Cloudflare {c_code})",
+                        "is_network_error": False,
+                        "url": probe_url,
+                        "open_url": "",
+                        "search_url": "",
+                        "base_url": candidate_base,
+                        "is_custom": is_custom,
+                    }
+                return {
+                    "index": idx,
+                    "source_id": key,
+                    "source_name": label,
+                    "ok": False,
+                    "outcome": "offline",
+                    "status_code": c_code,
+                    "reason": _format_attempt_reason(c_code, cand_body, timeout),
+                    "is_network_error": _is_network_dns_error(c_code, cand_body),
+                    "url": probe_url,
+                    "open_url": "",
+                    "search_url": "",
+                    "base_url": candidate_base,
+                    "is_custom": is_custom,
+                }
+            if _is_parked_or_expired_html(cand_body, probe_url, cand_final):
+                return {
+                    "index": idx,
+                    "source_id": key,
+                    "source_name": label,
+                    "ok": False,
+                    "outcome": "offline",
+                    "status_code": c_code,
+                    "reason": "dominio scaduto o parcheggiato",
+                    "is_network_error": False,
+                    "url": probe_url,
+                    "open_url": "",
+                    "search_url": "",
+                    "base_url": candidate_base,
+                    "is_custom": is_custom,
+                }
+            final_url = (
+                cand_final
+                if isinstance(cand_final, str) and cand_final.startswith(("http://", "https://")) and not _is_meme_hub_url(cand_final)
+                else probe_url
+            )
+            active_base = _normalize_base_url(final_url) or candidate_base
+            verifiable, candidates = _extract_anime_candidates(cand_body, final_url, key)
+            if not verifiable:
+                return {
+                    "index": idx,
+                    "source_id": key,
+                    "source_name": label,
+                    "ok": False,
+                    "outcome": "unverifiable",
+                    "status_code": c_code,
+                    "reason": "online, ricerca non verificabile (SPA / ricerca solo JS)",
+                    "is_network_error": False,
+                    "url": final_url,
+                    "open_url": "",
+                    "search_url": "",
+                    "base_url": active_base,
+                    "is_custom": is_custom,
+                }
+            outcome, direct_url = _evaluate_anime_candidates(candidates, target_titles, year_int)
+            if outcome == "exact_match":
+                return {
+                    "index": idx,
+                    "source_id": key,
+                    "source_name": label,
+                    "ok": True,
+                    "outcome": "exact_match",
+                    "status_code": c_code,
+                    "reason": "match esatto univoco",
+                    "is_network_error": False,
+                    "url": direct_url,
+                    "open_url": direct_url,
+                    "direct_url": direct_url,
+                    "search_url": final_url,
+                    "base_url": active_base,
+                    "query_used": q,
+                    "is_custom": is_custom,
+                }
+            if outcome == "ambiguous_match":
+                return {
+                    "index": idx,
+                    "source_id": key,
+                    "source_name": label,
+                    "ok": True,
+                    "outcome": "ambiguous_match",
+                    "status_code": c_code,
+                    "reason": "più candidati (pagina ricerca)",
+                    "is_network_error": False,
+                    "url": final_url,
+                    "open_url": final_url,
+                    "direct_url": "",
+                    "search_url": final_url,
+                    "base_url": active_base,
+                    "query_used": q,
+                    "is_custom": is_custom,
+                }
+
+        return {
+            "index": idx,
+            "source_id": key,
+            "source_name": label,
+            "ok": False,
+            "outcome": "not_found",
+            "status_code": 200,
+            "reason": "online, 0 riscontri",
+            "is_network_error": False,
+            "url": last_search_url or candidate_base,
+            "open_url": "",
+            "search_url": "",
+            "base_url": candidate_base,
+            "is_custom": is_custom,
+        }
+
+    def _run_ordered_parallel_pass(
+        keys_to_try: list[str],
+        domains_map: dict[str, str],
+    ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        if not keys_to_try:
+            return None, []
+        for idx, k in enumerate(keys_to_try):
+            _emit(
+                {
+                    "event": "trying",
+                    "index": idx,
+                    "position": idx + 1,
+                    "source_id": k,
+                    "source_name": _source_label(k),
+                    "message": f"Controllo {_source_label(k)}...",
+                }
+            )
+        max_workers = min(5, max(1, len(keys_to_try)))
+        ordered_results: list[dict[str, Any]] = []
+        winner: dict[str, Any] | None = None
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futures = [
+                pool.submit(_probe_single_anime_source, idx, k, domains_map)
+                for idx, k in enumerate(keys_to_try)
+            ]
+            # Resolve strictly in user priority order 0, 1, ..., N-1:
+            # no winner is ever selected or emitted before all higher-priority sources complete.
+            for idx, fut in enumerate(futures):
+                try:
+                    item = fut.result()
+                except Exception as exc:
+                    k = keys_to_try[idx]
+                    item = {
+                        "index": idx,
+                        "source_id": k,
+                        "source_name": _source_label(k),
+                        "ok": False,
+                        "outcome": "offline",
+                        "status_code": 0,
+                        "reason": _format_attempt_reason(0, _classify_net_error(exc), timeout),
+                        "is_network_error": True,
+                        "url": "",
+                        "open_url": "",
+                        "search_url": "",
+                        "base_url": "",
+                    }
+                ordered_results.append(item)
+                _emit(
+                    {
+                        "event": "checked",
+                        "index": idx,
+                        "position": idx + 1,
+                        "source_id": item["source_id"],
+                        "source_name": item["source_name"],
+                        "outcome": item["outcome"],
+                        "ok": bool(item["ok"]),
+                        "reason": item["reason"],
+                    }
+                )
+                if item.get("ok") and winner is None:
+                    winner = item
+                    break
+        return winner, ordered_results
+
+    def _to_attempt_record(item: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "index": item.get("index", 0),
+            "source_id": item.get("source_id", ""),
+            "source_name": item.get("source_name", ""),
+            "ok": bool(item.get("ok", False)),
+            "outcome": item.get("outcome", "offline"),
+            "status_code": int(item.get("status_code", 0) or 0),
+            "reason": item.get("reason", ""),
+            "is_network_error": bool(item.get("is_network_error", False)),
+            "url": item.get("url", ""),
+        }
+
+    def _build_success_payload(
+        winner: dict[str, Any],
+        ordered_items: list[dict[str, Any]],
+        *,
+        channels_refreshed: bool = False,
+        channels_updated_at: str = "",
+        refreshed_domains: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        attempts = [_to_attempt_record(x) for x in ordered_items]
+        skipped = [a for a in attempts if not a["ok"]]
+        is_direct = winner["outcome"] == "exact_match"
+        label = winner["source_name"]
+        msg = (
+            f"Aperto direttamente su {label}"
+            if is_direct
+            else f"Più candidati su {label}: apro la pagina dei risultati"
+        )
+        payload: dict[str, Any] = {
+            "ok": True,
+            "status": "fallback" if skipped else "ok",
+            "media_type": "anime",
+            "fallback": bool(skipped),
+            "source_id": winner["source_id"],
+            "source_name": label,
+            "base_url": winner.get("base_url", ""),
+            "search_url": winner.get("search_url") or winner.get("open_url", ""),
+            "direct_url": winner.get("direct_url", ""),
+            "open_url": winner.get("open_url", ""),
+            "match_mode": "direct" if is_direct else "search",
+            "outcome": winner["outcome"],
+            "ambiguity_notice": "" if is_direct else "Più candidati plausibili trovati: apro la pagina dei risultati.",
+            "query_used": winner.get("query_used") or primary_query,
+            "warning": "",
+            "message": msg,
+            "raiplay_available": False,
+            "raiplay_url": "",
+            "skipped": skipped,
+            "attempts": attempts,
+        }
+        if channels_refreshed:
+            payload["channels_refreshed"] = True
+            payload["channels_updated_at"] = channels_updated_at
+            payload["refreshed_domains"] = dict(refreshed_domains or {})
+        return payload
+
+    clean_shared: dict[str, str] = {}
+    if isinstance(shared_domains, dict):
+        for raw_k, raw_v in shared_domains.items():
+            k = str(raw_k or "").strip()
+            v = str(raw_v or "").strip()
+            if k and v and not _is_excluded_free_json_key(k):
+                clean_shared[k] = v
+
+    clean_anime_overrides: dict[str, str] = {}
+    if isinstance(anime_fallback_domains, dict):
+        for raw_k, raw_v in anime_fallback_domains.items():
+            k = str(raw_k or "").strip()
+            v = str(raw_v or "").strip()
+            if k and v and not _is_excluded_free_json_key(k):
+                clean_anime_overrides[k] = v
+
+    effective_domains = {**clean_shared, **clean_anime_overrides}
+
+    # Pass 1: controlled parallel check with strict user-order winner selection
+    winner1, items1 = _run_ordered_parallel_pass(active_keys, effective_domains)
+    if winner1 is not None:
+        return _build_success_payload(winner1, items1)
+
+    # Pass 2: shared channels.json auto-refresh with cooldown ONLY on network/HTTP/offline failures
+    # NEVER when online sites simply returned 0 riscontri (not_found).
+    cooldown_active = False
+    channels_refreshed = False
+    new_updated_at = ""
+    refreshed_shared: dict[str, str] = {}
+    final_items = items1
+
+    any_online_not_found = any(it.get("outcome") == "not_found" for it in items1)
+    has_non_sc_json_offline = any(
+        it.get("source_id") != "streamingcommunity"
+        and not it.get("is_custom", False)
+        and it.get("outcome") == "offline"
+        for it in items1
+    )
+    if allow_auto_refresh and fallback_enabled and has_non_sc_json_offline and not any_online_not_found:
+        if is_channels_refresh_cooldown_expired(channels_last_updated, auto_refresh_cooldown_sec):
+            _emit(
+                {
+                    "event": "trying",
+                    "index": -1,
+                    "position": 0,
+                    "source_id": "refresh",
+                    "source_name": "Stream4Me JSON",
+                    "message": "Aggiorno elenco domini (JSON)...",
+                }
+            )
+            try:
+                live_direct = _fetch_stream4me_channels_live(timeout=channels_timeout, channels_url=active_channels_url)
+            except TypeError:
+                live_direct = _fetch_stream4me_channels_live(timeout=channels_timeout)
+            live_clean = {
+                str(k).strip(): str(v).strip()
+                for k, v in (live_direct or {}).items()
+                if str(k).strip() and str(v).strip() and not _is_excluded_free_json_key(str(k).strip())
+            }
+            if live_clean:
+                channels_refreshed = True
+                new_updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                # Only shared streaming_fallback_domains is updated; anime manual overrides stay intact
+                refreshed_shared = {**clean_shared, **live_clean}
+                retry_domains = {**refreshed_shared, **clean_anime_overrides}
+                winner2, items2 = _run_ordered_parallel_pass(active_keys, retry_domains)
+                final_items = items2
+                if winner2 is not None:
+                    return _build_success_payload(
+                        winner2,
+                        items2,
+                        channels_refreshed=True,
+                        channels_updated_at=new_updated_at,
+                        refreshed_domains=refreshed_shared,
+                    )
+        else:
+            cooldown_active = True
+
+    # End of list with NO match: NEVER open any site, NEVER fall back to AnimeUnity.
+    final_attempts = [_to_attempt_record(x) for x in final_items]
+    has_net_dns_err = any(a["is_network_error"] for a in final_attempts)
+    any_online = any(a["outcome"] in ("not_found", "unverifiable") for a in final_attempts)
+
+    if any_online:
+        status_out = "not_found"
+        msg = "Titolo esatto non trovato su nessuna fonte anime abilitata."
+        if has_net_dns_err:
+            msg += " Alcune fonti hanno avuto errori di rete: verifica la connessione o imposta i DNS 1.1.1.1 / 8.8.8.8."
+    else:
+        status_out = "unreachable"
+        if has_net_dns_err:
+            msg = "Fonti streaming anime al momento non raggiungibili. Verifica la connessione o imposta i DNS 1.1.1.1 / 8.8.8.8."
+        else:
+            msg = "Fonti streaming anime al momento non disponibili."
+
+    return {
+        "ok": False,
+        "status": status_out,
+        "media_type": "anime",
+        "fallback": False,
+        "source_id": "",
+        "source_name": "",
+        "base_url": "",
+        "search_url": "",
+        "direct_url": "",
+        "open_url": "",
+        "match_mode": "none",
+        "query_used": primary_query,
+        "warning": "",
+        "message": msg,
+        "channels_refreshed": channels_refreshed,
+        "channels_updated_at": new_updated_at,
+        "refreshed_domains": refreshed_shared,
+        "cooldown_active": cooldown_active,
+        "dns_hint": has_net_dns_err,
         "skipped": list(final_attempts),
         "attempts": final_attempts,
     }

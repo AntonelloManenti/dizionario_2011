@@ -976,6 +976,10 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 fallback_domains = settings.get("streaming_fallback_domains") if isinstance(settings.get("streaming_fallback_domains"), dict) else {}
                 domain_order = settings.get("streaming_domain_order") if isinstance(settings.get("streaming_domain_order"), list) else []
                 enabled_domains = settings.get("streaming_enabled_domains") if isinstance(settings.get("streaming_enabled_domains"), dict) else {}
+                anime_fallback_domains = settings.get("streaming_anime_fallback_domains") if isinstance(settings.get("streaming_anime_fallback_domains"), dict) else {}
+                anime_domain_order = settings.get("streaming_anime_domain_order") if isinstance(settings.get("streaming_anime_domain_order"), list) else []
+                anime_enabled_domains = settings.get("streaming_anime_enabled_domains") if isinstance(settings.get("streaming_anime_enabled_domains"), dict) else {}
+                anime_custom_sources = settings.get("streaming_anime_custom_sources") if isinstance(settings.get("streaming_anime_custom_sources"), list) else []
                 raiplay_enabled = bool(settings.get("streaming_raiplay_enabled", True))
                 tmdb_api_key = str(settings.get("tmdb_api_key") or "").strip()
                 tmdb_id = data.get("tmdb_id")
@@ -988,6 +992,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     refreshed = result.pop("refreshed_domains", None)
                     updated_at = str(result.get("channels_updated_at") or "").strip()
                     if isinstance(refreshed, dict) and refreshed:
+                        # Update only shared streaming_fallback_domains; never overwrite streaming_anime_fallback_domains
                         settings["streaming_fallback_domains"] = refreshed
                     if updated_at:
                         settings["streaming_channels_last_updated"] = updated_at
@@ -1020,6 +1025,10 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         fallback_domains=fallback_domains,
                         domain_order=domain_order,
                         enabled_domains=enabled_domains,
+                        anime_fallback_domains=anime_fallback_domains,
+                        anime_domain_order=anime_domain_order,
+                        anime_enabled_domains=anime_enabled_domains,
+                        anime_custom_sources=anime_custom_sources,
                         raiplay_enabled=raiplay_enabled,
                         tmdb_api_key=tmdb_api_key,
                         tmdb_id=tmdb_id,
@@ -1049,6 +1058,10 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     fallback_domains=fallback_domains,
                     domain_order=domain_order,
                     enabled_domains=enabled_domains,
+                    anime_fallback_domains=anime_fallback_domains,
+                    anime_domain_order=anime_domain_order,
+                    anime_enabled_domains=anime_enabled_domains,
+                    anime_custom_sources=anime_custom_sources,
                     raiplay_enabled=raiplay_enabled,
                     tmdb_api_key=tmdb_api_key,
                     tmdb_id=tmdb_id,
