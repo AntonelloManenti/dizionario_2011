@@ -5,17 +5,18 @@
 
 ## Git & Version State
 <!-- SNAPSHOT_GIT_START -->
-- **Ultimo aggiornamento:** `2027-01-01 22:14 UTC`
+- **Ultimo aggiornamento:** `2027-01-01 22:20 UTC`
 - **Branch attivo:** `dev`
-- **Versione:** `1.0.42-beta.1 (beta, from app/__init__.py)`
+- **Versione:** `1.0.42-beta.2 (beta, from app/__init__.py)`
 - **Stato Git (`git status --short`):**
-  - `M app/ui/app.js`
+  - `M STATO_PROGETTO.md`
+  - ` M app/__init__.py`
 - **Ultimi commit:**
+  - `e7793dd fix(ui): align Anime and TV Discover modals, fix Favorites modal and Back navigation, hide Cast for Anime`
   - `3731e58 feat(anime): add AnimeUnity JSON resolver, TMDB Latin title fallback, and HTTP/DNS error distinction`
   - `eb96032 feat(discover): add persistent Favorites for Film/Serie TV/Anime and release v1.0.42-beta.1`
   - `8c8a1ed feat(ui): add anime free streaming settings, shared channels.json block, and ordered mini-report`
   - `0f13b52 feat(streaming): add dedicated anime free streaming backend with ordered exact-title resolver`
-  - `ce2d446 feat(ui): complete 3-mode Film/Serie TV/Anime frontend, Tecnica filter, and TV/Anime export fix`
 - **Ultimi tag:** `v1.0.42-beta.1`, `v1.0.41`, `v1.0.41-beta.1`, `v1.0.40`, `v1.0.40-beta.6`
 <!-- SNAPSHOT_GIT_END -->
 
