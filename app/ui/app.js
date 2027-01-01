@@ -1269,6 +1269,12 @@ function hashNovitaSeedKey(str) {
     h ^= s.charCodeAt(i);
     h = Math.imul(h, 0x01000193);
   }
+  // Murmur3 32-bit finalizer (fmix32) for full avalanche on similar TMDB IDs
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
   return h >>> 0;
 }
 
@@ -5409,9 +5415,8 @@ async function loadNovita(keepScroll = false, append = false) {
       if (reqId !== novitaRequestId || appMode !== 'discover' || searchSource !== 'novita' || reqMediaType !== novitaMediaType) return;
 
       for (const extra of extraResults) {
-        if (!extra || !extra.data) continue;
-        if (extra.page > maxFetchedPage) maxFetchedPage = extra.page;
-        hasMoreNext = Boolean(extra.data.has_more);
+        if (!extra || !extra.data) break;
+        maxFetchedPage = extra.page;
         if (Array.isArray(extra.data.items) && extra.data.items.length > 0) {
           newItems = newItems.concat(extra.data.items);
         }
