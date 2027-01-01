@@ -2134,6 +2134,13 @@ body.mode-discover .unified-categories-row {
   color: #ffffff;
   box-shadow: 0 1px 4px rgba(17, 94, 99, 0.25);
 }
+.novita-preset-pill.is-favorites .fav-pill-star {
+  color: #d98218;
+  margin-right: 2px;
+}
+.novita-preset-pill.is-favorites.active .fav-pill-star {
+  color: #ffd685;
+}
 .novita-bar-divider {
   width: 1px;
   height: 24px;
@@ -2910,6 +2917,47 @@ body.novita-modal-open {
   color: var(--ink-teal-dark);
   width: 100%;
   word-break: break-word;
+}
+.fav-star-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: -0.14em;
+  padding: 1px 3px;
+  margin: 0;
+  border: none;
+  background: transparent;
+  border-radius: 6px;
+  line-height: 1;
+  cursor: pointer;
+  color: rgba(14, 77, 82, 0.42);
+  transition: color 0.14s ease, background 0.14s ease, transform 0.12s ease, opacity 0.14s ease;
+}
+.fav-star-btn svg {
+  width: 17px;
+  height: 17px;
+  display: block;
+}
+.modal-title .fav-star-btn svg {
+  width: 21px;
+  height: 21px;
+}
+.fav-star-btn:hover:not(:disabled) {
+  color: #c47d14;
+  background: rgba(217, 130, 24, 0.11);
+}
+.fav-star-btn.is-active {
+  color: #d98218;
+}
+.fav-star-btn.is-active:hover:not(:disabled) {
+  color: #b8680c;
+  background: rgba(217, 130, 24, 0.14);
+}
+.fav-star-btn.is-pending,
+.fav-star-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+  pointer-events: none;
 }
 .novita-card-actions {
   display: flex;

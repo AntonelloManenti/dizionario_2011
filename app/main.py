@@ -35,6 +35,11 @@ from app.db import (
     update_film,
 )
 from app.exporter import generate_export_bytes
+from app.favorites import (
+    get_favorites_counts,
+    load_favorites,
+    toggle_favorite,
+)
 from app.imdb_datasets import (
     IMDB_ATTRIBUTION,
     ImdbSyncCancelledError,
@@ -121,9 +126,15 @@ def _check_free_disk_space(min_gb: float = 1.2) -> tuple[bool, float]:
 class AppContext:
     """Shared runtime state for the local desktop server."""
 
-    def __init__(self, db_path: Path, settings_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        settings_path: Path | None = None,
+        favorites_path: Path | None = None,
+    ) -> None:
         self.db_path = db_path
         self.settings_path = settings_path
+        self.favorites_path = favorites_path
         self.install_jobs: dict[str, dict[str, Any]] = {}
         self.install_cancel_events: dict[str, threading.Event] = {}
         self.pending_exit_installer: Path | None = None
@@ -288,6 +299,11 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/settings":
                 self._send_json({"settings": load_settings(ctx.settings_path)})
+                return
+
+            if path == "/api/favorites":
+                favs = load_favorites(ctx.favorites_path)
+                self._send_json({"ok": True, "favorites": favs, "counts": get_favorites_counts(favs)})
                 return
 
             if path == "/api/imdb/status":
@@ -835,6 +851,21 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     merged.update(data)
                 saved = save_settings(merged, ctx.settings_path)
                 self._send_json({"ok": True, "settings": saved})
+                return
+
+            if path == "/api/favorites/toggle":
+                try:
+                    res = toggle_favorite(
+                        data.get("media_type"),
+                        data.get("tmdb_id"),
+                        data.get("item") if isinstance(data.get("item"), dict) else None,
+                        favorites_path=ctx.favorites_path,
+                    )
+                    self._send_json(res, 200)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, 400)
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, 500)
                 return
 
             if path == "/api/update":
