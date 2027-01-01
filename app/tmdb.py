@@ -1401,11 +1401,12 @@ def search_tmdb_tv(query: str, api_key: str, filters: dict[str, Any] | None = No
     except Exception:
         return {"groups": [], "error": "Impossibile contattare TMDB. Verifica la connessione internet e riprova."}
 
-    raw_shows = list(tv_res.get("results") or [])[:15]
+    raw_shows_all = list(tv_res.get("results") or [])
     raw_people = (person_res.get("results") or [])[:3]
 
     person_show_stubs: list[dict[str, Any]] = []
     seen_person_sids: set[int] = set()
+    crew_sids: set[int] = set()
     if raw_people:
         with ThreadPoolExecutor(max_workers=3) as pool:
             credit_futures = [
@@ -1418,16 +1419,37 @@ def search_tmdb_tv(query: str, api_key: str, filters: dict[str, Any] | None = No
                     cdata = fut.result()
                 except Exception:
                     continue
-                for s in (cdata.get("crew") or []) + (cdata.get("cast") or []):
+                for s in (cdata.get("crew") or []):
+                    sid = s.get("id")
+                    if sid:
+                        crew_sids.add(int(sid))
+                        if sid not in seen_person_sids:
+                            seen_person_sids.add(sid)
+                            person_show_stubs.append(s)
+                for s in (cdata.get("cast") or []):
                     sid = s.get("id")
                     if sid and sid not in seen_person_sids:
                         seen_person_sids.add(sid)
                         person_show_stubs.append(s)
-        person_show_stubs.sort(
-            key=lambda s: (float(s.get("popularity") or 0), int(s.get("vote_count") or 0)),
-            reverse=True,
-        )
-        person_show_stubs = person_show_stubs[:15]
+
+    has_pre_filters = any(
+        str(flt.get(k) or "").strip()
+        for k in ("year_min", "year_max", "genre", "vote_min")
+    )
+    if has_pre_filters:
+        raw_shows_all = [s for s in raw_shows_all if _stub_matches_pre_filters(s, flt, is_tv=True)]
+        person_show_stubs = [s for s in person_show_stubs if _stub_matches_pre_filters(s, flt, is_tv=True)]
+
+    raw_shows = raw_shows_all[:15]
+    person_show_stubs.sort(
+        key=lambda s: (
+            1 if (s.get("id") and int(s["id"]) in crew_sids) else 0,
+            float(s.get("popularity") or 0),
+            int(s.get("vote_count") or 0),
+        ),
+        reverse=True,
+    )
+    person_show_stubs = person_show_stubs[:15]
 
     all_stubs: dict[int, dict[str, Any]] = {}
     for s in raw_shows + person_show_stubs:
@@ -2315,6 +2337,40 @@ def _discover_tmdb(query: str, api_key: str, filters: dict[str, Any]) -> dict[st
     }
 
 
+def _stub_matches_pre_filters(stub: dict[str, Any], filters: dict[str, Any], *, is_tv: bool = False) -> bool:
+    """Fast pre-filter on raw TMDB search/credit stubs before slicing to top-N.
+
+    Only rejects a stub when the corresponding field is present on the stub;
+    missing fields are deferred to `_matches_tmdb_filters` after detail enrichment.
+    """
+    date_key = "first_air_date" if is_tv else "release_date"
+    ymin = str(filters.get("year_min") or "").strip()
+    ymax = str(filters.get("year_max") or "").strip()
+    if (ymin.isdigit() or ymax.isdigit()) and (date_key in stub):
+        raw_date = str(stub.get(date_key) or "").strip()
+        year_int = int(raw_date[:4]) if len(raw_date) >= 4 and raw_date[:4].isdigit() else None
+        if ymin.isdigit() and (year_int is None or year_int < int(ymin)):
+            return False
+        if ymax.isdigit() and (year_int is None or year_int > int(ymax)):
+            return False
+
+    genre = str(filters.get("genre") or "").strip()
+    if genre.isdigit() and ("genre_ids" in stub):
+        if int(genre) not in (stub.get("genre_ids") or []):
+            return False
+
+    vote_min = str(filters.get("vote_min") or "").strip()
+    if vote_min and ("vote_average" in stub) and stub.get("vote_average") is not None:
+        try:
+            vmin = float(vote_min)
+            if float(stub["vote_average"]) < vmin:
+                return False
+        except ValueError:
+            pass
+
+    return True
+
+
 def _matches_tmdb_filters(item: dict[str, Any], filters: dict[str, Any]) -> bool:
     """Apply advanced filters in-app on results returned by /search/movie or /search/person."""
     ymin = str(filters.get("year_min") or "").strip()
@@ -2426,11 +2482,18 @@ def search_tmdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
                 all_raw_movies.extend(more.get("results") or [])
             except Exception:
                 break
+    has_pre_filters = any(
+        str(flt.get(k) or "").strip()
+        for k in ("year_min", "year_max", "genre", "vote_min")
+    )
+    if has_pre_filters:
+        all_raw_movies = [m for m in all_raw_movies if _stub_matches_pre_filters(m, flt, is_tv=False)]
     raw_movies = all_raw_movies if export_all else (all_raw_movies[:60] if show_all else all_raw_movies[:15])
     raw_people = (person_res.get("results") or [])[:3]
 
     person_movie_stubs: list[dict[str, Any]] = []
     seen_person_mids: set[int] = set()
+    directed_mids: set[int] = set()
     total_person_movies = 0
     if raw_people:
         with ThreadPoolExecutor(max_workers=3) as pool:
@@ -2446,14 +2509,29 @@ def search_tmdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
                     continue
                 directed = [m for m in (cdata.get("crew") or []) if m.get("job") == "Director"]
                 acted = cdata.get("cast") or []
-                for m in directed + acted:
+                for m in directed:
+                    mid = m.get("id")
+                    if mid:
+                        directed_mids.add(int(mid))
+                        if mid not in seen_person_mids:
+                            seen_person_mids.add(mid)
+                            person_movie_stubs.append(m)
+                for m in acted:
                     mid = m.get("id")
                     if mid and mid not in seen_person_mids:
                         seen_person_mids.add(mid)
                         person_movie_stubs.append(m)
 
+        if has_pre_filters:
+            person_movie_stubs = [
+                m for m in person_movie_stubs if _stub_matches_pre_filters(m, flt, is_tv=False)
+            ]
         person_movie_stubs.sort(
-            key=lambda m: (float(m.get("popularity") or 0), int(m.get("vote_count") or 0)),
+            key=lambda m: (
+                1 if (m.get("id") and int(m["id"]) in directed_mids) else 0,
+                float(m.get("popularity") or 0),
+                int(m.get("vote_count") or 0),
+            ),
             reverse=True,
         )
         total_person_movies = len(person_movie_stubs)
