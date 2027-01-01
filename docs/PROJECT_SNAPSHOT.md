@@ -7,16 +7,16 @@
 <!-- SNAPSHOT_GIT_START -->
 - **Ultimo aggiornamento:** `2027-01-01 00:20 UTC`
 - **Branch attivo:** `dev`
-- **Versione:** `1.0.40-beta.2 (beta, from app/__init__.py)`
+- **Versione:** `1.0.40-beta.3 (beta, from app/__init__.py)`
 - **Stato Git (`git status --short`):**
   - `M STATO_PROGETTO.md`
-  - ` M app/ui/app.js`
+  - ` M app/__init__.py`
 - **Ultimi commit:**
+  - `dd0a584 feat: extend vertical detail modal metadata layout to discover movies`
   - `c85124b fix: scope currentItemsMap per pane and refine TV modal metadata layout`
   - `3d118a3 chore(release): bump version to 1.0.40-beta.2`
   - `c982a7d fix: limit vertical modal metadata layout to TV series in discover mode`
   - `9bcc153 feat: align detail modal metadata layout and season/episode pills with list cards`
-  - `debde28 fix: remove redundant TMDB footer button and hide empty footer in discover modal`
 - **Ultimi tag:** `v1.0.40-beta.2`, `v1.0.40-beta.1`, `v1.0.39`, `v1.0.39-beta.1`, `v1.0.38`
 <!-- SNAPSHOT_GIT_END -->
 
