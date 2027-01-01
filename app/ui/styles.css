@@ -129,14 +129,6 @@ body.is-beta {
   border-color: var(--ink-teal);
 }
 
-#advToggle.is-active {
-  background: var(--ink-teal-soft);
-  border-color: var(--ink-teal);
-  color: var(--ink-teal-dark);
-  font-weight: 700;
-  box-shadow: inset 0 1px 2px rgba(17, 94, 99, 0.16);
-}
-
 .btn-streaming {
   display: inline-flex;
   align-items: center;
@@ -717,14 +709,33 @@ body.is-beta {
 .adv-toggle-row {
   margin-top: 14px;
   display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.media-toggle-row {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.search-filters-row {
+  display: flex;
+  flex-wrap: wrap;
   justify-content: center;
   align-items: center;
   gap: 10px;
-  flex-wrap: wrap;
+}
+
+body.mode-discover .search-filters-row {
+  display: none;
 }
 
 .source-toggle {
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
   background: rgba(253, 248, 235, 0.88);
   border: 1.5px solid var(--ink-teal-border);
@@ -1872,10 +1883,6 @@ mark.search-highlight {
 }
 
 /* Modalità "Tutte le fonti" — badge sorgenti, filtri rigorosi, schede unificate */
-.source-toggle {
-  flex-wrap: wrap;
-  justify-content: center;
-}
 .source-btn:disabled {
   opacity: 0.42;
   cursor: not-allowed;

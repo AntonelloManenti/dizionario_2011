@@ -1403,6 +1403,7 @@ function syncSourceButtonsAndFilters() {
   const modeDiscoverBtn = document.getElementById('modeDiscoverBtn');
   const searchBarRowEl = document.getElementById('searchBarRow');
   const searchFormEl = document.getElementById('searchForm');
+  const searchFiltersRowEl = document.getElementById('searchFiltersRow');
   const searchSourcesToggleEl = document.getElementById('searchSourcesToggle');
   const isDiscover = appMode === 'discover';
   document.body.classList.toggle('mode-discover', isDiscover);
@@ -1422,6 +1423,9 @@ function syncSourceButtonsAndFilters() {
   }
   if (searchFormEl) {
     searchFormEl.style.display = isDiscover ? 'none' : '';
+  }
+  if (searchFiltersRowEl) {
+    searchFiltersRowEl.style.display = isDiscover ? 'none' : '';
   }
   if (searchSourcesToggleEl) {
     searchSourcesToggleEl.style.display = isDiscover ? 'none' : '';
