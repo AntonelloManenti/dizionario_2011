@@ -111,6 +111,16 @@ let appSettings = {
     ilgeniodellostreaming_cam: true,
     altadefinizione01: true,
   },
+  streaming_anime_fallback_domains: {},
+  streaming_anime_domain_order: ['streamingcommunity', 'animeunity', 'animesaturn', 'animeforce', 'animeworld'],
+  streaming_anime_enabled_domains: {
+    streamingcommunity: true,
+    animeunity: true,
+    animesaturn: true,
+    animeforce: true,
+    animeworld: true,
+  },
+  streaming_anime_custom_sources: [],
   streaming_archive_enabled: true,
   streaming_arte_enabled: false,
   streaming_youtube_enabled: false,
@@ -982,6 +992,28 @@ function renderStreamingSkippedLineHtml(items) {
   return `<div class="streaming-skipped-line"><strong>Scartati:</strong> ${summary}</div>`;
 }
 
+function resolveItemMediaType(item, itemKey = '') {
+  const f = item || {};
+  const direct = String(f.media_type || '').trim().toLowerCase();
+  if (direct === 'anime' || direct === 'tv' || direct === 'movie') {
+    return direct;
+  }
+  const key = String(itemKey || '').trim().toLowerCase();
+  if (key.startsWith('novita_anime_') || key.startsWith('rec_anime_') || key.startsWith('creator_anime_')) {
+    return 'anime';
+  }
+  if (key.startsWith('novita_tv_') || key.startsWith('rec_tv_') || key.startsWith('creator_tv_')) {
+    return 'tv';
+  }
+  if (key.startsWith('novita_movie_') || key.startsWith('rec_movie_') || key.startsWith('creator_movie_')) {
+    return 'movie';
+  }
+  if (typeof appMode === 'string' && appMode === 'discover') {
+    return normalizeMediaType(typeof novitaMediaType === 'string' ? novitaMediaType : 'movie');
+  }
+  return normalizeMediaType(typeof mediaType === 'string' ? mediaType : 'movie');
+}
+
 window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
   if (ev) ev.stopPropagation();
   const f = currentItemsMap[itemKey];
@@ -997,10 +1029,25 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
     ? ' style="margin:6px 0 0;padding:6px 10px;font-size:0.78rem;flex-wrap:wrap;"'
     : '';
   const origLabel = btn ? btn.textContent : 'Vedi in streaming free';
-  const activeFreeOrder = getStreamingFreeOrder(getDynamicFallbackDomainsObject(), getStreamingFreeEnabledMap());
-  const firstActiveLabel = activeFreeOrder.length ? formatStreamSourceLabel(activeFreeOrder[0]) : 'StreamingCommunity';
+  const resolvedMediaType = resolveItemMediaType(f, itemKey);
+  const isAnime = resolvedMediaType === 'anime';
+  const sharedDomains = getDynamicFallbackDomainsObject();
+  let firstActiveLabel = 'StreamingCommunity';
+  if (isAnime) {
+    const customSources = getAnimeCustomSourcesList();
+    const activeAnimeOrder = getStreamingAnimeOrder(sharedDomains, getStreamingAnimeEnabledMap(customSources), customSources);
+    firstActiveLabel = activeAnimeOrder.length
+      ? formatStreamSourceLabel(activeAnimeOrder[0], customSources)
+      : 'StreamingCommunity';
+  } else {
+    const activeFreeOrder = getStreamingFreeOrder(sharedDomains, getStreamingFreeEnabledMap());
+    firstActiveLabel = activeFreeOrder.length ? formatStreamSourceLabel(activeFreeOrder[0]) : 'StreamingCommunity';
+  }
+  const initialSearchMsg = isAnime
+    ? `Controllo fonti anime (${firstActiveLabel})...`
+    : `Controllo ${firstActiveLabel}...`;
   const setSearching = (msg) => {
-    const label = msg || `Controllo ${firstActiveLabel}...`;
+    const label = msg || initialSearchMsg;
     if (btn && btn.isConnected) {
       btn.disabled = true;
       btn.textContent = label;
@@ -1010,13 +1057,13 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
       slot.innerHTML = `<div class="streaming-status-box is-loading"${compactStyle}><span>${escHtml(label)}</span></div>`;
     }
   };
-  setSearching(`Controllo ${firstActiveLabel}...`);
+  setSearching(initialSearchMsg);
 
   try {
     const resp = await fetch(API_ENDPOINTS.streamingOpen || '/api/streaming/open', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...normalizzaDatiStreaming(f, f.media_type || (typeof mediaType === 'string' ? mediaType : 'movie')), stream: true }),
+      body: JSON.stringify({ ...normalizzaDatiStreaming(f, resolvedMediaType), stream: true }),
     });
     const contentType = String(resp.headers.get('content-type') || '').toLowerCase();
     let res = null;
@@ -1039,12 +1086,22 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
             if (!isCard && activeKey !== itemKey) return;
             if (!slot.isConnected) return;
             if (payload.event === 'trying') {
-              const rawMsg = String(payload.message || '').trim();
-              const checkMsg = rawMsg || `Controllo ${payload.source_name || 'streaming'}...`;
-              setSearching(checkMsg);
+              if (isAnime) {
+                if (payload.source_id === 'refresh') {
+                  setSearching(String(payload.message || 'Aggiorno elenco domini (JSON)...').trim());
+                } else {
+                  setSearching(initialSearchMsg);
+                }
+              } else {
+                const rawMsg = String(payload.message || '').trim();
+                const checkMsg = rawMsg || `Controllo ${payload.source_name || 'streaming'}...`;
+                setSearching(checkMsg);
+              }
             } else if (payload.event === 'done' && payload.result) {
               res = payload.result;
             }
+            // Note: ignore 'checked' events for winner display so parallel anime checks
+            // never flash a provisional winner before the ordered 'done' result.
           } catch {
             // ignore malformed line
           }
@@ -1079,6 +1136,48 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
     const failedList = (Array.isArray(res.skipped) && res.skipped.length)
       ? res.skipped
       : (Array.isArray(res.attempts) ? res.attempts.filter((a) => a && !a.ok) : []);
+
+    if (isAnime) {
+      if (res.ok && targetUrl) {
+        const siteLabel = res.source_name || 'Fonte anime';
+        const matchLabel = res.match_mode === 'direct'
+          ? 'link diretto al titolo'
+          : 'pagina risultati';
+        const skippedHtml = renderStreamingSkippedLineHtml(failedList);
+        slot.innerHTML = `
+          <div class="streaming-status-box is-found"${compactStyle}>
+            <div class="streaming-status-content">
+              <div><strong>Aperto su ${escHtml(siteLabel)}</strong> <span class="streaming-match-mode">(${escHtml(matchLabel)})</span></div>
+              ${skippedHtml}
+            </div>
+          </div>
+        `;
+        return;
+      }
+      const orderedAttempts = (Array.isArray(res.attempts) && res.attempts.length)
+        ? res.attempts
+        : failedList;
+      const titleLine = res.status === 'not_found'
+        ? 'Titolo non trovato sulle fonti anime abilitate'
+        : 'Fonti streaming anime al momento non raggiungibili';
+      const reportHtml = orderedAttempts.length
+        ? renderStreamingAttemptsHtml(orderedAttempts, 'Fonti provate')
+        : `<div class="streaming-attempts-box">${escHtml(res.message || 'Nessuna fonte anime abilitata.')}</div>`;
+      const dnsHintHtml = res.dns_hint === true
+        ? '<div class="streaming-dns-hint">Suggerimento: in presenza di errori di rete, timeout o blocchi DNS prova a impostare i DNS <strong>1.1.1.1</strong> / <strong>8.8.8.8</strong>.</div>'
+        : '';
+      slot.innerHTML = `
+        <div class="streaming-status-box is-offline"${compactStyle}>
+          <div class="streaming-status-content">
+            <div><strong>${escHtml(titleLine)}</strong></div>
+            ${reportHtml}
+            ${dnsHintHtml}
+          </div>
+        </div>
+      `;
+      return;
+    }
+
     if (res.ok && targetUrl) {
       const siteLabel = res.source_name || 'StreamingCommunity';
       const skippedHtml = renderStreamingSkippedLineHtml(failedList);
@@ -1106,10 +1205,13 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
   } catch {
     if (!isCard && activeKey !== itemKey) return;
     if (!slot.isConnected) return;
+    const errTitle = isAnime
+      ? 'Fonti streaming anime al momento non raggiungibili'
+      : 'Servizi streaming free al momento non raggiungibili';
     slot.innerHTML = `
       <div class="streaming-status-box is-offline"${compactStyle}>
         <div class="streaming-status-content">
-          <div><strong>Servizi streaming free al momento non raggiungibili</strong></div>
+          <div><strong>${escHtml(errTitle)}</strong></div>
           <div class="streaming-attempts-box">Errore di rete durante la verifica</div>
         </div>
       </div>
@@ -6311,6 +6413,7 @@ function renderModalView(itemKey) {
         currentItemsMap[itemKey] = {
           ...f,
           ...det,
+          media_type: f.media_type || det.media_type || 'tv',
           source: f.source,
           sources: f.sources,
           ratings: f.ratings,
@@ -6459,7 +6562,12 @@ function renderModalView(itemKey) {
             tmdbTvDetailsCache.set(tvIdStr, d.film);
             if (d.film.stagioni) updateTvSeasonsBadges(tvIdStr, d.film.stagioni);
             if (activeKey !== itemKey) return;
-            currentItemsMap[itemKey] = { ...f, ...d.film, _tvDetailsLoaded: true };
+            currentItemsMap[itemKey] = {
+              ...f,
+              ...d.film,
+              media_type: f.media_type || d.film.media_type || 'tv',
+              _tvDetailsLoaded: true,
+            };
             renderModalView(itemKey);
           })
           .catch(() => {});
@@ -6469,7 +6577,12 @@ function renderModalView(itemKey) {
           .then(r => r.json())
           .then(d => {
             if (!d || !d.ok || !d.film || activeKey !== itemKey) return;
-            currentItemsMap[itemKey] = { ...f, ...d.film, _movieDetailsLoaded: true };
+            currentItemsMap[itemKey] = {
+              ...f,
+              ...d.film,
+              media_type: f.media_type || d.film.media_type || 'movie',
+              _movieDetailsLoaded: true,
+            };
             renderModalView(itemKey);
           })
           .catch(() => {});
@@ -7052,6 +7165,13 @@ const DEFAULT_ACTIVE_FREE_KEYS = [
   'ilgeniodellostreaming_cam',
   'altadefinizione01',
 ];
+const DEFAULT_ACTIVE_ANIME_KEYS = [
+  'streamingcommunity',
+  'animeunity',
+  'animesaturn',
+  'animeforce',
+  'animeworld',
+];
 const KNOWN_STREAMING_LABELS = {
   streamingcommunity: 'StreamingCommunity',
   cineblog001: 'Cineblog01',
@@ -7068,12 +7188,24 @@ const KNOWN_STREAMING_LABELS = {
   italiastreaming: 'ItaliaStreaming',
   filmpolo: 'FilmPolo',
   toonitalia: 'ToonItalia',
+  animeunity: 'AnimeUnity',
   animesaturn: 'AnimeSaturn',
+  animeforce: 'AnimeForce',
+  animeworld: 'AnimeWorld',
+  aniplay: 'AniPlay',
+  dreamsub: 'DreamSub',
+  cb01anime: 'CB01 Anime',
+  animealtadefinizione: 'AnimeAltaDefinizione',
 };
 
-function formatStreamSourceLabel(key) {
+function formatStreamSourceLabel(key, customSources = null) {
   const k = String(key || '').trim();
   const low = k.toLowerCase();
+  const customs = Array.isArray(customSources)
+    ? customSources
+    : (Array.isArray(appSettings.streaming_anime_custom_sources) ? appSettings.streaming_anime_custom_sources : []);
+  const customHit = customs.find(c => c && String(c.id || '').trim().toLowerCase() === low);
+  if (customHit && customHit.name) return String(customHit.name).trim();
   if (KNOWN_STREAMING_LABELS[low]) return KNOWN_STREAMING_LABELS[low];
   return k.replace(/[_-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 }
@@ -7225,7 +7357,7 @@ function renderAdvancedDomainRowsHtml(domains, enabledMap, hubUrl) {
         <input type="checkbox" class="cfg-stream-dom-toggle" data-key="streamingcommunity" ${scChecked ? 'checked' : ''} onchange="syncSimplifiedStreamingFromAdvanced()" />
         <span>StreamingCommunity</span>
       </label>
-      <input id="cfgStreamHubUrl" type="url" value="${escHtml(hubUrl || DEFAULT_STREAMING_HUB_URL)}" placeholder="${escHtml(DEFAULT_STREAMING_HUB_URL)}" style="flex:1;min-width:180px;padding:5px 9px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.8rem;background:#ffffff;color:var(--ink-teal-dark);" />
+      <input id="cfgStreamHubUrl" type="url" value="${escHtml(hubUrl || DEFAULT_STREAMING_HUB_URL)}" placeholder="${escHtml(DEFAULT_STREAMING_HUB_URL)}" oninput="syncSharedHubUrlInputs('free')" style="flex:1;min-width:180px;padding:5px 9px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.8rem;background:#ffffff;color:var(--ink-teal-dark);" />
     </div>
   `);
 
@@ -7298,6 +7430,350 @@ window.syncSimplifiedStreamingFromAdvanced = function() {
     }
   }
   activeListEl.innerHTML = renderSimplifiedActiveStreamingHtml(nextOrder);
+};
+
+function getAnimeCustomSourcesList() {
+  const raw = Array.isArray(appSettings.streaming_anime_custom_sources)
+    ? appSettings.streaming_anime_custom_sources
+    : [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const id = String(item.id || '').trim();
+    const url = String(item.url || '').trim();
+    if (!id || !url || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      name: String(item.name || '').trim() || id,
+      url,
+      search_path: String(item.search_path || '').trim(),
+    });
+  }
+  return out;
+}
+
+function getAnimeFallbackOverridesObject() {
+  const raw = (appSettings.streaming_anime_fallback_domains && typeof appSettings.streaming_anime_fallback_domains === 'object')
+    ? appSettings.streaming_anime_fallback_domains
+    : {};
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const key = String(k || '').trim();
+    const val = String(v || '').trim();
+    if (!key || !val || isExcludedFreeJsonKey(key)) continue;
+    out[key] = val;
+  }
+  return out;
+}
+
+function getStreamingAnimeEnabledMap(customSources = null) {
+  const raw = (appSettings.streaming_anime_enabled_domains && typeof appSettings.streaming_anime_enabled_domains === 'object')
+    ? appSettings.streaming_anime_enabled_domains
+    : {};
+  const customs = Array.isArray(customSources) ? customSources : getAnimeCustomSourcesList();
+  const customIds = new Set(customs.map(c => c.id));
+  const hasSaved = Object.keys(raw).length > 0;
+  const out = {};
+  if (hasSaved) {
+    for (const [k, v] of Object.entries(raw)) {
+      const key = String(k || '').trim();
+      if (!key) continue;
+      if (key !== 'streamingcommunity' && !customIds.has(key) && isExcludedFreeJsonKey(key)) continue;
+      out[key] = v === true;
+    }
+    return out;
+  }
+  for (const k of DEFAULT_ACTIVE_ANIME_KEYS) {
+    out[k] = true;
+  }
+  return out;
+}
+
+function getStreamingAnimeOrder(domains, enabledMap, customSources = null) {
+  const rawOrder = Array.isArray(appSettings.streaming_anime_domain_order) ? appSettings.streaming_anime_domain_order : [];
+  const customs = Array.isArray(customSources) ? customSources : getAnimeCustomSourcesList();
+  const customIds = new Set(customs.map(c => c.id));
+  const enabled = enabledMap || getStreamingAnimeEnabledMap(customs);
+  const ordered = [];
+  const seen = new Set();
+
+  const isAllowed = (k) => k === 'streamingcommunity' || customIds.has(k) || !isExcludedFreeJsonKey(k);
+
+  for (const rawK of rawOrder) {
+    const k = String(rawK || '').trim();
+    if (!k || seen.has(k) || !isAllowed(k)) continue;
+    if (enabled[k] === true) {
+      ordered.push(k);
+      seen.add(k);
+    }
+  }
+  for (const k of DEFAULT_ACTIVE_ANIME_KEYS) {
+    if (enabled[k] === true && !seen.has(k)) {
+      ordered.push(k);
+      seen.add(k);
+    }
+  }
+  for (const k of Object.keys(enabled)) {
+    if (enabled[k] === true && !seen.has(k) && isAllowed(k)) {
+      ordered.push(k);
+      seen.add(k);
+    }
+  }
+  return ordered;
+}
+
+function renderSimplifiedActiveAnimeStreamingHtml(activeOrder, customSources = null) {
+  const list = Array.isArray(activeOrder) ? activeOrder : [];
+  const customs = Array.isArray(customSources) ? customSources : getAnimeCustomSourcesList();
+  if (!list.length) {
+    return `<div style="font-size:0.8rem;color:#64748b;">Nessuna fonte streaming anime attiva. Apri <strong>Opzioni avanzate</strong> per attivarne almeno una.</div>`;
+  }
+  return list.map((key, idx) => {
+    const label = formatStreamSourceLabel(key, customs);
+    const isFirst = idx === 0;
+    const isLast = idx === list.length - 1;
+    return `
+      <div class="streaming-active-item" data-anime-stream-key="${escHtml(key)}">
+        <span class="streaming-rank-pill">#${idx + 1}</span>
+        <span style="flex:1;font-size:0.85rem;font-weight:700;color:var(--ink-teal-dark);">${escHtml(label)}</span>
+        <span class="streaming-move-btns">
+          <button type="button" class="btn-move-order" title="Sposta su" ${isFirst ? 'disabled' : ''} onclick="moveActiveAnimeStreamingService('${escHtml(key)}', -1)">↑</button>
+          <button type="button" class="btn-move-order" title="Sposta giù" ${isLast ? 'disabled' : ''} onclick="moveActiveAnimeStreamingService('${escHtml(key)}', 1)">↓</button>
+        </span>
+      </div>
+    `;
+  }).join('');
+}
+
+function renderAnimeCustomRowHtml(src, isChecked) {
+  const searchBadge = src.search_path
+    ? `<span class="streaming-custom-badge" title="Percorso ricerca">${escHtml(src.search_path)}</span>`
+    : '';
+  return `
+    <div class="streaming-domain-item streaming-custom-anime-item" data-anime-stream-key="${escHtml(src.id)}" data-custom-anime="1" data-custom-name="${escHtml(src.name)}" data-custom-search="${escHtml(src.search_path || '')}">
+      <label style="display:flex;align-items:center;gap:6px;min-width:165px;font-size:0.82rem;font-weight:600;color:var(--ink-teal-dark);cursor:pointer;">
+        <input type="checkbox" class="cfg-anime-dom-toggle" data-key="${escHtml(src.id)}" ${isChecked ? 'checked' : ''} onchange="syncSimplifiedAnimeStreamingFromAdvanced()" />
+        <span>${escHtml(src.name)}</span>
+        <span class="streaming-custom-badge">Custom</span>
+      </label>
+      <input type="url" class="cfg-anime-dom-url" data-key="${escHtml(src.id)}" value="${escHtml(src.url)}" placeholder="https://..." style="flex:1;min-width:160px;padding:5px 9px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.8rem;background:#ffffff;color:var(--ink-teal-dark);" />
+      ${searchBadge}
+      <button type="button" class="btn-remove-custom-source" title="Rimuovi fonte custom" onclick="removeAnimeCustomSource('${escHtml(src.id)}')">✕</button>
+    </div>
+  `;
+}
+
+function renderAdvancedAnimeDomainRowsHtml(sharedDomains, animeOverrides, enabledMap, hubUrl, customSources = null) {
+  const scChecked = enabledMap.streamingcommunity === true;
+  const rows = [];
+  const customs = Array.isArray(customSources) ? customSources : getAnimeCustomSourcesList();
+  const overrides = (animeOverrides && typeof animeOverrides === 'object') ? animeOverrides : {};
+  const shared = (sharedDomains && typeof sharedDomains === 'object') ? sharedDomains : {};
+
+  rows.push(`
+    <div class="streaming-domain-item" data-anime-stream-key="streamingcommunity">
+      <label style="display:flex;align-items:center;gap:6px;min-width:165px;font-size:0.82rem;font-weight:700;color:var(--ink-teal-dark);cursor:pointer;">
+        <input type="checkbox" class="cfg-anime-dom-toggle" data-key="streamingcommunity" ${scChecked ? 'checked' : ''} onchange="syncSimplifiedAnimeStreamingFromAdvanced()" />
+        <span>StreamingCommunity</span>
+      </label>
+      <input id="cfgStreamAnimeHubUrl" type="url" value="${escHtml(hubUrl || DEFAULT_STREAMING_HUB_URL)}" placeholder="${escHtml(DEFAULT_STREAMING_HUB_URL)}" oninput="syncSharedHubUrlInputs('anime')" style="flex:1;min-width:180px;padding:5px 9px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.8rem;background:#ffffff;color:var(--ink-teal-dark);" />
+    </div>
+  `);
+
+  const mergedDomains = {};
+  for (const defKey of DEFAULT_ACTIVE_ANIME_KEYS) {
+    if (defKey !== 'streamingcommunity') {
+      mergedDomains[defKey] = String(overrides[defKey] || shared[defKey] || '').trim();
+    }
+  }
+  for (const [k, v] of Object.entries(shared)) {
+    const key = String(k || '').trim();
+    const val = String(v || '').trim();
+    if (!key || isExcludedFreeJsonKey(key) || !val) continue;
+    if (!Object.prototype.hasOwnProperty.call(mergedDomains, key)) {
+      mergedDomains[key] = String(overrides[key] || val).trim();
+    }
+  }
+  for (const [k, v] of Object.entries(overrides)) {
+    const key = String(k || '').trim();
+    const val = String(v || '').trim();
+    if (!key || isExcludedFreeJsonKey(key) || !val) continue;
+    mergedDomains[key] = val;
+  }
+
+  for (const [key, urlVal] of Object.entries(mergedDomains)) {
+    const isChecked = enabledMap[key] === true;
+    const label = formatStreamSourceLabel(key, customs);
+    rows.push(`
+      <div class="streaming-domain-item" data-anime-stream-key="${escHtml(key)}">
+        <label style="display:flex;align-items:center;gap:6px;min-width:165px;font-size:0.82rem;font-weight:600;color:var(--ink-teal-dark);cursor:pointer;">
+          <input type="checkbox" class="cfg-anime-dom-toggle" data-key="${escHtml(key)}" ${isChecked ? 'checked' : ''} onchange="syncSimplifiedAnimeStreamingFromAdvanced()" />
+          <span>${escHtml(label)}</span>
+        </label>
+        <input type="url" class="cfg-anime-dom-url" data-key="${escHtml(key)}" value="${escHtml(urlVal)}" placeholder="Scaricato automaticamente dal JSON" style="flex:1;min-width:180px;padding:5px 9px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.8rem;background:#ffffff;color:var(--ink-teal-dark);" />
+      </div>
+    `);
+  }
+
+  for (const src of customs) {
+    const isChecked = enabledMap[src.id] === true;
+    rows.push(renderAnimeCustomRowHtml(src, isChecked));
+  }
+
+  return rows.join('');
+}
+
+window.syncSharedHubUrlInputs = function(source) {
+  const freeEl = document.getElementById('cfgStreamHubUrl');
+  const animeEl = document.getElementById('cfgStreamAnimeHubUrl');
+  if (source === 'anime' && animeEl && freeEl) {
+    freeEl.value = animeEl.value;
+  } else if (source === 'free' && freeEl && animeEl) {
+    animeEl.value = freeEl.value;
+  }
+};
+
+function readCurrentUiAnimeCustomSources() {
+  const out = [];
+  document.querySelectorAll('#cfgStreamAnimeDynamicList .streaming-custom-anime-item').forEach(row => {
+    const id = String(row.getAttribute('data-anime-stream-key') || '').trim();
+    const name = String(row.getAttribute('data-custom-name') || '').trim();
+    const searchPath = String(row.getAttribute('data-custom-search') || '').trim();
+    const urlInp = row.querySelector('.cfg-anime-dom-url');
+    const url = (urlInp ? urlInp.value : '').trim();
+    if (id && url) {
+      out.push({ id, name: name || id, url, search_path: searchPath });
+    }
+  });
+  return out;
+}
+
+window.moveActiveAnimeStreamingService = function(key, delta) {
+  const listEl = document.getElementById('cfgStreamAnimeActiveList');
+  if (!listEl) return;
+  const keys = Array.from(listEl.querySelectorAll('.streaming-active-item'))
+    .map(r => String(r.getAttribute('data-anime-stream-key') || '').trim())
+    .filter(Boolean);
+  const idx = keys.indexOf(key);
+  if (idx < 0) return;
+  const targetIdx = idx + delta;
+  if (targetIdx < 0 || targetIdx >= keys.length) return;
+  const [moved] = keys.splice(idx, 1);
+  keys.splice(targetIdx, 0, moved);
+  listEl.innerHTML = renderSimplifiedActiveAnimeStreamingHtml(keys, readCurrentUiAnimeCustomSources());
+};
+
+window.syncSimplifiedAnimeStreamingFromAdvanced = function() {
+  const activeListEl = document.getElementById('cfgStreamAnimeActiveList');
+  if (!activeListEl) return;
+  const currentOrder = Array.from(activeListEl.querySelectorAll('.streaming-active-item'))
+    .map(r => String(r.getAttribute('data-anime-stream-key') || '').trim())
+    .filter(Boolean);
+
+  const checkedKeys = [];
+  const checkedSet = new Set();
+  document.querySelectorAll('#cfgStreamAnimeDynamicList .cfg-anime-dom-toggle').forEach(inp => {
+    const k = String(inp.getAttribute('data-key') || '').trim();
+    if (k && inp.checked) {
+      checkedKeys.push(k);
+      checkedSet.add(k);
+    }
+  });
+
+  const nextOrder = currentOrder.filter(k => checkedSet.has(k));
+  for (const k of checkedKeys) {
+    if (!nextOrder.includes(k)) {
+      nextOrder.push(k);
+    }
+  }
+  activeListEl.innerHTML = renderSimplifiedActiveAnimeStreamingHtml(nextOrder, readCurrentUiAnimeCustomSources());
+};
+
+window.addAnimeCustomSource = function() {
+  const nameEl = document.getElementById('cfgAnimeCustomName');
+  const urlEl = document.getElementById('cfgAnimeCustomUrl');
+  const searchEl = document.getElementById('cfgAnimeCustomSearchPath');
+  const errEl = document.getElementById('cfgAnimeCustomErr');
+  const listEl = document.getElementById('cfgStreamAnimeDynamicList');
+  if (!urlEl || !listEl) return;
+
+  const setErr = (msg) => {
+    if (errEl) errEl.textContent = msg || '';
+  };
+  setErr('');
+
+  const rawUrl = (urlEl.value || '').trim();
+  const rawName = (nameEl ? nameEl.value : '').trim();
+  const rawSearch = (searchEl ? searchEl.value : '').trim();
+  if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) {
+    setErr('Inserisci un URL valido che inizi con http:// o https://.');
+    return;
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    setErr('URL non valido.');
+    return;
+  }
+  if (/streaming-community\.meme$/i.test(parsed.hostname)) {
+    setErr('StreamingCommunity è già gestito tramite il ponte .meme.');
+    return;
+  }
+  if (rawSearch && !rawSearch.includes('{q}')) {
+    setErr('Il percorso di ricerca opzionale deve contenere {q} (es. ?s={q}).');
+    return;
+  }
+
+  const cleanUrl = `${parsed.protocol}//${parsed.host}${parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '')}`;
+  const displayName = rawName || parsed.hostname.replace(/^www\./i, '');
+  const slug = displayName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 24) || 'site';
+  const existingKeys = new Set(
+    Array.from(listEl.querySelectorAll('.streaming-domain-item'))
+      .map(r => String(r.getAttribute('data-anime-stream-key') || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  let safeId = `custom_anime_${slug}`;
+  let suffix = 2;
+  while (existingKeys.has(safeId)) {
+    safeId = `custom_anime_${slug}_${suffix++}`;
+  }
+
+  const newSrc = { id: safeId, name: displayName, url: cleanUrl, search_path: rawSearch };
+  listEl.insertAdjacentHTML('beforeend', renderAnimeCustomRowHtml(newSrc, true));
+  if (nameEl) nameEl.value = '';
+  urlEl.value = '';
+  if (searchEl) searchEl.value = '';
+  window.syncSimplifiedAnimeStreamingFromAdvanced();
+};
+
+window.removeAnimeCustomSource = function(id) {
+  const safeId = String(id || '').trim();
+  if (!safeId) return;
+  const listEl = document.getElementById('cfgStreamAnimeDynamicList');
+  if (listEl) {
+    listEl.querySelectorAll('.streaming-custom-anime-item').forEach(row => {
+      if (String(row.getAttribute('data-anime-stream-key') || '').trim() === safeId) {
+        row.remove();
+      }
+    });
+  }
+  if (Array.isArray(appSettings.streaming_anime_custom_sources)) {
+    appSettings.streaming_anime_custom_sources = appSettings.streaming_anime_custom_sources.filter(
+      c => c && String(c.id || '').trim() !== safeId
+    );
+  }
+  if (Array.isArray(appSettings.streaming_anime_domain_order)) {
+    appSettings.streaming_anime_domain_order = appSettings.streaming_anime_domain_order.filter(
+      k => String(k || '').trim() !== safeId
+    );
+  }
+  if (appSettings.streaming_anime_enabled_domains && typeof appSettings.streaming_anime_enabled_domains === 'object') {
+    delete appSettings.streaming_anime_enabled_domains[safeId];
+  }
+  window.syncSimplifiedAnimeStreamingFromAdvanced();
 };
 
 let tmdbProvidersCatalogCache = null; // { it_providers: [], foreign_providers: [] }
@@ -7557,6 +8033,10 @@ function renderStreamingSettingsPanelHtml() {
   const domains = getDynamicFallbackDomainsObject();
   const enabledMap = getStreamingFreeEnabledMap();
   const activeOrder = getStreamingFreeOrder(domains, enabledMap);
+  const animeOverrides = getAnimeFallbackOverridesObject();
+  const animeCustomSources = getAnimeCustomSourcesList();
+  const animeEnabledMap = getStreamingAnimeEnabledMap(animeCustomSources);
+  const animeActiveOrder = getStreamingAnimeOrder(domains, animeEnabledMap, animeCustomSources);
   const freeMap = (appSettings.streaming_free_official && typeof appSettings.streaming_free_official === 'object')
     ? appSettings.streaming_free_official
     : {};
@@ -7594,7 +8074,7 @@ function renderStreamingSettingsPanelHtml() {
       <h3>Gestione streaming</h3>
 
       <div class="streaming-subsection">
-        <div class="streaming-subsection-title">Streaming free (non ufficiali)</div>
+        <div class="streaming-subsection-title">Streaming free film e serie TV (non ufficiali)</div>
         <div style="font-size:0.78rem;color:#475569;margin:0 0 8px;">
           Servizi attivi provati a scalare dal #1 in giù (riordina con ↑ / ↓):
         </div>
@@ -7605,21 +8085,11 @@ function renderStreamingSettingsPanelHtml() {
         <details id="cfgStreamAdvancedDetails" class="streaming-advanced-details">
           <summary>Opzioni avanzate</summary>
           <div class="streaming-advanced-body">
-            <div style="margin-bottom:10px;">
-              <label for="cfgStreamChannelsUrl" style="display:block;font-size:0.82rem;font-weight:700;color:var(--ink-teal-dark);margin-bottom:4px;">URL JSON remoto domini (Stream4Me)</label>
-              <input id="cfgStreamChannelsUrl" type="url" value="${escHtml(channelsUrl)}" style="width:100%;padding:7px 10px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.84rem;background:#ffffff;color:var(--ink-teal-dark);" />
-            </div>
-            <label style="display:flex;align-items:center;gap:8px;font-size:0.82rem;color:var(--ink-teal-dark);margin-bottom:10px;cursor:pointer;">
-              <input type="checkbox" id="cfgStreamFallbackEnabled" ${fallbackEnabled ? 'checked' : ''} />
-              Abilita fallback automatico sui siti del JSON remoto
-            </label>
-            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;">
-              <button type="button" class="btn-std" id="btnRefreshStreamJson" onclick="refreshStreamingJsonNow()">Aggiorna dal JSON ora</button>
-              <span id="cfgStreamJsonLastUpdated" class="streaming-json-updated">Ultimo aggiornamento: ${escHtml(channelsUpdatedLabel)}</span>
-              <button type="button" class="btn-outline-cream" style="margin-left:auto;" onclick="resetStreamingDefaults()">Ripristina predefiniti</button>
-            </div>
-            <div style="font-size:0.78rem;font-weight:700;color:var(--ink-teal-dark);margin-bottom:6px;">
-              Attiva o modifica i singoli siti (esclusi RaiPlay, YouTube, ARTE.tv e piattaforme ufficiali)
+            <div class="streaming-advanced-header">
+              <span style="font-size:0.78rem;font-weight:700;color:var(--ink-teal-dark);">
+                Attiva o modifica i singoli siti (esclusi RaiPlay, YouTube, ARTE.tv e piattaforme ufficiali)
+              </span>
+              <button type="button" class="btn-outline-cream" onclick="resetStreamingDefaults()">Ripristina predefiniti</button>
             </div>
             <div id="cfgStreamDynamicList" class="streaming-domain-list">
               ${renderAdvancedDomainRowsHtml(domains, enabledMap, hubUrl)}
@@ -7627,6 +8097,56 @@ function renderStreamingSettingsPanelHtml() {
           </div>
         </details>
       </div>
+
+      <div class="streaming-subsection">
+        <div class="streaming-subsection-title">Streaming free anime (non ufficiali)</div>
+        <div style="font-size:0.78rem;color:#475569;margin:0 0 8px;">
+          Fonti attive selezionate in ordine dal #1 in giù (riordina con ↑ / ↓):
+        </div>
+        <div id="cfgStreamAnimeActiveList" class="streaming-active-list">
+          ${renderSimplifiedActiveAnimeStreamingHtml(animeActiveOrder, animeCustomSources)}
+        </div>
+
+        <details id="cfgStreamAnimeAdvancedDetails" class="streaming-advanced-details">
+          <summary>Opzioni avanzate</summary>
+          <div class="streaming-advanced-body">
+            <div class="streaming-advanced-header">
+              <span style="font-size:0.78rem;font-weight:700;color:var(--ink-teal-dark);">
+                Attiva o modifica i singoli siti anime (incluse eventuali chiavi da <code>channels.json</code>)
+              </span>
+              <button type="button" class="btn-outline-cream" onclick="resetAnimeStreamingDefaults()">Ripristina predefiniti</button>
+            </div>
+            <div id="cfgStreamAnimeDynamicList" class="streaming-domain-list">
+              ${renderAdvancedAnimeDomainRowsHtml(domains, animeOverrides, animeEnabledMap, hubUrl, animeCustomSources)}
+            </div>
+            <div class="streaming-custom-adder">
+              <input id="cfgAnimeCustomName" type="text" placeholder="Nome fonte (es. MioAnime)" style="flex:1;min-width:120px;" />
+              <input id="cfgAnimeCustomUrl" type="url" placeholder="https://esempio.org" style="flex:1.4;min-width:160px;" />
+              <input id="cfgAnimeCustomSearchPath" type="text" placeholder="Ricerca opz. (es. ?s={q})" style="flex:1;min-width:130px;" />
+              <button type="button" class="btn-std" onclick="addAnimeCustomSource()">+ Aggiungi fonte</button>
+            </div>
+            <div id="cfgAnimeCustomErr" style="font-size:0.76rem;color:#991b1b;margin-top:4px;"></div>
+          </div>
+        </details>
+      </div>
+
+      <details id="cfgStreamSharedJsonDetails" class="streaming-advanced-details streaming-shared-json-details">
+        <summary>Sorgente domini remota condivisa (channels.json)</summary>
+        <div class="streaming-advanced-body">
+          <div style="margin-bottom:10px;">
+            <label for="cfgStreamChannelsUrl" style="display:block;font-size:0.82rem;font-weight:700;color:var(--ink-teal-dark);margin-bottom:4px;">URL JSON remoto domini (Stream4Me)</label>
+            <input id="cfgStreamChannelsUrl" type="url" value="${escHtml(channelsUrl)}" style="width:100%;padding:7px 10px;border-radius:8px;border:1px solid var(--border-mid);font-size:0.84rem;background:#ffffff;color:var(--ink-teal-dark);" />
+          </div>
+          <label style="display:flex;align-items:center;gap:8px;font-size:0.82rem;color:var(--ink-teal-dark);margin-bottom:10px;cursor:pointer;">
+            <input type="checkbox" id="cfgStreamFallbackEnabled" ${fallbackEnabled ? 'checked' : ''} />
+            Abilita fallback automatico sui siti del JSON remoto (Film, Serie TV e Anime)
+          </label>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+            <button type="button" class="btn-std" id="btnRefreshStreamJson" onclick="refreshStreamingJsonNow()">Aggiorna dal JSON ora</button>
+            <span id="cfgStreamJsonLastUpdated" class="streaming-json-updated">Ultimo aggiornamento: ${escHtml(channelsUpdatedLabel)}</span>
+          </div>
+        </div>
+      </details>
 
       <div class="streaming-subsection">
         <div class="streaming-subsection-title">Piattaforme gratuite ufficiali</div>
@@ -7723,6 +8243,39 @@ window.saveStreamingSettings = async function() {
     .map(r => String(r.getAttribute('data-stream-key') || '').trim())
     .filter(k => k && enabledDomains[k] === true);
 
+  const animeEnabledDomains = {};
+  const animeOverrides = {};
+  const animeCustomSources = [];
+  document.querySelectorAll('#cfgStreamAnimeDynamicList .streaming-domain-item').forEach(row => {
+    const key = String(row.getAttribute('data-anime-stream-key') || '').trim();
+    if (!key) return;
+    const isCustom = row.getAttribute('data-custom-anime') === '1';
+    if (!isCustom && key !== 'streamingcommunity' && isExcludedFreeJsonKey(key)) return;
+    const toggleInp = row.querySelector('.cfg-anime-dom-toggle');
+    animeEnabledDomains[key] = toggleInp ? Boolean(toggleInp.checked) : false;
+    if (isCustom) {
+      const urlInp = row.querySelector('.cfg-anime-dom-url');
+      const val = (urlInp ? urlInp.value : '').trim();
+      const name = String(row.getAttribute('data-custom-name') || '').trim() || key;
+      const searchPath = String(row.getAttribute('data-custom-search') || '').trim();
+      if (val) {
+        animeCustomSources.push({ id: key, name, url: val, search_path: searchPath });
+      }
+    } else if (key !== 'streamingcommunity') {
+      const urlInp = row.querySelector('.cfg-anime-dom-url');
+      const val = (urlInp ? urlInp.value : '').trim();
+      const sharedVal = String(domains[key] || '').trim();
+      // Save only explicit manual overrides that differ from shared channels.json
+      if (val && val !== sharedVal) {
+        animeOverrides[key] = val;
+      }
+    }
+  });
+
+  const animeDomainOrder = Array.from(document.querySelectorAll('#cfgStreamAnimeActiveList .streaming-active-item'))
+    .map(r => String(r.getAttribute('data-anime-stream-key') || '').trim())
+    .filter(k => k && animeEnabledDomains[k] === true);
+
   const freeOfficial = {};
   document.querySelectorAll('.cfg-free-official-toggle').forEach(inp => {
     const key = String(inp.getAttribute('data-key') || '').trim();
@@ -7771,6 +8324,10 @@ window.saveStreamingSettings = async function() {
     streaming_fallback_domains: domains,
     streaming_domain_order: domainOrder,
     streaming_enabled_domains: enabledDomains,
+    streaming_anime_fallback_domains: animeOverrides,
+    streaming_anime_domain_order: animeDomainOrder,
+    streaming_anime_enabled_domains: animeEnabledDomains,
+    streaming_anime_custom_sources: animeCustomSources,
     streaming_paid_subscriptions: paidSubs,
     streaming_tmdb_it_providers: extraItProviders,
     streaming_foreign_providers: foreignProviders,
@@ -7804,17 +8361,41 @@ window.refreshStreamingJsonNow = async function() {
   const msgEl = document.getElementById('streamingSettingsMsg');
   const btn = document.getElementById('btnRefreshStreamJson');
   const listEl = document.getElementById('cfgStreamDynamicList');
+  const animeListEl = document.getElementById('cfgStreamAnimeDynamicList');
   const tsEl = document.getElementById('cfgStreamJsonLastUpdated');
   const hubUrl = (document.getElementById('cfgStreamHubUrl')?.value || '').trim() || DEFAULT_STREAMING_HUB_URL;
   const channelsUrl = (document.getElementById('cfgStreamChannelsUrl')?.value || '').trim() || DEFAULT_STREAMING_CHANNELS_URL;
 
-  // Preserve current checkbox state in the UI before replacing the list
+  // Preserve current checkbox state & manual anime overrides/custom sources in the UI
+  const prevSharedDomains = getDynamicFallbackDomainsObject();
   const uiEnabled = {};
   document.querySelectorAll('#cfgStreamDynamicList .cfg-stream-dom-toggle').forEach(inp => {
     const k = String(inp.getAttribute('data-key') || '').trim();
     if (k) uiEnabled[k] = Boolean(inp.checked);
   });
   const effectiveEnabled = Object.keys(uiEnabled).length ? uiEnabled : getStreamingFreeEnabledMap();
+
+  const uiAnimeEnabled = {};
+  const uiAnimeOverrides = {};
+  document.querySelectorAll('#cfgStreamAnimeDynamicList .streaming-domain-item').forEach(row => {
+    const k = String(row.getAttribute('data-anime-stream-key') || '').trim();
+    if (!k) return;
+    const isCustom = row.getAttribute('data-custom-anime') === '1';
+    const toggleInp = row.querySelector('.cfg-anime-dom-toggle');
+    if (toggleInp) uiAnimeEnabled[k] = Boolean(toggleInp.checked);
+    if (!isCustom && k !== 'streamingcommunity') {
+      const urlInp = row.querySelector('.cfg-anime-dom-url');
+      const val = (urlInp ? urlInp.value : '').trim();
+      const prevSharedVal = String(prevSharedDomains[k] || '').trim();
+      if (val && val !== prevSharedVal) {
+        uiAnimeOverrides[k] = val;
+      }
+    }
+  });
+  const uiAnimeCustomSources = readCurrentUiAnimeCustomSources();
+  const effectiveAnimeEnabled = Object.keys(uiAnimeEnabled).length
+    ? uiAnimeEnabled
+    : getStreamingAnimeEnabledMap(uiAnimeCustomSources);
 
   if (btn) btn.disabled = true;
   if (msgEl) { msgEl.style.color = '#475569'; msgEl.textContent = 'Download live del JSON in corso (no-cache)...'; }
@@ -7840,7 +8421,17 @@ window.refreshStreamingJsonNow = async function() {
     if (listEl) {
       listEl.innerHTML = renderAdvancedDomainRowsHtml(domains, effectiveEnabled, hubUrl);
     }
+    if (animeListEl) {
+      animeListEl.innerHTML = renderAdvancedAnimeDomainRowsHtml(
+        domains,
+        uiAnimeOverrides,
+        effectiveAnimeEnabled,
+        hubUrl,
+        uiAnimeCustomSources
+      );
+    }
     window.syncSimplifiedStreamingFromAdvanced();
+    window.syncSimplifiedAnimeStreamingFromAdvanced();
     if (msgEl) { msgEl.style.color = '#166534'; msgEl.textContent = data.message || 'Domini aggiornati correttamente.'; }
   } catch (err) {
     if (msgEl) { msgEl.style.color = '#991b1b'; msgEl.textContent = `Errore di rete: ${err.message}`; }
@@ -7851,18 +8442,11 @@ window.refreshStreamingJsonNow = async function() {
 
 window.resetStreamingDefaults = function() {
   const hubEl = document.getElementById('cfgStreamHubUrl');
-  const chEl = document.getElementById('cfgStreamChannelsUrl');
-  const fbEl = document.getElementById('cfgStreamFallbackEnabled');
-  const archEl = document.getElementById('cfgStreamArchiveEnabled');
-  const arteEl = document.getElementById('cfgStreamArteEnabled');
+  const animeHubEl = document.getElementById('cfgStreamAnimeHubUrl');
   const listEl = document.getElementById('cfgStreamDynamicList');
   const activeEl = document.getElementById('cfgStreamActiveList');
   if (hubEl) hubEl.value = DEFAULT_STREAMING_HUB_URL;
-  if (chEl) chEl.value = DEFAULT_STREAMING_CHANNELS_URL;
-  if (fbEl) fbEl.checked = true;
-  if (archEl) archEl.checked = true;
-  if (arteEl) arteEl.checked = true;
-  document.querySelectorAll('.cfg-free-official-toggle, .cfg-paid-sub-toggle').forEach(inp => { inp.checked = true; });
+  if (animeHubEl) animeHubEl.value = DEFAULT_STREAMING_HUB_URL;
   const defaultEnabled = {};
   for (const k of DEFAULT_ACTIVE_FREE_KEYS) defaultEnabled[k] = true;
   appSettings.streaming_domain_order = [...DEFAULT_ACTIVE_FREE_KEYS];
@@ -7870,12 +8454,42 @@ window.resetStreamingDefaults = function() {
   if (activeEl) {
     activeEl.innerHTML = renderSimplifiedActiveStreamingHtml(DEFAULT_ACTIVE_FREE_KEYS);
   }
+  const sharedDomains = getDynamicFallbackDomainsObject();
   if (listEl) {
-    listEl.innerHTML = renderAdvancedDomainRowsHtml({}, defaultEnabled, DEFAULT_STREAMING_HUB_URL);
+    listEl.innerHTML = renderAdvancedDomainRowsHtml(sharedDomains, defaultEnabled, DEFAULT_STREAMING_HUB_URL);
   }
   const msgEl = document.getElementById('streamingSettingsMsg');
-  if (msgEl) { msgEl.style.color = '#0f5f5a'; msgEl.textContent = 'Valori predefiniti ripristinati. Scarico i domini reali dal JSON...'; }
-  window.refreshStreamingJsonNow();
+  if (msgEl) {
+    msgEl.style.color = '#0f5f5a';
+    msgEl.textContent = 'Predefiniti Film e Serie TV ripristinati. Premi "Salva impostazioni streaming" per confermare.';
+  }
+};
+
+window.resetAnimeStreamingDefaults = function() {
+  const listEl = document.getElementById('cfgStreamAnimeDynamicList');
+  const activeEl = document.getElementById('cfgStreamAnimeActiveList');
+  const errEl = document.getElementById('cfgAnimeCustomErr');
+  const currentHubUrl = (document.getElementById('cfgStreamHubUrl')?.value || '').trim()
+    || String(appSettings.streaming_hub_url || DEFAULT_STREAMING_HUB_URL);
+  const defaultAnimeEnabled = {};
+  for (const k of DEFAULT_ACTIVE_ANIME_KEYS) defaultAnimeEnabled[k] = true;
+  appSettings.streaming_anime_domain_order = [...DEFAULT_ACTIVE_ANIME_KEYS];
+  appSettings.streaming_anime_enabled_domains = { ...defaultAnimeEnabled };
+  appSettings.streaming_anime_fallback_domains = {};
+  appSettings.streaming_anime_custom_sources = [];
+  if (errEl) errEl.textContent = '';
+  if (activeEl) {
+    activeEl.innerHTML = renderSimplifiedActiveAnimeStreamingHtml(DEFAULT_ACTIVE_ANIME_KEYS, []);
+  }
+  const sharedDomains = getDynamicFallbackDomainsObject();
+  if (listEl) {
+    listEl.innerHTML = renderAdvancedAnimeDomainRowsHtml(sharedDomains, {}, defaultAnimeEnabled, currentHubUrl, []);
+  }
+  const msgEl = document.getElementById('streamingSettingsMsg');
+  if (msgEl) {
+    msgEl.style.color = '#0f5f5a';
+    msgEl.textContent = 'Predefiniti Anime ripristinati. Premi "Salva impostazioni streaming" per confermare.';
+  }
 };
 
 window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
