@@ -233,6 +233,9 @@ def _tmdb_get(path: str, api_key: str, extra_params: dict[str, Any] | None = Non
     return _http_get_json(url, timeout=9.0)
 
 
+_MOVIE_GENRE_IT_OVERRIDES: dict[int, str] = {
+    10770: "Film per la TV",
+}
 _TV_GENRE_IT_OVERRIDES: dict[int, str] = {
     10759: "Azione e Avventura",
     10762: "Bambini e Ragazzi",
@@ -243,12 +246,31 @@ _TV_DISCOVER_EXCLUDED_GENRE_IDS: set[int] = {10763, 10764, 10766, 10767}
 _TV_WITHOUT_GENRES_PARAM = "10763,10764,10766,10767"
 
 
+def _capitalize_genre_label(raw_name: str) -> str:
+    txt = str(raw_name or "").strip()
+    if not txt:
+        return txt
+    return txt[0].upper() + txt[1:] if txt[0].islower() else txt
+
+
+def _localize_movie_genre_name(genre_id: Any, raw_name: str) -> str:
+    try:
+        gid = int(genre_id)
+    except (ValueError, TypeError):
+        return _capitalize_genre_label(raw_name)
+    if gid in _MOVIE_GENRE_IT_OVERRIDES:
+        return _MOVIE_GENRE_IT_OVERRIDES[gid]
+    return _capitalize_genre_label(raw_name)
+
+
 def _localize_tv_genre_name(genre_id: Any, raw_name: str) -> str:
     try:
         gid = int(genre_id)
     except (ValueError, TypeError):
-        return raw_name
-    return _TV_GENRE_IT_OVERRIDES.get(gid, raw_name)
+        return _capitalize_genre_label(raw_name)
+    if gid in _TV_GENRE_IT_OVERRIDES:
+        return _TV_GENRE_IT_OVERRIDES[gid]
+    return _capitalize_genre_label(raw_name)
 
 
 def _format_person_role_it(dept: str, gender: Any, is_tv: bool) -> str:
@@ -1454,6 +1476,8 @@ def get_tmdb_genres(api_key: str, media_type: str = "movie") -> list[dict[str, A
         name = str(g["name"]).strip()
         if mtype == "tv":
             name = _localize_tv_genre_name(g["id"], name)
+        else:
+            name = _localize_movie_genre_name(g["id"], name)
         genres.append({"id": int(g["id"]), "name": name})
     if genres:
         _GENRES_CACHE[cache_key] = genres
@@ -1796,11 +1820,7 @@ def discover_latest_tmdb_movies(
     except Exception:
         genres_list_all = []
     genre_map = {int(g["id"]): str(g["name"]) for g in genres_list_all if g.get("id") and g.get("name")}
-    genres_list = (
-        [g for g in genres_list_all if int(g.get("id") or 0) not in _TV_DISCOVER_EXCLUDED_GENRE_IDS]
-        if is_tv
-        else genres_list_all
-    )
+    genres_list = genres_list_all
 
     if empty_intersection:
         return {

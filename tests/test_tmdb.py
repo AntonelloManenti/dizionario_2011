@@ -721,7 +721,12 @@ class TestTmdbSearch(unittest.TestCase):
                     ]
                 }
             if path == "/genre/movie/list":
-                return {"genres": [{"id": 18, "name": "Dramma"}]}
+                return {
+                    "genres": [
+                        {"id": 18, "name": "dramma"},
+                        {"id": 10770, "name": "televisione film"},
+                    ]
+                }
             if path in ("/discover/movie", "/discover/tv"):
                 seen_params.append(dict(extra_params or {}))
                 return {
@@ -745,11 +750,14 @@ class TestTmdbSearch(unittest.TestCase):
             return {}
 
         with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb):
-            # Movie presets
+            # Movie presets + genre normalization
             r_top = tmdb_mod.discover_latest_tmdb_movies("k", filters={"media_type": "movie", "preset": "top_rated"})
             self.assertEqual(r_top["mode"], "preset")
             self.assertEqual(seen_params[-1]["sort_by"], "vote_average.desc")
             self.assertEqual(seen_params[-1]["vote_count.gte"], 400)
+            movie_genre_names = {g["id"]: g["name"] for g in r_top["genres"]}
+            self.assertEqual(movie_genre_names[18], "Dramma")
+            self.assertEqual(movie_genre_names[10770], "Film per la TV")
 
             r_gems = tmdb_mod.discover_latest_tmdb_movies("k", filters={"media_type": "movie", "preset": "hidden_gems"})
             self.assertEqual(r_gems["mode"], "preset")
@@ -768,7 +776,7 @@ class TestTmdbSearch(unittest.TestCase):
             self.assertEqual(seen_params[-1]["primary_release_date.lte"], "1989-12-31")
             self.assertEqual(seen_params[-1]["vote_count.gte"], 250)
 
-            # TV presets + genre localization + noise genre exclusion
+            # TV presets + genre localization + all 16 genres exposed (while without_genres stays active by default)
             r_mini = tmdb_mod.discover_latest_tmdb_movies("k", filters={"media_type": "tv", "preset": "miniseries"})
             self.assertEqual(r_mini["mode"], "preset")
             self.assertEqual(seen_params[-1]["with_type"], 2)
@@ -779,9 +787,18 @@ class TestTmdbSearch(unittest.TestCase):
             self.assertEqual(genre_names[10762], "Bambini e Ragazzi")
             self.assertEqual(genre_names[10765], "Fantascienza e Fantasy")
             self.assertEqual(genre_names[10768], "Guerra e Politica")
-            for noisy in (10763, 10764, 10766, 10767):
-                self.assertNotIn(noisy, genre_names)
+            for tv_fmt in (10763, 10764, 10766, 10767):
+                self.assertIn(tv_fmt, genre_names)
             self.assertIn("Azione e Avventura", r_mini["items"][0]["generi"])
+
+            # Selecting all 4 TV format genres removes without_genres completely
+            r_all_fmt = tmdb_mod.discover_latest_tmdb_movies(
+                "k",
+                filters={"media_type": "tv", "preset": "latest", "genres": "10763,10764,10766,10767"},
+            )
+            self.assertTrue(r_all_fmt["ok"])
+            self.assertEqual(seen_params[-1]["with_genres"], "10763|10764|10766|10767")
+            self.assertNotIn("without_genres", seen_params[-1])
 
             r_tv_classics = tmdb_mod.discover_latest_tmdb_movies("k", filters={"media_type": "tv", "preset": "classics"})
             self.assertEqual(r_tv_classics["mode"], "preset")
@@ -802,7 +819,12 @@ class TestTmdbSearch(unittest.TestCase):
                     ]
                 }
             if path == "/genre/movie/list":
-                return {"genres": [{"id": 18, "name": "Dramma"}]}
+                return {
+                    "genres": [
+                        {"id": 18, "name": "dramma"},
+                        {"id": 10770, "name": "televisione film"},
+                    ]
+                }
             if path == "/movie/550/recommendations":
                 return {
                     "results": [

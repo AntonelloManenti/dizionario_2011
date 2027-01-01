@@ -3032,30 +3032,67 @@ const NOVITA_EXTRA_COUNTRY_OPTIONS = [
   ['AU', 'Australia'],
   ['AT', 'Austria'],
   ['BE', 'Belgio'],
+  ['BA', 'Bosnia ed Erzegovina'],
   ['BR', 'Brasile'],
-  ['CH', 'Svizzera'],
+  ['BG', 'Bulgaria'],
+  ['CL', 'Cile'],
   ['CN', 'Cina'],
-  ['CZ', 'Rep. Ceca'],
+  ['CO', 'Colombia'],
+  ['HR', 'Croazia'],
+  ['CU', 'Cuba'],
   ['DK', 'Danimarca'],
+  ['EG', 'Egitto'],
+  ['EE', 'Estonia'],
+  ['PH', 'Filippine'],
   ['FI', 'Finlandia'],
+  ['GE', 'Georgia'],
   ['GR', 'Grecia'],
   ['HK', 'Hong Kong'],
-  ['HU', 'Ungheria'],
-  ['IE', 'Irlanda'],
   ['IN', 'India'],
+  ['ID', 'Indonesia'],
   ['IR', 'Iran'],
+  ['IE', 'Irlanda'],
+  ['IS', 'Islanda'],
+  ['IL', 'Israele'],
+  ['KZ', 'Kazakistan'],
+  ['LV', 'Lettonia'],
+  ['LB', 'Libano'],
+  ['LT', 'Lituania'],
+  ['LU', 'Lussemburgo'],
+  ['MY', 'Malesia'],
+  ['MA', 'Marocco'],
   ['MX', 'Messico'],
-  ['NL', 'Paesi Bassi'],
+  ['NG', 'Nigeria'],
   ['NO', 'Norvegia'],
   ['NZ', 'Nuova Zelanda'],
+  ['NL', 'Paesi Bassi'],
+  ['PK', 'Pakistan'],
+  ['PE', 'Perù'],
   ['PL', 'Polonia'],
   ['PT', 'Portogallo'],
+  ['CZ', 'Rep. Ceca'],
   ['RO', 'Romania'],
   ['RU', 'Russia'],
+  ['RS', 'Serbia'],
+  ['SG', 'Singapore'],
+  ['SK', 'Slovacchia'],
+  ['SI', 'Slovenia'],
+  ['ZA', 'Sudafrica'],
   ['SE', 'Svezia'],
-  ['TR', 'Turchia'],
+  ['CH', 'Svizzera'],
   ['TW', 'Taiwan'],
+  ['TH', 'Thailandia'],
+  ['TN', 'Tunisia'],
+  ['TR', 'Turchia'],
+  ['UA', 'Ucraina'],
+  ['HU', 'Ungheria'],
+  ['UY', 'Uruguay'],
+  ['VE', 'Venezuela'],
+  ['VN', 'Vietnam'],
 ];
+
+const NOVITA_TV_FORMAT_GENRE_IDS = ['10763', '10764', '10766', '10767'];
+const NOVITA_TV_FORMAT_GENRE_SET = new Set(NOVITA_TV_FORMAT_GENRE_IDS);
 
 window.toggleNovitaCountryMenu = function(ev) {
   if (ev) ev.stopPropagation();
@@ -3223,6 +3260,7 @@ function getNovitaSortOptions() {
   const opts = [
     { value: 'preset', label: 'Predefinito del preset' },
     { value: 'latest', label: 'Ultime uscite' },
+    { value: 'popularity', label: 'Popolarità' },
   ];
   if (isTv) {
     opts.push({ value: 'seasons', label: 'Numero di stagioni' });
@@ -3918,20 +3956,50 @@ function renderNovitaFilterBoxHtml(options = {}) {
     </div>
   `;
 
-  const genrePills = novitaGenresList.map(g => {
+  const makeGenrePill = (g) => {
     const idStr = String(g.id);
     const active = novitaSelectedGenres.has(idStr) ? ' active' : '';
-    return `<button type="button" class="unified-cat-pill${active}" onclick="toggleNovitaGenre('${escHtml(idStr)}')">${escHtml(g.name)}</button>`;
-  }).join('');
+    return `<button type="button" class="novita-filter-chip${active}" onclick="toggleNovitaGenre('${escHtml(idStr)}')">${escHtml(g.name)}</button>`;
+  };
+
+  let genreRowsHtml = '';
+  if (!Array.isArray(novitaGenresList) || novitaGenresList.length === 0) {
+    genreRowsHtml = '<div class="novita-chip-row"><span class="novita-loading-note">Caricamento generi…</span></div>';
+  } else if (novitaMediaType === 'tv') {
+    const mainGenres = novitaGenresList.filter(g => !NOVITA_TV_FORMAT_GENRE_SET.has(String(g.id)));
+    const formatById = new Map(
+      novitaGenresList
+        .filter(g => NOVITA_TV_FORMAT_GENRE_SET.has(String(g.id)))
+        .map(g => [String(g.id), g])
+    );
+    const formatGenres = NOVITA_TV_FORMAT_GENRE_IDS.map(id => formatById.get(id)).filter(Boolean);
+    const row1Genres = mainGenres.slice(0, 8);
+    const row2MainGenres = mainGenres.slice(8);
+    const formatBlockHtml = formatGenres.length > 0
+      ? `<span class="novita-format-divider" aria-hidden="true"></span><span class="novita-format-label">FORMAT TV:</span>${formatGenres.map(makeGenrePill).join('')}`
+      : '';
+    genreRowsHtml = `
+      <div class="novita-chip-row">${row1Genres.map(makeGenrePill).join('')}</div>
+      <div class="novita-chip-row novita-chip-row-tv-second">${row2MainGenres.map(makeGenrePill).join('')}${formatBlockHtml}</div>
+    `;
+  } else {
+    const splitIdx = Math.ceil(novitaGenresList.length / 2);
+    const row1Genres = novitaGenresList.slice(0, splitIdx);
+    const row2Genres = novitaGenresList.slice(splitIdx);
+    genreRowsHtml = `
+      <div class="novita-chip-row">${row1Genres.map(makeGenrePill).join('')}</div>
+      ${row2Genres.length > 0 ? `<div class="novita-chip-row">${row2Genres.map(makeGenrePill).join('')}</div>` : ''}
+    `;
+  }
 
   const yearPills = getNovitaYearOptions().map(y => {
     const active = novitaSelectedYears.has(y) ? ' active' : '';
-    return `<button type="button" class="unified-cat-pill${active}" onclick="toggleNovitaYear('${y}')">${y}</button>`;
+    return `<button type="button" class="novita-filter-chip${active}" onclick="toggleNovitaYear('${y}')">${y}</button>`;
   }).join('');
 
   const decadePills = NOVITA_DECADE_OPTIONS.map(([key, label]) => {
     const active = novitaSelectedDecade === key ? ' active' : '';
-    return `<button type="button" class="unified-cat-pill${active}" onclick="toggleNovitaDecade('${key}')">${escHtml(label)}</button>`;
+    return `<button type="button" class="novita-filter-chip${active}" onclick="toggleNovitaDecade('${key}')">${escHtml(label)}</button>`;
   }).join('');
 
   const buildYearSelectOpts = (selectedVal, ascending) => {
@@ -3951,13 +4019,15 @@ function renderNovitaFilterBoxHtml(options = {}) {
   };
 
   const primaryCodes = new Set(NOVITA_COUNTRY_OPTIONS.map(([code]) => code));
-  const countryPills = NOVITA_COUNTRY_OPTIONS.map(([code, label]) => {
-    const active = novitaSelectedCountries.has(code) ? ' active' : '';
-    return `<button type="button" class="unified-cat-pill${active}" onclick="toggleNovitaCountry('${code}')">${escHtml(label)} (${code})</button>`;
-  }).join('');
+  const makeCountryPill = ([code, label], forceActive = false) => {
+    const active = (forceActive || novitaSelectedCountries.has(code)) ? ' active' : '';
+    return `<button type="button" class="novita-filter-chip${active}" onclick="toggleNovitaCountry('${code}')">${escHtml(label)} (${code})</button>`;
+  };
+  const countryRow1Pills = NOVITA_COUNTRY_OPTIONS.slice(0, 5).map(entry => makeCountryPill(entry)).join('');
+  const countryRow2Pills = NOVITA_COUNTRY_OPTIONS.slice(5).map(entry => makeCountryPill(entry)).join('');
   const extraSelectedPills = NOVITA_EXTRA_COUNTRY_OPTIONS
     .filter(([code]) => novitaSelectedCountries.has(code) && !primaryCodes.has(code))
-    .map(([code, label]) => `<button type="button" class="unified-cat-pill active" onclick="toggleNovitaCountry('${code}')">${escHtml(label)} (${code})</button>`)
+    .map(entry => makeCountryPill(entry, true))
     .join('');
   const extraMenuItems = NOVITA_EXTRA_COUNTRY_OPTIONS.map(([code, label]) => {
     const active = novitaSelectedCountries.has(code) ? ' active' : '';
@@ -3965,7 +4035,7 @@ function renderNovitaFilterBoxHtml(options = {}) {
   }).join('');
   const countryMoreHtml = `
     <span class="country-more-wrap">
-      <button type="button" class="unified-cat-pill" onclick="toggleNovitaCountryMenu(event)">+ Altri paesi ▾</button>
+      <button type="button" class="novita-country-more-btn" onclick="toggleNovitaCountryMenu(event)">+ Altri paesi ▾</button>
       <div class="country-more-menu" onclick="event.stopPropagation()">
         ${extraMenuItems}
       </div>
@@ -3986,12 +4056,8 @@ function renderNovitaFilterBoxHtml(options = {}) {
     `<option value="${o.value}"${activeSort === o.value ? ' selected' : ''}>${escHtml(o.label)}</option>`
   ).join('');
 
-  const footerStatusHtml = hasAny
-    ? `<span class="novita-filter-count">${escHtml(getNovitaFilterCountLabel())}</span>`
-    : '';
-
   const localFilterNoteHtml = novitaDistribution !== 'both'
-    ? `<span class="novita-local-filter-note">${novitaDistChecking ? 'Verifica disponibilità in corso…' : 'Filtro applicato sui risultati caricati'}</span>`
+    ? `<div class="novita-drawer-dist-note"><span class="novita-local-filter-note">${novitaDistChecking ? 'Verifica disponibilità in corso…' : 'Filtro applicato sui risultati caricati'}</span></div>`
     : '';
 
   const distBtn = (val, label) => {
@@ -4002,64 +4068,66 @@ function renderNovitaFilterBoxHtml(options = {}) {
   return `
     ${discoverBarHtml}
     <div class="novita-filters-collapsible${novitaFiltersOpen ? ' open' : ''}">
-      <div class="unified-sources-summary">
-        <div class="unified-categories-row">
-          <span class="novita-filter-label">Genere:</span>
-          <div class="novita-pills-group">
-            ${genrePills || '<span style="font-size:0.78rem;color:#64748b;">Caricamento generi...</span>'}
+      <div class="novita-filter-drawer">
+        <div class="novita-drawer-band novita-drawer-genres">
+          <div class="novita-drawer-label">GENERE</div>
+          <div class="novita-genre-rows">
+            ${genreRowsHtml}
           </div>
         </div>
-        <div class="unified-categories-row novita-year-row">
-          <span class="novita-filter-label">Anno:</span>
-          <div class="novita-pills-group">
-            ${yearPills}
-            ${decadePills}
+        <div class="novita-drawer-two-col">
+          <div class="novita-drawer-col novita-drawer-col-year">
+            <div class="novita-drawer-label">ANNO</div>
+            <div class="novita-col-rows">
+              <div class="novita-chip-row">${yearPills}</div>
+              <div class="novita-chip-row">${decadePills}</div>
+              <div class="novita-year-range-row">
+                <label class="novita-select-inline">Da
+                  <select data-novita-field="year-from" class="novita-pill-select" onchange="setNovitaYearRange()">${buildYearSelectOpts(novitaYearFrom, true)}</select>
+                </label>
+                <label class="novita-select-inline">A
+                  <select data-novita-field="year-to" class="novita-pill-select" onchange="setNovitaYearRange()">${buildYearSelectOpts(novitaYearTo, false)}</select>
+                </label>
+              </div>
+            </div>
           </div>
-          <span class="novita-v-divider" aria-hidden="true"></span>
-          <div class="novita-year-range-group">
-            <label class="novita-select-inline">Da:
-              <select data-novita-field="year-from" class="unified-sort-select" onchange="setNovitaYearRange()">${buildYearSelectOpts(novitaYearFrom, true)}</select>
-            </label>
-            <label class="novita-select-inline">A:
-              <select data-novita-field="year-to" class="unified-sort-select" onchange="setNovitaYearRange()">${buildYearSelectOpts(novitaYearTo, false)}</select>
-            </label>
-          </div>
-        </div>
-        <div class="unified-categories-row novita-rating-country-row">
-          <div class="novita-rating-group">
-            <span class="novita-filter-label">Valutazione:</span>
-            <label class="novita-select-inline">Da:
-              <select data-novita-field="vote-min" class="unified-sort-select" onchange="setNovitaVoteRange()">${voteOpts(novitaVoteMin, 'Min')}</select>
-            </label>
-            <label class="novita-select-inline">a:
-              <select data-novita-field="vote-max" class="unified-sort-select" onchange="setNovitaVoteRange()">${voteOpts(novitaVoteMax, 'Max')}</select>
-            </label>
-          </div>
-          <span class="novita-v-divider" aria-hidden="true"></span>
-          <div class="novita-country-group">
-            <span class="novita-filter-label">Paese:</span>
-            ${countryPills}
-            ${extraSelectedPills}
-            ${countryMoreHtml}
+          <div class="novita-drawer-col novita-drawer-col-country">
+            <div class="novita-drawer-label">PAESE</div>
+            <div class="novita-col-rows">
+              <div class="novita-chip-row">${countryRow1Pills}</div>
+              <div class="novita-chip-row">${countryRow2Pills}${extraSelectedPills}</div>
+              <div class="novita-country-more-row">${countryMoreHtml}</div>
+            </div>
           </div>
         </div>
-        <div class="unified-categories-row">
-          <span class="novita-filter-label">Distribuzione:</span>
-          <div class="novita-dist-segmented" role="group" aria-label="Filtro distribuzione">
-            ${distBtn('both', 'Entrambe')}
-            ${distBtn('it', 'In Italia')}
-            ${distBtn('foreign', 'Fuori Italia')}
+        <div class="novita-drawer-footer">
+          <div class="novita-footer-bar">
+            <div class="novita-footer-group">
+              <span class="novita-drawer-label-inline">VALUTAZIONE</span>
+              <label class="novita-select-inline">Da
+                <select data-novita-field="vote-min" class="novita-pill-select" onchange="setNovitaVoteRange()">${voteOpts(novitaVoteMin, 'Min')}</select>
+              </label>
+              <label class="novita-select-inline">a
+                <select data-novita-field="vote-max" class="novita-pill-select" onchange="setNovitaVoteRange()">${voteOpts(novitaVoteMax, 'Max')}</select>
+              </label>
+            </div>
+            <span class="novita-footer-divider" aria-hidden="true"></span>
+            <div class="novita-footer-group">
+              <span class="novita-drawer-label-inline">DISTRIBUZIONE</span>
+              <div class="novita-dist-segmented" role="group" aria-label="Filtro distribuzione">
+                ${distBtn('both', 'Entrambe')}
+                ${distBtn('it', 'In Italia')}
+                ${distBtn('foreign', 'Fuori Italia')}
+              </div>
+            </div>
+            <span class="novita-footer-divider" aria-hidden="true"></span>
+            <div class="novita-footer-group">
+              <span class="novita-drawer-label-inline">ORDINA PER</span>
+              <select data-novita-field="sort-select" class="novita-pill-select novita-sort-select" onchange="setNovitaSortBy(this.value)">${sortOptionsHtml}</select>
+            </div>
+            <button type="button" class="novita-reset-btn" onclick="resetNovitaFilters()">↻ Azzera filtri</button>
           </div>
-        </div>
-        <div class="novita-filter-footer">
-          <div class="novita-footer-left">
-            ${footerStatusHtml}
-            <label class="novita-sort-wrap">Ordina per:
-              <select data-novita-field="sort-select" class="unified-sort-select" onchange="setNovitaSortBy(this.value)">${sortOptionsHtml}</select>
-            </label>
-            ${localFilterNoteHtml}
-          </div>
-          <button type="button" class="btn-reset-filters" onclick="resetNovitaFilters()">↺ Azzera filtri</button>
+          ${localFilterNoteHtml}
         </div>
       </div>
     </div>
