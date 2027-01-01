@@ -50,6 +50,29 @@ class TestOmdbSearch(unittest.TestCase):
             res_filtered = search_omdb("Taxi Driver", "fake-key", filters={"fields": "regista"})
             self.assertEqual(res_filtered["groups"], [])
 
+    def test_search_omdb_filters_year_range(self) -> None:
+        def fake_omdb_get(params: dict, api_key: str) -> dict:
+            if "s" in params:
+                return {
+                    "Response": "True",
+                    "totalResults": "2",
+                    "Search": [
+                        {"imdbID": "tt1", "Title": "Old Film", "Year": "1976"},
+                        {"imdbID": "tt2", "Title": "New Film", "Year": "2018"},
+                    ],
+                }
+            if params.get("i") == "tt1":
+                return {"Response": "True", "imdbID": "tt1", "Title": "Old Film", "Year": "1976"}
+            if params.get("i") == "tt2":
+                return {"Response": "True", "imdbID": "tt2", "Title": "New Film", "Year": "2018"}
+            return {"Response": "False"}
+
+        with patch("app.omdb._omdb_get", side_effect=fake_omdb_get):
+            res = search_omdb("Film", "fake-key", filters={"year_min": "2000", "year_max": "2020"})
+            self.assertEqual(len(res["groups"]), 1)
+            titles = [it["titolo_it"] for it in res["groups"][0]["items"]]
+            self.assertEqual(titles, ["New Film"])
+
 
 if __name__ == "__main__":
     unittest.main()

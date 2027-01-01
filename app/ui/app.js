@@ -1361,28 +1361,35 @@ let omdbQuotaStatus = { count: 0, limit: 1000, rate_limited: false, rate_limited
 const OMDB_RATE_LIMIT_TOOLTIP = 'Limite giornaliero OMDb raggiunto (1.000/1.000). Si riattiva a mezzanotte UTC.';
 const OFFLINE_TOOLTIP = 'Connessione internet assente';
 
-async function ensureTmdbGenresLoaded() {
-  if (tmdbGenresLoaded) return;
-  const sel = document.getElementById('tmdbGenre');
+let tmdbGenresByMedia = { movie: null, tv: null };
+
+async function ensureTmdbGenresLoaded(forMedia = null) {
+  const mtype = (forMedia || mediaType) === 'tv' ? 'tv' : 'movie';
   const allSel = document.getElementById('allTmdbGenre');
-  if (!sel && !allSel) return;
+  if (!allSel) return;
+  const applyOptions = (genres) => {
+    const prevAll = allSel.value;
+    allSel.innerHTML = '<option value="">Tutti i generi</option>' +
+      genres.map(g => `<option value="${escHtml(g.id)}">${escHtml(g.name)}</option>`).join('');
+    if (prevAll && Array.from(allSel.options).some(o => o.value === prevAll)) {
+      allSel.value = prevAll;
+    } else {
+      allSel.value = '';
+    }
+    allSel.dataset.loadedMedia = mtype;
+  };
+  if (Array.isArray(tmdbGenresByMedia[mtype]) && tmdbGenresByMedia[mtype].length > 0) {
+    if (allSel.dataset.loadedMedia !== mtype) applyOptions(tmdbGenresByMedia[mtype]);
+    return;
+  }
   try {
-    const resp = await fetch('/api/tmdb/genres');
+    const resp = await fetch(`/api/tmdb/genres?media_type=${encodeURIComponent(mtype)}`);
     const data = await resp.json();
     if (data.ok && Array.isArray(data.genres) && data.genres.length > 0) {
-      const optsHtml = '<option value="">Tutti i generi</option>' +
-        data.genres.map(g => `<option value="${escHtml(g.id)}">${escHtml(g.name)}</option>`).join('');
-      if (sel) {
-        const prev = sel.value;
-        sel.innerHTML = optsHtml;
-        sel.value = prev;
+      tmdbGenresByMedia[mtype] = data.genres;
+      if ((mediaType === 'tv' ? 'tv' : 'movie') === mtype) {
+        applyOptions(data.genres);
       }
-      if (allSel) {
-        const prevAll = allSel.value;
-        allSel.innerHTML = optsHtml;
-        allSel.value = prevAll;
-      }
-      tmdbGenresLoaded = true;
     }
   } catch { /* fallback static genres already present */ }
 }
@@ -1507,48 +1514,97 @@ function syncSourceButtonsAndFilters() {
     }
   }
 
-  const allFilters = document.getElementById('advAllFilters');
-  const localFilters = document.getElementById('advLocalFilters');
-  const tmdbFilters = document.getElementById('advTmdbFilters');
-  const imdbFilters = document.getElementById('advImdbFilters');
-  if (allFilters) allFilters.style.display = (searchSource === 'all') ? '' : 'none';
-  if (localFilters) localFilters.style.display = (searchSource === 'local') ? '' : 'none';
-  if (tmdbFilters) tmdbFilters.style.display = (searchSource === 'tmdb') ? '' : 'none';
-  if (imdbFilters) imdbFilters.style.display = (searchSource === 'imdb') ? '' : 'none';
-
-  // Opzione B: keep exclusive TMDB filters visible but disabled with tooltip when key missing
-  const tmdbOnlyFields = [
-    ['fieldAllGenre', 'allTmdbGenre'],
-    ['fieldAllVoteMin', 'allTmdbVoteMin'],
-    ['fieldAllPerson', 'allTmdbPerson'],
+  const isTvSearch = (mediaType === 'tv');
+  const tmdbAvailable = hasTmdb && !isOffline;
+  const fieldRules = [
+    ['fieldAllYearMin', 'allYearMin', true, ''],
+    ['fieldAllYearMax', 'allYearMax', true, ''],
+    [
+      'fieldAllDurMin', 'allDurMin',
+      !isTvSearch && searchSource !== 'omdb',
+      isTvSearch ? 'Non disponibile per Serie TV' : 'Non disponibile per solo OMDb',
+    ],
+    [
+      'fieldAllDurMax', 'allDurMax',
+      !isTvSearch && searchSource !== 'omdb',
+      isTvSearch ? 'Non disponibile per Serie TV' : 'Non disponibile per solo OMDb',
+    ],
+    [
+      'fieldAllGenre', 'allTmdbGenre',
+      tmdbAvailable && searchSource !== 'local' && searchSource !== 'omdb',
+      !hasTmdb ? 'Richiede chiave TMDB' : (isOffline ? OFFLINE_TOOLTIP : 'Disponibile solo con TMDB attivo'),
+    ],
+    [
+      'fieldAllPaese', 'allPaese',
+      searchSource !== 'omdb' && (!isTvSearch || tmdbAvailable),
+      searchSource === 'omdb' ? 'Non disponibile per solo OMDb' : (!hasTmdb ? 'Richiede chiave TMDB' : OFFLINE_TOOLTIP),
+    ],
+    [
+      'fieldAllPerson', 'allTmdbPerson',
+      !isTvSearch && tmdbAvailable && searchSource !== 'local' && searchSource !== 'omdb',
+      isTvSearch ? 'Non disponibile per Serie TV (usa la barra di ricerca)' : (!hasTmdb ? 'Richiede chiave TMDB' : (isOffline ? OFFLINE_TOOLTIP : 'Disponibile solo con TMDB attivo')),
+    ],
+    [
+      'fieldAllColore', 'allColore',
+      !isTvSearch && (searchSource === 'all' || searchSource === 'local'),
+      isTvSearch ? 'Solo Film (Mereghetti 2011)' : 'Disponibile solo con Mereghetti 2011 attivo',
+    ],
+    [
+      'fieldAllStarsMin', 'allStarsMin',
+      !isTvSearch && (searchSource === 'all' || searchSource === 'local'),
+      isTvSearch ? 'Solo Film (Mereghetti 2011)' : 'Disponibile solo con Mereghetti 2011 attivo',
+    ],
+    [
+      'fieldAllStarsMax', 'allStarsMax',
+      !isTvSearch && (searchSource === 'all' || searchSource === 'local'),
+      isTvSearch ? 'Solo Film (Mereghetti 2011)' : 'Disponibile solo con Mereghetti 2011 attivo',
+    ],
+    [
+      'fieldAllVoteMin', 'allTmdbVoteMin',
+      tmdbAvailable && searchSource !== 'local' && searchSource !== 'omdb',
+      !hasTmdb ? 'Richiede chiave TMDB' : (isOffline ? OFFLINE_TOOLTIP : 'Disponibile solo con TMDB attivo'),
+    ],
+    [
+      'fieldAllImdbMin', 'allImdbMin',
+      hasImdb || (hasOmdb && !isOffline && !isTvSearch),
+      'Richiede IMDb Datasets locale o chiave OMDb',
+    ],
   ];
-  for (const [wrapId, inputId] of tmdbOnlyFields) {
+
+  for (const [wrapId, inputId, enabled, disabledReason] of fieldRules) {
     const wrap = document.getElementById(wrapId);
     const el = document.getElementById(inputId);
     if (wrap) {
-      wrap.classList.toggle('disabled-filter', !hasTmdb);
-      wrap.title = hasTmdb ? '' : 'Richiede chiave TMDB';
+      wrap.classList.toggle('disabled-filter', !enabled);
+      wrap.title = enabled ? '' : disabledReason;
     }
     if (el) {
-      el.disabled = !hasTmdb;
-      if (!hasTmdb) el.value = '';
+      el.disabled = !enabled;
+      if (!enabled && el.value) el.value = '';
     }
   }
 
-  // Tooltips on shared badges when optional keys are missing
+  // Tooltips on shared source dots when optional keys are missing
   const missingBoth = (!hasTmdb && !hasOmdb)
-    ? 'Richiede chiave TMDB/OMDb per filtrare anche le fonti esterne'
-    : (!hasTmdb ? 'Richiede chiave TMDB per filtrare anche TMDB' : (!hasOmdb ? 'Richiede chiave OMDb per filtrare anche OMDb' : ''));
-  const missingTmdb = !hasTmdb ? 'Richiede chiave TMDB per filtrare anche TMDB' : '';
+    ? 'Mereghetti (richiede chiave TMDB/OMDb per filtrare anche le fonti esterne)'
+    : (!hasTmdb ? 'Mereghetti · OMDb (richiede chiave TMDB per filtrare anche TMDB)' : (!hasOmdb ? 'Mereghetti · TMDB (richiede chiave OMDb per filtrare anche OMDb)' : 'Mereghetti · TMDB · OMDb'));
+  const missingTmdb = !hasTmdb ? 'Mereghetti (richiede chiave TMDB per filtrare anche TMDB)' : 'Mereghetti · TMDB';
 
-  ['badgeAllYearMin', 'badgeAllYearMax'].forEach(id => {
+  ['dotsAllYearMin', 'dotsAllYearMax'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.title = missingBoth;
   });
-  ['badgeAllDurMin', 'badgeAllDurMax', 'badgeAllPaese'].forEach(id => {
+  ['dotsAllDurMin', 'dotsAllDurMax', 'dotsAllPaese'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.title = missingTmdb;
   });
+
+  if (appMode === 'search' && tmdbAvailable) {
+    ensureTmdbGenresLoaded(mediaType);
+  }
+  if (typeof updateAdvToggleLabel === 'function') {
+    updateAdvToggleLabel();
+  }
 }
 
 window.setAppMode = function(nextMode) {
@@ -1742,36 +1798,57 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+const ADV_FILTER_IDS = [
+  'allYearMin', 'allYearMax', 'allDurMin', 'allDurMax',
+  'allTmdbGenre', 'allPaese', 'allTmdbPerson', 'allColore',
+  'allStarsMin', 'allStarsMax', 'allTmdbVoteMin', 'allImdbMin',
+];
+
+function syncSearchFieldChipsUI() {
+  document.querySelectorAll('.adv-field-chip').forEach(chip => {
+    const cb = chip.querySelector('input[type="checkbox"][name="fields"]');
+    if (cb) chip.classList.toggle('is-checked', cb.checked);
+  });
+}
+
+function countActiveAdvFilters() {
+  let count = 0;
+  for (const id of ADV_FILTER_IDS) {
+    const el = document.getElementById(id);
+    if (el && !el.disabled && String(el.value || '').trim() !== '') {
+      count += 1;
+    }
+  }
+  const cbs = Array.from(document.querySelectorAll('input[name="fields"]'));
+  if (cbs.length > 0 && cbs.some(cb => !cb.checked)) {
+    count += 1;
+  }
+  return count;
+}
+
 function hasActiveTmdbFilters() {
-  const tmdbIds = ['tmdbYearMin', 'tmdbYearMax', 'tmdbGenre', 'tmdbCountry', 'tmdbVoteMin', 'tmdbPerson', 'tmdbDurMin', 'tmdbDurMax'];
+  const tmdbIds = ['allYearMin', 'allYearMax', 'allTmdbGenre', 'allPaese', 'allTmdbVoteMin', 'allTmdbPerson', 'allDurMin', 'allDurMax', 'allImdbMin'];
   return tmdbIds.some(id => {
     const el = document.getElementById(id);
-    return el && String(el.value || '').trim() !== '';
+    return el && !el.disabled && String(el.value || '').trim() !== '';
   });
 }
 
 function hasActiveAllFilters() {
-  const allIds = [
-    'allStarsMin', 'allStarsMax', 'allYearMin', 'allYearMax',
-    'allDurMin', 'allDurMax', 'allColore', 'allPaese',
-    'allTmdbGenre', 'allTmdbVoteMin', 'allTmdbPerson', 'allImdbMin', 'allImdbSort',
-  ];
-  return allIds.some(id => {
+  return ADV_FILTER_IDS.some(id => {
     const el = document.getElementById(id);
     return el && !el.disabled && String(el.value || '').trim() !== '';
   });
 }
 
 function resetFiltersOnly() {
-  ['starsMin', 'starsMax', 'yearMin', 'yearMax', 'durMin', 'durMax', 'colore', 'paese',
-   'tmdbYearMin', 'tmdbYearMax', 'tmdbGenre', 'tmdbCountry', 'tmdbVoteMin', 'tmdbPerson', 'tmdbDurMin', 'tmdbDurMax',
-   'allStarsMin', 'allStarsMax', 'allYearMin', 'allYearMax', 'allDurMin', 'allDurMax', 'allColore', 'allPaese',
-   'allTmdbGenre', 'allTmdbVoteMin', 'allTmdbPerson', 'allImdbMin', 'allImdbSort', 'imdbMin', 'imdbSort',
-   'imdbTabYearMin', 'imdbTabYearMax', 'imdbTabDurMin', 'imdbTabDurMax', 'imdbTabMin', 'imdbTabSort']
-    .forEach(id => {
-      const el = document.getElementById(id);
-      if (el) el.value = '';
-    });
+  ADV_FILTER_IDS.forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+  document.querySelectorAll('input[name="fields"]').forEach(cb => { cb.checked = true; });
+  syncSearchFieldChipsUI();
+  updateAdvToggleLabel();
 }
 
 window.quickSearch = function(mode, value) {
@@ -1783,39 +1860,53 @@ window.quickSearch = function(mode, value) {
     cbs.forEach(cb => cb.checked = (cb.value === 'regista' || cb.value === 'cast'));
   } else if (mode === 'year') {
     input.value = '';
-    document.getElementById('yearMin').value = value;
-    document.getElementById('yearMax').value = value;
+    const yMinEl = document.getElementById('allYearMin');
+    const yMaxEl = document.getElementById('allYearMax');
+    if (yMinEl) yMinEl.value = value;
+    if (yMaxEl) yMaxEl.value = value;
     cbs.forEach(cb => cb.checked = true);
   } else if (mode === 'country') {
     input.value = '';
-    document.getElementById('paese').value = value;
+    const pEl = document.getElementById('allPaese');
+    if (pEl) pEl.value = value;
     cbs.forEach(cb => cb.checked = true);
   } else if (mode === 'color') {
     input.value = '';
-    document.getElementById('colore').value = String(value).toLowerCase().startsWith('b') ? 'b/n' : 'col';
+    const cEl = document.getElementById('allColore');
+    if (cEl) cEl.value = String(value).toLowerCase().startsWith('b') ? 'b/n' : 'col';
     cbs.forEach(cb => cb.checked = true);
   }
+  syncSearchFieldChipsUI();
   updateAdvToggleVisibility();
   runSearch(false);
 };
 
+function updateAdvToggleLabel() {
+  if (!advToggle || !advPanel) return;
+  const open = advPanel.classList.contains('open');
+  const activeCount = countActiveAdvFilters();
+  const countSuffix = activeCount > 0 ? ` (${activeCount})` : '';
+  advToggle.textContent = `Filtri avanzati${countSuffix} ${open ? '▴' : '▾'}`;
+  advToggle.classList.toggle('is-active', open);
+  advToggle.classList.toggle('has-filters', activeCount > 0);
+  advToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+function setAdvPanelOpen(open) {
+  if (!advPanel || !advToggle) return;
+  advPanel.classList.toggle('open', Boolean(open));
+  updateAdvToggleLabel();
+}
+
 function updateAdvToggleVisibility() {
-  if (searchSource === 'novita') {
+  if (!advToggle || !advPanel) return;
+  if (appMode === 'discover' || searchSource === 'novita') {
     advToggle.style.display = 'none';
-    if (advPanel.classList.contains('open')) {
-      advPanel.classList.remove('open');
-      advToggle.classList.remove('is-active');
-      advToggle.textContent = 'Filtri avanzati ▾';
-    }
+    setAdvPanelOpen(false);
     return;
   }
-  const hasText = input.value.trim().length > 0;
-  advToggle.style.display = hasText ? '' : 'none';
-  if (!hasText && advPanel.classList.contains('open')) {
-    advPanel.classList.remove('open');
-    advToggle.classList.remove('is-active');
-    advToggle.textContent = 'Filtri avanzati ▾';
-  }
+  advToggle.style.display = '';
+  updateAdvToggleLabel();
 }
 
 function exitNovitaToClassicSearch() {
@@ -1838,9 +1929,7 @@ input.addEventListener('focus', () => {
 });
 
 advToggle.addEventListener('click', () => {
-  const open = advPanel.classList.toggle('open');
-  advToggle.classList.toggle('is-active', open);
-  advToggle.textContent = open ? 'Filtri avanzati ▴' : 'Filtri avanzati ▾';
+  setAdvPanelOpen(!advPanel.classList.contains('open'));
 });
 
 input.addEventListener('input', () => {
@@ -1867,7 +1956,13 @@ function setFiltersDirty(dirty) {
 if (advPanel) {
   advPanel.querySelectorAll('input, select').forEach(el => {
     const evt = (el.tagName === 'SELECT' || el.type === 'checkbox') ? 'change' : 'input';
-    el.addEventListener(evt, () => setFiltersDirty(true));
+    el.addEventListener(evt, () => {
+      if (el.type === 'checkbox' && el.name === 'fields') {
+        syncSearchFieldChipsUI();
+      }
+      setFiltersDirty(true);
+      updateAdvToggleLabel();
+    });
   });
 }
 
@@ -1876,16 +1971,19 @@ if (applyFiltersBtn) {
 }
 
 resetBtn.addEventListener('click', () => {
-  input.value = '';
-  lastQuery = '';
+  const hadActive = countActiveAdvFilters() > 0;
   resetFiltersOnly();
-  document.querySelectorAll('input[name="fields"]').forEach(cb => cb.checked = true);
-  resultsEl.innerHTML = '';
-  heroEl.classList.remove('compact');
-  updateAdvToggleVisibility();
   setFiltersDirty(false);
+  setAdvPanelOpen(false);
+  if (input.value.trim()) {
+    if (hadActive) runSearch(false);
+  } else if (hadActive) {
+    resultsEl.innerHTML = '';
+    heroEl.classList.remove('compact');
+  }
 });
 
+syncSearchFieldChipsUI();
 setFiltersDirty(false);
 updateAdvToggleVisibility();
 
@@ -2384,6 +2482,12 @@ function sortUnifiedItems(list, field, dir) {
     } else if (field === 'rating') {
       va = getUnifiedSortScore(a.item);
       vb = getUnifiedSortScore(b.item);
+    } else if (field === 'imdb_rating') {
+      va = getUnifiedSortNumber(a.item.imdb_rating);
+      vb = getUnifiedSortNumber(b.item.imdb_rating);
+    } else if (field === 'imdb_votes') {
+      va = getUnifiedSortNumber(a.item.imdb_votes);
+      vb = getUnifiedSortNumber(b.item.imdb_votes);
     } else if (field === 'duration') {
       va = getUnifiedSortNumber(a.item.durata_min);
       vb = getUnifiedSortNumber(b.item.durata_min);
@@ -2397,7 +2501,7 @@ function sortUnifiedItems(list, field, dir) {
 }
 
 window.setUnifiedSort = function(field) {
-  const allowed = ['relevance', 'title', 'year', 'rating', 'duration'];
+  const allowed = ['relevance', 'title', 'year', 'rating', 'imdb_rating', 'imdb_votes', 'duration'];
   activeUnifiedSortField = allowed.includes(field) ? field : 'relevance';
   if (activeUnifiedSortField === 'title') activeUnifiedSortDir = 'asc';
   else if (activeUnifiedSortField !== 'relevance') activeUnifiedSortDir = 'desc';
@@ -2596,7 +2700,7 @@ function renderUnifiedResults(data, q, resetCategory = true) {
       <div class="search-filter-top">
         <div class="search-filter-group is-section">
           <div class="search-filter-group-head">
-            <span class="search-filter-label">SEZIONE</span>
+            <span class="search-filter-label">TROVATO IN</span>
           </div>
           <div class="search-filter-pills">${catPillsHtml}</div>
         </div>
@@ -2616,6 +2720,8 @@ function renderUnifiedResults(data, q, resetCategory = true) {
             <option value="title"${activeUnifiedSortField === 'title' ? ' selected' : ''}>Titolo</option>
             <option value="year"${activeUnifiedSortField === 'year' ? ' selected' : ''}>Anno</option>
             <option value="rating"${activeUnifiedSortField === 'rating' ? ' selected' : ''}>Voto</option>
+            <option value="imdb_rating"${activeUnifiedSortField === 'imdb_rating' ? ' selected' : ''}>Voto IMDb</option>
+            <option value="imdb_votes"${activeUnifiedSortField === 'imdb_votes' ? ' selected' : ''}>Numero voti IMDb</option>
             <option value="duration"${activeUnifiedSortField === 'duration' ? ' selected' : ''}>Durata</option>
           </select>
           <button type="button" id="unifiedSortDirBtn" class="search-sort-dir-btn" ${activeUnifiedSortField === 'relevance' ? 'disabled' : ''} title="${escHtml(sortDirTitle)}" aria-label="${escHtml(sortDirTitle)}" onclick="toggleUnifiedSortDir()">${sortDirArrow}</button>
@@ -2976,67 +3082,66 @@ async function runSearch(keepScroll = false) {
 
   const checkedFields = Array.from(document.querySelectorAll('input[name="fields"]:checked')).map(cb => cb.value);
 
-  const advIsOpen = Boolean(advPanel && advPanel.classList.contains('open'));
+  const readFilter = (elId) => {
+    const el = document.getElementById(elId);
+    return (el && !el.disabled) ? String(el.value || '').trim() : '';
+  };
+
   if (searchSource === 'all') {
-    if (advIsOpen || mediaType !== 'tv') {
-      const allIds = [
-        ['stars_min', 'allStarsMin'], ['stars_max', 'allStarsMax'],
-        ['year_min', 'allYearMin'], ['year_max', 'allYearMax'],
-        ['dur_min', 'allDurMin'], ['dur_max', 'allDurMax'],
-        ['colore', 'allColore'], ['paese', 'allPaese'],
-        ['genre', 'allTmdbGenre'], ['vote_min', 'allTmdbVoteMin'],
-        ['person', 'allTmdbPerson'],
-        ['imdb_min', 'allImdbMin'], ['imdb_sort', 'allImdbSort'],
-      ];
-      for (const [paramName, elId] of allIds) {
-        if (mediaType === 'tv' && paramName === 'genre') continue;
-        const el = document.getElementById(elId);
-        const v = (el && !el.disabled) ? el.value.trim() : '';
-        if (v) params.set(paramName, v);
+    const allIds = [
+      ['stars_min', 'allStarsMin'], ['stars_max', 'allStarsMax'],
+      ['year_min', 'allYearMin'], ['year_max', 'allYearMax'],
+      ['dur_min', 'allDurMin'], ['dur_max', 'allDurMax'],
+      ['colore', 'allColore'], ['paese', 'allPaese'],
+      ['genre', 'allTmdbGenre'], ['vote_min', 'allTmdbVoteMin'],
+      ['person', 'allTmdbPerson'], ['imdb_min', 'allImdbMin'],
+    ];
+    for (const [paramName, elId] of allIds) {
+      const v = readFilter(elId);
+      if (!v) continue;
+      if (mediaType === 'tv' && paramName === 'paese') {
+        params.set('country', v);
+      } else {
+        params.set(paramName, v);
       }
     }
     if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
   } else if (searchSource === 'local') {
-    const ids = [
-      ['stars_min', 'starsMin'], ['stars_max', 'starsMax'],
-      ['year_min', 'yearMin'], ['year_max', 'yearMax'],
-      ['dur_min', 'durMin'], ['dur_max', 'durMax'],
-      ['colore', 'colore'], ['paese', 'paese'],
-      ['imdb_min', 'imdbMin'], ['imdb_sort', 'imdbSort'],
+    const localIds = [
+      ['stars_min', 'allStarsMin'], ['stars_max', 'allStarsMax'],
+      ['year_min', 'allYearMin'], ['year_max', 'allYearMax'],
+      ['dur_min', 'allDurMin'], ['dur_max', 'allDurMax'],
+      ['colore', 'allColore'], ['paese', 'allPaese'],
+      ['imdb_min', 'allImdbMin'],
     ];
-    for (const [paramName, elId] of ids) {
-      const v = document.getElementById(elId).value.trim();
+    for (const [paramName, elId] of localIds) {
+      const v = readFilter(elId);
       if (v) params.set(paramName, v);
     }
-
     if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
   } else if (searchSource === 'tmdb') {
-    if (advIsOpen || mediaType !== 'tv') {
-      const tmdbIds = [
-        ['year_min', 'tmdbYearMin'], ['year_max', 'tmdbYearMax'],
-        ['genre', 'tmdbGenre'], ['country', 'tmdbCountry'],
-        ['vote_min', 'tmdbVoteMin'], ['person', 'tmdbPerson'],
-        ['dur_min', 'tmdbDurMin'], ['dur_max', 'tmdbDurMax'],
-      ];
-      for (const [paramName, elId] of tmdbIds) {
-        if (mediaType === 'tv' && (paramName === 'genre' || paramName === 'dur_min' || paramName === 'dur_max')) continue;
-        const el = document.getElementById(elId);
-        const v = el ? el.value.trim() : '';
-        if (v) params.set(paramName, v);
-      }
-    }
-    if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
-  } else if (searchSource === 'imdb') {
-    const imdbIds = [
-      ['year_min', 'imdbTabYearMin'], ['year_max', 'imdbTabYearMax'],
-      ['dur_min', 'imdbTabDurMin'], ['dur_max', 'imdbTabDurMax'],
-      ['imdb_min', 'imdbTabMin'], ['imdb_sort', 'imdbTabSort'],
+    const tmdbIds = [
+      ['year_min', 'allYearMin'], ['year_max', 'allYearMax'],
+      ['genre', 'allTmdbGenre'], ['country', 'allPaese'],
+      ['vote_min', 'allTmdbVoteMin'], ['person', 'allTmdbPerson'],
+      ['dur_min', 'allDurMin'], ['dur_max', 'allDurMax'],
+      ['imdb_min', 'allImdbMin'],
     ];
-    for (const [paramName, elId] of imdbIds) {
-      const el = document.getElementById(elId);
-      const v = el ? el.value.trim() : '';
+    for (const [paramName, elId] of tmdbIds) {
+      const v = readFilter(elId);
       if (v) params.set(paramName, v);
     }
+    if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
+  } else if (searchSource === 'omdb') {
+    const omdbIds = [
+      ['year_min', 'allYearMin'], ['year_max', 'allYearMax'],
+      ['imdb_min', 'allImdbMin'],
+    ];
+    for (const [paramName, elId] of omdbIds) {
+      const v = readFilter(elId);
+      if (v) params.set(paramName, v);
+    }
+    if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
   } else {
     if (checkedFields.length > 0) params.set('fields', checkedFields.join(','));
   }
@@ -3526,9 +3631,7 @@ window.setMediaType = function(nextType) {
   mediaType = next;
   searchTabState.mediaType = next;
   // Reset incompatible residual advanced filters on search media switch
-  ['allYearMin', 'allYearMax', 'allTmdbGenre', 'allTmdbVoteMin', 'allTmdbPerson', 'allPaese',
-    'tmdbYearMin', 'tmdbYearMax', 'tmdbGenre', 'tmdbCountry', 'tmdbVoteMin', 'tmdbPerson', 'tmdbDurMin', 'tmdbDurMax',
-  ].forEach(id => {
+  ['allTmdbGenre', 'allTmdbPerson', 'allDurMin', 'allDurMax', 'allColore', 'allStarsMin', 'allStarsMax'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.value = '';
   });

@@ -47,356 +47,230 @@
         <button type="button" id="sourceTmdbBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('tmdb')">TMDB</button>
         <button type="button" id="sourceOmdbBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('omdb')">OMDb</button>
       </div>
-      <button type="button" id="advToggle" class="btn-link" style="display:none;">Filtri avanzati ▾</button>
+      <button type="button" id="advToggle" class="adv-toggle-btn" aria-expanded="false" aria-controls="advPanel">Filtri avanzati ▾</button>
+    </div>
+  </div>
+
+  <div id="advPanel" class="adv-panel" aria-label="Filtri avanzati">
+    <div id="advAllFilters" class="adv-grid">
+      <div class="adv-field" id="fieldAllYearMin">
+        <label for="allYearMin">
+          <span>ANNO DA</span>
+          <span class="adv-label-dots" id="dotsAllYearMin" title="Mereghetti · TMDB · OMDb">
+            <span class="search-src-dot local" aria-hidden="true"></span>
+            <span class="search-src-dot tmdb" aria-hidden="true"></span>
+            <span class="search-src-dot omdb" aria-hidden="true"></span>
+          </span>
+        </label>
+        <input id="allYearMin" type="number" placeholder="es. 1980" min="1895" max="2027" />
+      </div>
+      <div class="adv-field" id="fieldAllYearMax">
+        <label for="allYearMax">
+          <span>ANNO A</span>
+          <span class="adv-label-dots" id="dotsAllYearMax" title="Mereghetti · TMDB · OMDb">
+            <span class="search-src-dot local" aria-hidden="true"></span>
+            <span class="search-src-dot tmdb" aria-hidden="true"></span>
+            <span class="search-src-dot omdb" aria-hidden="true"></span>
+          </span>
+        </label>
+        <input id="allYearMax" type="number" placeholder="es. 2025" min="1895" max="2027" />
+      </div>
+      <div class="adv-field" id="fieldAllDurMin">
+        <label for="allDurMin">
+          <span>DURATA MIN (MIN)</span>
+          <span class="adv-label-dots" id="dotsAllDurMin" title="Mereghetti · TMDB">
+            <span class="search-src-dot local" aria-hidden="true"></span>
+            <span class="search-src-dot tmdb" aria-hidden="true"></span>
+          </span>
+        </label>
+        <input id="allDurMin" type="number" placeholder="es. 60" min="1" max="999" />
+      </div>
+      <div class="adv-field" id="fieldAllDurMax">
+        <label for="allDurMax">
+          <span>DURATA MAX (MIN)</span>
+          <span class="adv-label-dots" id="dotsAllDurMax" title="Mereghetti · TMDB">
+            <span class="search-src-dot local" aria-hidden="true"></span>
+            <span class="search-src-dot tmdb" aria-hidden="true"></span>
+          </span>
+        </label>
+        <input id="allDurMax" type="number" placeholder="es. 150" min="1" max="999" />
+      </div>
+
+      <div class="adv-field" id="fieldAllGenre">
+        <label for="allTmdbGenre">
+          <span>GENERE</span>
+          <span class="adv-label-dots" title="TMDB">
+            <span class="search-src-dot tmdb" aria-hidden="true"></span>
+          </span>
+        </label>
+        <select id="allTmdbGenre">
+          <option value="">Tutti i generi</option>
+          <option value="28">Azione</option>
+          <option value="12">Avventura</option>
+          <option value="16">Animazione</option>
+          <option value="35">Commedia</option>
+          <option value="80">Crime</option>
+          <option value="99">Documentario</option>
+          <option value="18">Dramma</option>
+          <option value="10751">Famiglia</option>
+          <option value="14">Fantasy</option>
+          <option value="36">Storia</option>
+          <option value="27">Horror</option>
+          <option value="10402">Musica</option>
+          <option value="9648">Mistero</option>
+          <option value="10749">Romance</option>
+          <option value="878">Fantascienza</option>
+          <option value="53">Thriller</option>
+          <option value="10752">Guerra</option>
+          <option value="37">Western</option>
+        </select>
+      </div>
+      <div class="adv-field" id="fieldAllPaese">
+        <label for="allPaese">
+          <span>PAESE</span>
+          <span class="adv-label-dots" id="dotsAllPaese" title="Mereghetti · TMDB">
+            <span class="search-src-dot local" aria-hidden="true"></span>
+            <span class="search-src-dot tmdb" aria-hidden="true"></span>
+          </span>
+        </label>
+        <input id="allPaese" type="text" list="tmdbCountryList" placeholder="es. Italia, Usa, IT..." />
+        <datalist id="tmdbCountryList">
+          <option value="IT">Italia</option>
+          <option value="US">Stati Uniti</option>
+          <option value="FR">Francia</option>
+          <option value="GB">Regno Unito</option>
+          <option value="DE">Germania</option>
+          <option value="ES">Spagna</option>
+          <option value="JP">Giappone</option>
+          <option value="KR">Corea del Sud</option>
+          <option value="CA">Canada</option>
+          <option value="BR">Brasile</option>
+        </datalist>
+      </div>
+      <div class="adv-field" id="fieldAllPerson">
+        <label for="allTmdbPerson">
+          <span>REGISTA / ATTORE</span>
+          <span class="adv-label-dots" title="TMDB">
+            <span class="search-src-dot tmdb" aria-hidden="true"></span>
+          </span>
+        </label>
+        <input id="allTmdbPerson" type="text" placeholder="es. Scorsese, De Niro..." />
+      </div>
+      <div class="adv-field" id="fieldAllColore">
+        <label for="allColore">
+          <span>COLORE</span>
+          <span class="adv-label-dots" title="Mereghetti">
+            <span class="search-src-dot local" aria-hidden="true"></span>
+          </span>
+        </label>
+        <select id="allColore">
+          <option value="">Tutti</option>
+          <option value="col">Colori (col)</option>
+          <option value="b/n">Bianco e nero (b/n)</option>
+        </select>
+      </div>
+
+      <div class="adv-field" id="fieldAllStarsMin">
+        <label for="allStarsMin">
+          <span>STELLE MIN</span>
+          <span class="adv-label-dots" title="Mereghetti">
+            <span class="search-src-dot local" aria-hidden="true"></span>
+          </span>
+        </label>
+        <select id="allStarsMin">
+          <option value="">Qualsiasi</option>
+          <option value="0.5">0.5 ★</option>
+          <option value="1">1.0 ★</option>
+          <option value="1.5">1.5 ★</option>
+          <option value="2">2.0 ★</option>
+          <option value="2.5">2.5 ★</option>
+          <option value="3">3.0 ★</option>
+          <option value="3.5">3.5 ★</option>
+          <option value="4">4.0 ★</option>
+        </select>
+      </div>
+      <div class="adv-field" id="fieldAllStarsMax">
+        <label for="allStarsMax">
+          <span>STELLE MAX</span>
+          <span class="adv-label-dots" title="Mereghetti">
+            <span class="search-src-dot local" aria-hidden="true"></span>
+          </span>
+        </label>
+        <select id="allStarsMax">
+          <option value="">Qualsiasi</option>
+          <option value="0.5">0.5 ★</option>
+          <option value="1">1.0 ★</option>
+          <option value="1.5">1.5 ★</option>
+          <option value="2">2.0 ★</option>
+          <option value="2.5">2.5 ★</option>
+          <option value="3">3.0 ★</option>
+          <option value="3.5">3.5 ★</option>
+          <option value="4">4.0 ★</option>
+        </select>
+      </div>
+      <div class="adv-field" id="fieldAllVoteMin">
+        <label for="allTmdbVoteMin">
+          <span>VOTO TMDB MIN</span>
+          <span class="adv-label-dots" title="TMDB">
+            <span class="search-src-dot tmdb" aria-hidden="true"></span>
+          </span>
+        </label>
+        <select id="allTmdbVoteMin">
+          <option value="">Qualsiasi</option>
+          <option value="5">5.0+</option>
+          <option value="6">6.0+</option>
+          <option value="6.5">6.5+</option>
+          <option value="7">7.0+</option>
+          <option value="7.5">7.5+</option>
+          <option value="8">8.0+</option>
+          <option value="8.5">8.5+</option>
+        </select>
+      </div>
+      <div class="adv-field" id="fieldAllImdbMin">
+        <label for="allImdbMin">
+          <span>VOTO IMDB MIN</span>
+          <span class="adv-label-dots" title="IMDb locale · OMDb">
+            <span class="search-src-dot omdb" aria-hidden="true"></span>
+          </span>
+        </label>
+        <select id="allImdbMin">
+          <option value="">Qualsiasi</option>
+          <option value="5">≥ 5.0</option>
+          <option value="6">≥ 6.0</option>
+          <option value="6.5">≥ 6.5</option>
+          <option value="7">≥ 7.0</option>
+          <option value="7.5">≥ 7.5</option>
+          <option value="8">≥ 8.0</option>
+          <option value="8.5">≥ 8.5</option>
+        </select>
+      </div>
     </div>
 
-    <div id="advPanel" class="adv-panel">
-      <div id="advAllFilters">
-        <div class="adv-grid">
-          <div class="adv-field">
-            <label for="allStarsMin">Stelle minime <span class="filter-src-badge">solo Mereghetti</span></label>
-            <select id="allStarsMin">
-              <option value="">Qualsiasi</option>
-              <option value="0.5">0.5 ★</option>
-              <option value="1">1.0 ★</option>
-              <option value="1.5">1.5 ★</option>
-              <option value="2">2.0 ★</option>
-              <option value="2.5">2.5 ★</option>
-              <option value="3">3.0 ★</option>
-              <option value="3.5">3.5 ★</option>
-              <option value="4">4.0 ★</option>
-            </select>
-          </div>
-          <div class="adv-field">
-            <label for="allStarsMax">Stelle massime <span class="filter-src-badge">solo Mereghetti</span></label>
-            <select id="allStarsMax">
-              <option value="">Qualsiasi</option>
-              <option value="0.5">0.5 ★</option>
-              <option value="1">1.0 ★</option>
-              <option value="1.5">1.5 ★</option>
-              <option value="2">2.0 ★</option>
-              <option value="2.5">2.5 ★</option>
-              <option value="3">3.0 ★</option>
-              <option value="3.5">3.5 ★</option>
-              <option value="4">4.0 ★</option>
-            </select>
-          </div>
-          <div class="adv-field">
-            <label for="allYearMin">Anno da <span class="filter-src-badge" id="badgeAllYearMin">Mereghetti · TMDB · OMDb</span></label>
-            <input id="allYearMin" type="number" placeholder="es. 1980" min="1895" max="2027" />
-          </div>
-          <div class="adv-field">
-            <label for="allYearMax">Anno a <span class="filter-src-badge" id="badgeAllYearMax">Mereghetti · TMDB · OMDb</span></label>
-            <input id="allYearMax" type="number" placeholder="es. 2025" min="1895" max="2027" />
-          </div>
-          <div class="adv-field">
-            <label for="allDurMin">Durata min (minuti) <span class="filter-src-badge" id="badgeAllDurMin">Mereghetti · TMDB</span></label>
-            <input id="allDurMin" type="number" placeholder="es. 60" min="1" max="999" />
-          </div>
-          <div class="adv-field">
-            <label for="allDurMax">Durata max (minuti) <span class="filter-src-badge" id="badgeAllDurMax">Mereghetti · TMDB</span></label>
-            <input id="allDurMax" type="number" placeholder="es. 150" min="1" max="999" />
-          </div>
-          <div class="adv-field">
-            <label for="allColore">Colore <span class="filter-src-badge">solo Mereghetti</span></label>
-            <select id="allColore">
-              <option value="">Tutti</option>
-              <option value="col">Colori (col)</option>
-              <option value="b/n">Bianco e nero (b/n)</option>
-            </select>
-          </div>
-          <div class="adv-field">
-            <label for="allPaese">Paese <span class="filter-src-badge" id="badgeAllPaese">Mereghetti · TMDB</span></label>
-            <input id="allPaese" type="text" placeholder="es. Italia, Usa, IT..." />
-          </div>
-          <div class="adv-field" id="fieldAllGenre">
-            <label for="allTmdbGenre">Genere <span class="filter-src-badge">solo TMDB</span></label>
-            <select id="allTmdbGenre">
-              <option value="">Tutti i generi</option>
-              <option value="28">Azione</option>
-              <option value="12">Avventura</option>
-              <option value="16">Animazione</option>
-              <option value="35">Commedia</option>
-              <option value="80">Crime</option>
-              <option value="99">Documentario</option>
-              <option value="18">Dramma</option>
-              <option value="10751">Famiglia</option>
-              <option value="14">Fantasy</option>
-              <option value="36">Storia</option>
-              <option value="27">Horror</option>
-              <option value="10402">Musica</option>
-              <option value="9648">Mistero</option>
-              <option value="10749">Romance</option>
-              <option value="878">Fantascienza</option>
-              <option value="53">Thriller</option>
-              <option value="10752">Guerra</option>
-              <option value="37">Western</option>
-            </select>
-          </div>
-          <div class="adv-field" id="fieldAllVoteMin">
-            <label for="allTmdbVoteMin">Voto minimo (TMDB) <span class="filter-src-badge">solo TMDB</span></label>
-            <select id="allTmdbVoteMin">
-              <option value="">Qualsiasi</option>
-              <option value="5">5.0+</option>
-              <option value="6">6.0+</option>
-              <option value="6.5">6.5+</option>
-              <option value="7">7.0+</option>
-              <option value="7.5">7.5+</option>
-              <option value="8">8.0+</option>
-              <option value="8.5">8.5+</option>
-            </select>
-          </div>
-          <div class="adv-field" id="fieldAllPerson">
-            <label for="allTmdbPerson">Regista / Attore <span class="filter-src-badge">solo TMDB</span></label>
-            <input id="allTmdbPerson" type="text" placeholder="es. Scorsese, De Niro..." />
-          </div>
-          <div class="adv-field">
-            <label for="allImdbMin">Voto IMDb minimo <span class="filter-src-badge">IMDb locale · OMDb</span></label>
-            <select id="allImdbMin">
-              <option value="">Qualsiasi</option>
-              <option value="5">≥ 5.0</option>
-              <option value="6">≥ 6.0</option>
-              <option value="6.5">≥ 6.5</option>
-              <option value="7">≥ 7.0</option>
-              <option value="7.5">≥ 7.5</option>
-              <option value="8">≥ 8.0</option>
-              <option value="8.5">≥ 8.5</option>
-            </select>
-          </div>
-          <div class="adv-field">
-            <label for="allImdbSort">Ordina per IMDb <span class="filter-src-badge">IMDb locale · OMDb</span></label>
-            <select id="allImdbSort">
-              <option value="">Predefinito</option>
-              <option value="imdb_rating_desc">Voto IMDb ↓ (dal più alto)</option>
-              <option value="imdb_rating_asc">Voto IMDb ↑ (dal più basso)</option>
-              <option value="imdb_votes_desc">Numero voti IMDb ↓</option>
-              <option value="imdb_votes_asc">Numero voti IMDb ↑</option>
-            </select>
-          </div>
+    <div class="adv-checks">
+      <div class="adv-checks-title">CAMPI DI RICERCA</div>
+      <div class="adv-checks-row">
+        <div class="adv-field-chips">
+          <label class="adv-field-chip is-checked"><input type="checkbox" name="fields" value="titolo_it" checked /><span class="adv-chip-check" aria-hidden="true">✓</span>Titolo</label>
+          <label class="adv-field-chip is-checked"><input type="checkbox" name="fields" value="titolo_orig" checked /><span class="adv-chip-check" aria-hidden="true">✓</span>Titolo orig.</label>
+          <label class="adv-field-chip is-checked"><input type="checkbox" name="fields" value="regista" checked /><span class="adv-chip-check" aria-hidden="true">✓</span>Regista</label>
+          <label class="adv-field-chip is-checked"><input type="checkbox" name="fields" value="cast" checked /><span class="adv-chip-check" aria-hidden="true">✓</span>Cast</label>
+          <label class="adv-field-chip is-checked"><input type="checkbox" name="fields" value="recensione" checked /><span class="adv-chip-check" aria-hidden="true">✓</span>Recensione</label>
+          <label class="adv-field-chip is-checked"><input type="checkbox" name="fields" value="paese" checked /><span class="adv-chip-check" aria-hidden="true">✓</span>Paese</label>
+          <label class="adv-field-chip is-checked"><input type="checkbox" name="fields" value="anno" checked /><span class="adv-chip-check" aria-hidden="true">✓</span>Anno</label>
+        </div>
+        <div class="adv-dot-legend" aria-label="Legenda fonti">
+          <span class="adv-dot-legend-item"><span class="search-src-dot local" aria-hidden="true"></span>Mereghetti</span>
+          <span class="adv-dot-legend-item"><span class="search-src-dot tmdb" aria-hidden="true"></span>TMDB</span>
+          <span class="adv-dot-legend-item"><span class="search-src-dot omdb" aria-hidden="true"></span>IMDb/OMDb</span>
         </div>
       </div>
+    </div>
 
-      <div id="advLocalFilters" style="display:none;">
-        <div class="adv-grid">
-        <div class="adv-field">
-          <label for="starsMin">Stelle minime</label>
-          <select id="starsMin">
-            <option value="">Qualsiasi</option>
-            <option value="0.5">0.5 ★</option>
-            <option value="1">1.0 ★</option>
-            <option value="1.5">1.5 ★</option>
-            <option value="2">2.0 ★</option>
-            <option value="2.5">2.5 ★</option>
-            <option value="3">3.0 ★</option>
-            <option value="3.5">3.5 ★</option>
-            <option value="4">4.0 ★</option>
-          </select>
-        </div>
-        <div class="adv-field">
-          <label for="starsMax">Stelle massime</label>
-          <select id="starsMax">
-            <option value="">Qualsiasi</option>
-            <option value="0.5">0.5 ★</option>
-            <option value="1">1.0 ★</option>
-            <option value="1.5">1.5 ★</option>
-            <option value="2">2.0 ★</option>
-            <option value="2.5">2.5 ★</option>
-            <option value="3">3.0 ★</option>
-            <option value="3.5">3.5 ★</option>
-            <option value="4">4.0 ★</option>
-          </select>
-        </div>
-        <div class="adv-field">
-          <label for="yearMin">Anno da</label>
-          <input id="yearMin" type="number" placeholder="es. 1980" min="1895" max="2026" />
-        </div>
-        <div class="adv-field">
-          <label for="yearMax">Anno a</label>
-          <input id="yearMax" type="number" placeholder="es. 1999" min="1895" max="2026" />
-        </div>
-        <div class="adv-field">
-          <label for="durMin">Durata min (minuti)</label>
-          <input id="durMin" type="number" placeholder="es. 60" min="1" max="999" />
-        </div>
-        <div class="adv-field">
-          <label for="durMax">Durata max (minuti)</label>
-          <input id="durMax" type="number" placeholder="es. 120" min="1" max="999" />
-        </div>
-        <div class="adv-field">
-          <label for="colore">Colore</label>
-          <select id="colore">
-            <option value="">Tutti</option>
-            <option value="col">Colori (col)</option>
-            <option value="b/n">Bianco e nero (b/n)</option>
-          </select>
-        </div>
-        <div class="adv-field">
-          <label for="paese">Paese</label>
-          <input id="paese" type="text" placeholder="es. Italia, Usa..." />
-        </div>
-        <div class="adv-field">
-          <label for="imdbMin">Voto IMDb minimo</label>
-          <select id="imdbMin">
-            <option value="">Qualsiasi</option>
-            <option value="5">≥ 5.0</option>
-            <option value="6">≥ 6.0</option>
-            <option value="6.5">≥ 6.5</option>
-            <option value="7">≥ 7.0</option>
-            <option value="7.5">≥ 7.5</option>
-            <option value="8">≥ 8.0</option>
-            <option value="8.5">≥ 8.5</option>
-          </select>
-        </div>
-        <div class="adv-field">
-          <label for="imdbSort">Ordina per IMDb</label>
-          <select id="imdbSort">
-            <option value="">Predefinito</option>
-            <option value="imdb_rating_desc">Voto IMDb ↓ (dal più alto)</option>
-            <option value="imdb_rating_asc">Voto IMDb ↑ (dal più basso)</option>
-            <option value="imdb_votes_desc">Numero voti IMDb ↓</option>
-            <option value="imdb_votes_asc">Numero voti IMDb ↑</option>
-          </select>
-        </div>
-      </div>
-      </div>
-
-      <div id="advImdbFilters" style="display:none;">
-        <div class="adv-grid">
-          <div class="adv-field">
-            <label for="imdbTabYearMin">Anno da</label>
-            <input id="imdbTabYearMin" type="number" placeholder="es. 1980" min="1895" max="2027" />
-          </div>
-          <div class="adv-field">
-            <label for="imdbTabYearMax">Anno a</label>
-            <input id="imdbTabYearMax" type="number" placeholder="es. 2025" min="1895" max="2027" />
-          </div>
-          <div class="adv-field">
-            <label for="imdbTabDurMin">Durata min (minuti)</label>
-            <input id="imdbTabDurMin" type="number" placeholder="es. 60" min="1" max="999" />
-          </div>
-          <div class="adv-field">
-            <label for="imdbTabDurMax">Durata max (minuti)</label>
-            <input id="imdbTabDurMax" type="number" placeholder="es. 150" min="1" max="999" />
-          </div>
-          <div class="adv-field">
-            <label for="imdbTabMin">Voto IMDb minimo</label>
-            <select id="imdbTabMin">
-              <option value="">Qualsiasi</option>
-              <option value="5">≥ 5.0</option>
-              <option value="6">≥ 6.0</option>
-              <option value="6.5">≥ 6.5</option>
-              <option value="7">≥ 7.0</option>
-              <option value="7.5">≥ 7.5</option>
-              <option value="8">≥ 8.0</option>
-              <option value="8.5">≥ 8.5</option>
-            </select>
-          </div>
-          <div class="adv-field">
-            <label for="imdbTabSort">Ordina per IMDb</label>
-            <select id="imdbTabSort">
-              <option value="">Rilevanza (voti ↓)</option>
-              <option value="imdb_rating_desc">Voto IMDb ↓ (dal più alto)</option>
-              <option value="imdb_rating_asc">Voto IMDb ↑ (dal più basso)</option>
-              <option value="imdb_votes_desc">Numero voti IMDb ↓</option>
-              <option value="imdb_votes_asc">Numero voti IMDb ↑</option>
-            </select>
-          </div>
-        </div>
-      </div>
-
-      <div id="advTmdbFilters" style="display:none;">
-        <div class="adv-grid">
-          <div class="adv-field">
-            <label for="tmdbYearMin">Anno da</label>
-            <input id="tmdbYearMin" type="number" placeholder="es. 1980" min="1895" max="2027" />
-          </div>
-          <div class="adv-field">
-            <label for="tmdbYearMax">Anno a</label>
-            <input id="tmdbYearMax" type="number" placeholder="es. 2025" min="1895" max="2027" />
-          </div>
-          <div class="adv-field">
-            <label for="tmdbGenre">Genere</label>
-            <select id="tmdbGenre">
-              <option value="">Tutti i generi</option>
-              <option value="28">Azione</option>
-              <option value="12">Avventura</option>
-              <option value="16">Animazione</option>
-              <option value="35">Commedia</option>
-              <option value="80">Crime</option>
-              <option value="99">Documentario</option>
-              <option value="18">Dramma</option>
-              <option value="10751">Famiglia</option>
-              <option value="14">Fantasy</option>
-              <option value="36">Storia</option>
-              <option value="27">Horror</option>
-              <option value="10402">Musica</option>
-              <option value="9648">Mistero</option>
-              <option value="10749">Romance</option>
-              <option value="878">Fantascienza</option>
-              <option value="53">Thriller</option>
-              <option value="10752">Guerra</option>
-              <option value="37">Western</option>
-            </select>
-          </div>
-          <div class="adv-field">
-            <label for="tmdbCountry">Paese di produzione</label>
-            <input id="tmdbCountry" type="text" list="tmdbCountryList" placeholder="es. IT, US, FR..." />
-            <datalist id="tmdbCountryList">
-              <option value="IT">Italia</option>
-              <option value="US">Stati Uniti</option>
-              <option value="FR">Francia</option>
-              <option value="GB">Regno Unito</option>
-              <option value="DE">Germania</option>
-              <option value="ES">Spagna</option>
-              <option value="JP">Giappone</option>
-              <option value="KR">Corea del Sud</option>
-              <option value="CA">Canada</option>
-              <option value="BR">Brasile</option>
-            </datalist>
-          </div>
-          <div class="adv-field">
-            <label for="tmdbVoteMin">Voto minimo (TMDB)</label>
-            <select id="tmdbVoteMin">
-              <option value="">Qualsiasi</option>
-              <option value="5">5.0+</option>
-              <option value="6">6.0+</option>
-              <option value="6.5">6.5+</option>
-              <option value="7">7.0+</option>
-              <option value="7.5">7.5+</option>
-              <option value="8">8.0+</option>
-              <option value="8.5">8.5+</option>
-            </select>
-          </div>
-          <div class="adv-field">
-            <label for="tmdbPerson">Regista / Attore</label>
-            <input id="tmdbPerson" type="text" placeholder="es. Scorsese, De Niro..." />
-          </div>
-          <div class="adv-field">
-            <label for="tmdbDurMin">Durata min (minuti)</label>
-            <input id="tmdbDurMin" type="number" placeholder="es. 60" min="1" max="999" />
-          </div>
-          <div class="adv-field">
-            <label for="tmdbDurMax">Durata max (minuti)</label>
-            <input id="tmdbDurMax" type="number" placeholder="es. 150" min="1" max="999" />
-          </div>
-        </div>
-      </div>
-
-      <div class="adv-checks">
-        <span class="adv-checks-title">Cerca in:</span>
-        <label><input type="checkbox" name="fields" value="titolo_it" checked /> Titolo</label>
-        <label><input type="checkbox" name="fields" value="titolo_orig" checked /> Titolo orig.</label>
-        <label><input type="checkbox" name="fields" value="regista" checked /> Regista</label>
-        <label><input type="checkbox" name="fields" value="cast" checked /> Cast</label>
-        <label><input type="checkbox" name="fields" value="recensione" checked /> Recensione</label>
-        <label><input type="checkbox" name="fields" value="paese" checked /> Paese</label>
-        <label><input type="checkbox" name="fields" value="anno" checked /> Anno</label>
-      </div>
-
-      <div class="adv-actions">
-        <span id="advFilterHint" class="adv-filter-hint">Modifica i filtri e premi «Applica filtri» per aggiornare i risultati</span>
-        <button type="button" id="applyFiltersBtn" class="btn-ai" disabled>Applica filtri</button>
-        <button type="button" id="resetBtn" class="btn-link">Azzera filtri</button>
+    <div class="adv-actions">
+      <span id="advFilterHint" class="adv-filter-hint">Modifica i filtri e premi «Applica filtri» per aggiornare i risultati</span>
+      <div class="adv-actions-btns">
+        <button type="button" id="resetBtn" class="adv-reset-pill">↻ Chiudi e azzera filtri</button>
+        <button type="button" id="applyFiltersBtn" class="adv-apply-pill" disabled>Applica filtri</button>
       </div>
     </div>
   </div>

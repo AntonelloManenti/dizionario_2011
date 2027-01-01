@@ -361,6 +361,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 flat = {k: v[0] for k, v in qs.items() if v}
                 q = flat.get("q", "")
                 mtype = str(flat.get("media_type") or "movie").strip().lower()
+                imdb_min_raw = flat.get("imdb_min", "").strip()
+                imdb_min = float(imdb_min_raw) if imdb_min_raw else None
                 settings = load_settings(ctx.settings_path)
                 fn = (
                     (lambda: search_tv_sources(q, settings.get("tmdb_api_key", ""), filters=flat))
@@ -369,7 +371,11 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 )
                 res, web_items, web_st = _run_with_parallel_web(fn, q, settings)
                 for g in (res.get("groups") or []):
-                    g["items"] = enrich_films_with_imdb(g.get("items") or [])
+                    g_items = enrich_films_with_imdb(g.get("items") or [])
+                    if imdb_min is not None:
+                        g_items = filter_and_sort_by_imdb(g_items, imdb_min=imdb_min)
+                        g["total_count"] = len(g_items)
+                    g["items"] = g_items
                 res["web_results"] = web_items
                 res["web_status"] = web_st
                 status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
@@ -380,6 +386,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 qs = urllib.parse.parse_qs(parsed.query)
                 flat = {k: v[0] for k, v in qs.items() if v}
                 q = flat.get("q", "")
+                imdb_min_raw = flat.get("imdb_min", "").strip()
+                imdb_min = float(imdb_min_raw) if imdb_min_raw else None
                 settings = load_settings(ctx.settings_path)
                 res, web_items, web_st = _run_with_parallel_web(
                     lambda: search_omdb(q, settings.get("omdb_api_key", ""), filters=flat),
@@ -387,7 +395,11 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     settings,
                 )
                 for g in (res.get("groups") or []):
-                    g["items"] = enrich_films_with_imdb(g.get("items") or [])
+                    g_items = enrich_films_with_imdb(g.get("items") or [])
+                    if imdb_min is not None:
+                        g_items = filter_and_sort_by_imdb(g_items, imdb_min=imdb_min)
+                        g["total_count"] = len(g_items)
+                    g["items"] = g_items
                 res["web_results"] = web_items
                 res["web_status"] = web_st
                 status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
