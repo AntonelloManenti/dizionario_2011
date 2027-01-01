@@ -251,35 +251,82 @@ def _localize_tv_genre_name(genre_id: Any, raw_name: str) -> str:
     return _TV_GENRE_IT_OVERRIDES.get(gid, raw_name)
 
 
+def _format_person_role_it(dept: str, gender: Any, is_tv: bool) -> str:
+    d = str(dept or "").strip().lower()
+    g = int(gender) if str(gender or "").isdigit() else 0
+    if d == "directing":
+        return "Regista"
+    if d in ("creator", "writing") and is_tv:
+        return "Creatrice" if g == 1 else ("Creatore" if g == 2 else "Creatore/Regista")
+    if d == "acting":
+        return "Attrice" if g == 1 else ("Attore" if g == 2 else "Attore/Attrice")
+    return "Creatore/Regista" if is_tv else "Regista"
+
+
+def _is_relevant_discover_person(person: dict[str, Any], is_tv: bool) -> bool:
+    dept = str(person.get("known_for_department") or "").strip().lower()
+    allowed = {"acting", "directing", "creator", "writing"} if is_tv else {"acting", "directing"}
+    if dept in allowed:
+        return True
+    if not dept:
+        kf = person.get("known_for") or []
+        target_media = "tv" if is_tv else "movie"
+        return any(isinstance(k, dict) and k.get("media_type") == target_media for k in kf)
+    return False
+
+
+def _filter_person_credits_for_discover(cdata: dict[str, Any], is_tv: bool) -> list[dict[str, Any]]:
+    """Keep only acting roles and directing/creating roles from TMDB person credits."""
+    crew = cdata.get("crew") or []
+    if is_tv:
+        key_crew = [s for s in crew if isinstance(s, dict) and s.get("job") in ("Director", "Creator", "Series Director")]
+    else:
+        key_crew = [m for m in crew if isinstance(m, dict) and m.get("job") == "Director"]
+    cast = [c for c in (cdata.get("cast") or []) if isinstance(c, dict)]
+    return key_crew + cast
+
+
 def suggest_tmdb_titles(
     query: str,
     api_key: str,
     media_type: str = "movie",
     limit: int = 8,
+    include_people: bool = False,
 ) -> dict[str, Any]:
-    """Lightweight single-call TMDB autocomplete for the 'Simili a...' popover."""
+    """Lightweight TMDB autocomplete for 'Simili a...' (titles) and 'Cerca' (titles + people)."""
     key = (api_key or "").strip()
     if not key:
-        return {"ok": False, "missing_key": True, "error": "API Key TMDB non configurata.", "items": []}
+        return {"ok": False, "missing_key": True, "error": "API Key TMDB non configurata.", "items": [], "people": []}
     q = str(query or "").strip()
     if len(q) < 2:
-        return {"ok": True, "items": []}
+        return {"ok": True, "items": [], "people": []}
     mtype = "tv" if str(media_type or "movie").strip().lower() == "tv" else "movie"
     is_tv = mtype == "tv"
     path = "/search/tv" if is_tv else "/search/movie"
+    person_data: dict[str, Any] = {}
     try:
-        data = _tmdb_get(path, key, {"query": q, "include_adult": "false", "page": 1})
+        if include_people:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f_titles = pool.submit(_tmdb_get, path, key, {"query": q, "include_adult": "false", "page": 1})
+                f_people = pool.submit(_tmdb_get, "/search/person", key, {"query": q, "include_adult": "false", "page": 1})
+                data = f_titles.result()
+                try:
+                    person_data = f_people.result()
+                except Exception:
+                    person_data = {}
+        else:
+            data = _tmdb_get(path, key, {"query": q, "include_adult": "false", "page": 1})
     except WikiHttpError as exc:
         if exc.status == 401:
-            return {"ok": False, "missing_key": True, "error": "API Key TMDB non valida (401).", "items": []}
-        return {"ok": False, "error": f"Errore TMDB (HTTP {exc.status}).", "items": []}
+            return {"ok": False, "missing_key": True, "error": "API Key TMDB non valida (401).", "items": [], "people": []}
+        return {"ok": False, "error": f"Errore TMDB (HTTP {exc.status}).", "items": [], "people": []}
     except Exception as exc:
-        return {"ok": False, "error": f"Errore connessione TMDB: {exc}", "items": []}
+        return {"ok": False, "error": f"Errore connessione TMDB: {exc}", "items": [], "people": []}
 
     raw_results = data.get("results") or []
     seen_ids: set[int] = set()
     items: list[dict[str, Any]] = []
-    cap = max(1, min(int(limit or 8), 15))
+    cap = max(1, min(int(limit or (5 if include_people else 8)), 15))
     for stub in raw_results:
         if not isinstance(stub, dict):
             continue
@@ -303,6 +350,7 @@ def suggest_tmdb_titles(
         poster_path = str(stub.get("poster_path") or "").strip()
         items.append(
             {
+                "kind": "title",
                 "id": rid_int,
                 "media_type": mtype,
                 "titolo_it": title_it,
@@ -313,7 +361,225 @@ def suggest_tmdb_titles(
         )
         if len(items) >= cap:
             break
-    return {"ok": True, "media_type": mtype, "items": items}
+
+    people: list[dict[str, Any]] = []
+    if include_people:
+        seen_pids: set[int] = set()
+        for p in (person_data.get("results") or []):
+            if not isinstance(p, dict) or not _is_relevant_discover_person(p, is_tv):
+                continue
+            try:
+                pid_int = int(p.get("id"))
+            except (ValueError, TypeError):
+                continue
+            if pid_int <= 0 or pid_int in seen_pids:
+                continue
+            name = str(p.get("name") or "").strip()
+            if not name:
+                continue
+            seen_pids.add(pid_int)
+            kf_all = [k for k in (p.get("known_for") or []) if isinstance(k, dict)]
+            kf_matching = [k for k in kf_all if k.get("media_type") == mtype]
+            kf_src = kf_matching or kf_all
+            kf_titles: list[str] = []
+            for k in kf_src:
+                kt = str(k.get("title") or k.get("name") or k.get("original_title") or k.get("original_name") or "").strip()
+                if kt and kt not in kf_titles:
+                    kf_titles.append(kt)
+                if len(kf_titles) >= 2:
+                    break
+            profile_path = str(p.get("profile_path") or "").strip()
+            people.append(
+                {
+                    "kind": "person",
+                    "id": pid_int,
+                    "media_type": mtype,
+                    "name": name,
+                    "role": _format_person_role_it(str(p.get("known_for_department") or ""), p.get("gender"), is_tv),
+                    "known_for": ", ".join(kf_titles),
+                    "profile_url": f"https://image.tmdb.org/t/p/w92{profile_path}" if profile_path else "",
+                }
+            )
+            if len(people) >= 3:
+                break
+
+    res: dict[str, Any] = {"ok": True, "media_type": mtype, "items": items}
+    if include_people:
+        res["people"] = people
+    return res
+
+
+def search_tmdb_for_discover(
+    query: str,
+    api_key: str,
+    media_type: str = "movie",
+    person_id: int | None = None,
+    limit: int = 30,
+) -> dict[str, Any]:
+    """Search TMDB strictly by title, director/creator, and actor/actress formatted as Discover cards."""
+    key = (api_key or "").strip()
+    if not key:
+        return {"ok": False, "missing_key": True, "error": "API Key TMDB non configurata.", "items": []}
+    mtype = "tv" if str(media_type or "movie").strip().lower() == "tv" else "movie"
+    is_tv = mtype == "tv"
+    cap = max(1, min(int(limit or 30), 50))
+    q = str(query or "").strip()
+
+    pid: int | None = None
+    if person_id is not None and str(person_id).strip():
+        try:
+            pid_val = int(person_id)
+            if pid_val > 0:
+                pid = pid_val
+        except (ValueError, TypeError):
+            pid = None
+
+    if pid is None and not q:
+        return {"ok": True, "media_type": mtype, "items": [], "total": 0, "total_results": 0, "missing_summary_ids": []}
+
+    raw_title_stubs: list[dict[str, Any]] = []
+    raw_person_stubs: list[dict[str, Any]] = []
+
+    try:
+        if pid is not None:
+            credits_path = f"/person/{pid}/{'tv_credits' if is_tv else 'movie_credits'}"
+            cdata = _tmdb_get(credits_path, key)
+            raw_person_stubs = _filter_person_credits_for_discover(cdata, is_tv)
+        else:
+            search_path = "/search/tv" if is_tv else "/search/movie"
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f_titles = pool.submit(_tmdb_get, search_path, key, {"query": q, "include_adult": "false", "page": 1})
+                f_people = pool.submit(_tmdb_get, "/search/person", key, {"query": q, "include_adult": "false", "page": 1})
+                title_res = f_titles.result()
+                try:
+                    person_res = f_people.result()
+                except Exception:
+                    person_res = {}
+
+            raw_title_stubs = [s for s in (title_res.get("results") or []) if isinstance(s, dict)]
+            relevant_people = [
+                p for p in (person_res.get("results") or [])
+                if isinstance(p, dict) and p.get("id") and _is_relevant_discover_person(p, is_tv)
+            ][:3]
+
+            if relevant_people:
+                credits_suffix = "tv_credits" if is_tv else "movie_credits"
+                with ThreadPoolExecutor(max_workers=3) as pool:
+                    futs = [
+                        pool.submit(_tmdb_get, f"/person/{int(p['id'])}/{credits_suffix}", key)
+                        for p in relevant_people
+                    ]
+                    for fut in futs:
+                        try:
+                            cdata = fut.result()
+                        except Exception:
+                            continue
+                        raw_person_stubs.extend(_filter_person_credits_for_discover(cdata, is_tv))
+    except WikiHttpError as exc:
+        if exc.status == 401:
+            return {"ok": False, "missing_key": True, "error": "API Key TMDB non valida (401).", "items": []}
+        if exc.status == 429:
+            return {"ok": False, "error": "Limite richieste TMDB superato (429). Riprova tra poco.", "items": []}
+        return {"ok": False, "error": f"Errore TMDB (HTTP {exc.status}).", "items": []}
+    except Exception as exc:
+        return {"ok": False, "error": f"Errore connessione TMDB: {exc}", "items": []}
+
+    # Deduplicate by TMDB id, keeping track of match origin for relevance ordering
+    merged_by_id: dict[int, tuple[dict[str, Any], bool, bool]] = {}
+    for stub in raw_title_stubs:
+        try:
+            rid = int(stub.get("id"))
+        except (ValueError, TypeError):
+            continue
+        if rid <= 0:
+            continue
+        if rid not in merged_by_id:
+            merged_by_id[rid] = (stub, True, False)
+
+    for stub in raw_person_stubs:
+        try:
+            rid = int(stub.get("id"))
+        except (ValueError, TypeError):
+            continue
+        if rid <= 0:
+            continue
+        if rid in merged_by_id:
+            prev_stub, from_t, _ = merged_by_id[rid]
+            merged_by_id[rid] = (prev_stub, from_t, True)
+        else:
+            merged_by_id[rid] = (stub, False, True)
+
+    q_low = q.lower()
+
+    def _rank_key(entry: tuple[dict[str, Any], bool, bool]) -> tuple[int, float, int]:
+        stub, from_title, from_person = entry
+        pop = float(stub.get("popularity") or 0.0)
+        votes = int(stub.get("vote_count") or 0)
+        if pid is not None:
+            return (0, -pop, -votes)
+        t_it = str((stub.get("name") if is_tv else stub.get("title")) or "").strip().lower()
+        t_orig = str((stub.get("original_name") if is_tv else stub.get("original_title")) or "").strip().lower()
+        if q_low and (t_it == q_low or t_orig == q_low):
+            tier = 0
+        elif from_person or (q_low and (q_low in t_it or q_low in t_orig)):
+            tier = 1
+        elif from_title:
+            tier = 2
+        else:
+            tier = 3
+        return (tier, -pop, -votes)
+
+    ranked_stubs = [e[0] for e in sorted(merged_by_id.values(), key=_rank_key)][:cap]
+
+    try:
+        genres_list = get_tmdb_genres(key, media_type=mtype)
+    except Exception:
+        genres_list = []
+    genre_map = {int(g["id"]): str(g["name"]) for g in genres_list if g.get("id") and g.get("name")}
+
+    items: list[dict[str, Any]] = []
+    missing_summary_ids: list[int] = []
+    for stub in ranked_stubs:
+        rid_int = int(stub["id"])
+        item = _format_discover_movie_as_unified(stub, genre_map, media_type=mtype)
+        if is_tv:
+            cached_tv = _get_cached_tv_summary(rid_int)
+            if cached_tv is not None:
+                item["stagioni"] = cached_tv.get("stagioni")
+                item["episodi"] = cached_tv.get("episodi")
+                item["seasons"] = cached_tv.get("seasons") or []
+                if cached_tv.get("last_episode_air_date"):
+                    item["last_episode_air_date"] = cached_tv["last_episode_air_date"]
+                if cached_tv.get("durata_min"):
+                    item["durata_min"] = cached_tv["durata_min"]
+                item["popularity"] = float(cached_tv.get("popularity") or stub.get("popularity") or 0.0)
+                item["summary_cached"] = True
+            else:
+                item["summary_cached"] = False
+                missing_summary_ids.append(rid_int)
+        else:
+            cached_m = _get_cached_movie_summary(rid_int)
+            if cached_m is not None:
+                if cached_m.get("regista"):
+                    item["regista"] = cached_m["regista"]
+                if cached_m.get("durata_min"):
+                    item["durata_min"] = cached_m["durata_min"]
+                if cached_m.get("paese"):
+                    item["paese"] = cached_m["paese"]
+                item["summary_cached"] = True
+            else:
+                item["summary_cached"] = False
+                missing_summary_ids.append(rid_int)
+        items.append(item)
+
+    return {
+        "ok": True,
+        "media_type": mtype,
+        "items": items,
+        "total": len(items),
+        "total_results": len(items),
+        "missing_summary_ids": missing_summary_ids,
+    }
 
 
 def get_tmdb_recommendations_for_discover(

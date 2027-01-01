@@ -949,6 +949,94 @@ class TestTmdbSearch(unittest.TestCase):
             self.assertEqual(seen_params[-1]["sort_by"], "primary_release_date.desc")
             self.assertEqual(seen_params[-1]["primary_release_date.lte"], "1989-12-31")
 
+    def test_discover_search_and_suggest_with_people(self) -> None:
+        import app.tmdb as tmdb_mod
+
+        def fake_tmdb(path: str, api_key: str, extra_params: dict | None = None) -> dict:
+            if path == "/genre/movie/list":
+                return {"genres": [{"id": 18, "name": "Dramma"}, {"id": 878, "name": "Fantascienza"}]}
+            if path == "/genre/tv/list":
+                return {"genres": [{"id": 18, "name": "Dramma"}]}
+            if path == "/search/movie":
+                return {
+                    "results": [
+                        {"id": 10, "title": "Nolan Documentary", "original_title": "Nolan Documentary", "release_date": "2020-01-01", "popularity": 10.0, "vote_count": 20, "genre_ids": [18]},
+                        {"id": 27205, "title": "Inception", "original_title": "Inception", "release_date": "2010-07-16", "popularity": 95.0, "vote_count": 35000, "genre_ids": [878]},
+                    ]
+                }
+            if path == "/search/tv":
+                return {
+                    "results": [
+                        {"id": 1396, "name": "Breaking Bad", "original_name": "Breaking Bad", "first_air_date": "2008-01-20", "popularity": 120.0, "vote_count": 14000, "genre_ids": [18]},
+                    ]
+                }
+            if path == "/search/person":
+                return {
+                    "results": [
+                        {
+                            "id": 525,
+                            "name": "Christopher Nolan",
+                            "known_for_department": "Directing",
+                            "gender": 2,
+                            "profile_path": "/nolan.jpg",
+                            "known_for": [{"media_type": "movie", "title": "Inception"}, {"media_type": "movie", "title": "Interstellar"}],
+                        },
+                        {
+                            "id": 999,
+                            "name": "Sound Guy",
+                            "known_for_department": "Sound",
+                            "gender": 2,
+                            "known_for": [],
+                        },
+                    ]
+                }
+            if path == "/person/525/movie_credits":
+                return {
+                    "crew": [
+                        {"id": 27205, "title": "Inception", "original_title": "Inception", "release_date": "2010-07-16", "popularity": 95.0, "vote_count": 35000, "job": "Director", "genre_ids": [878]},
+                        {"id": 157336, "title": "Interstellar", "original_title": "Interstellar", "release_date": "2014-11-05", "popularity": 140.0, "vote_count": 34000, "job": "Director", "genre_ids": [878]},
+                        {"id": 888, "title": "Produced Only", "original_title": "Produced Only", "release_date": "2013-06-14", "popularity": 50.0, "vote_count": 5000, "job": "Producer", "genre_ids": [18]},
+                    ],
+                    "cast": [],
+                }
+            if path == "/person/525/tv_credits":
+                return {
+                    "crew": [
+                        {"id": 1396, "name": "Breaking Bad", "original_name": "Breaking Bad", "first_air_date": "2008-01-20", "popularity": 120.0, "vote_count": 14000, "job": "Creator", "genre_ids": [18]},
+                        {"id": 777, "name": "Edited Show", "original_name": "Edited Show", "first_air_date": "2015-01-01", "popularity": 80.0, "vote_count": 500, "job": "Editor", "genre_ids": [18]},
+                    ],
+                    "cast": [
+                        {"id": 60059, "name": "Better Call Saul", "original_name": "Better Call Saul", "first_air_date": "2015-02-08", "popularity": 90.0, "vote_count": 4800, "genre_ids": [18]},
+                    ],
+                }
+            return {}
+
+        with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb):
+            # 1) Suggest with include_people filters out irrelevant departments (Sound)
+            s_res = tmdb_mod.suggest_tmdb_titles("Nolan", "k", media_type="movie", limit=5, include_people=True)
+            self.assertTrue(s_res["ok"])
+            self.assertEqual(len(s_res["items"]), 2)
+            self.assertEqual(len(s_res["people"]), 1)
+            self.assertEqual(s_res["people"][0]["name"], "Christopher Nolan")
+            self.assertEqual(s_res["people"][0]["role"], "Regista")
+            self.assertIn("Inception", s_res["people"][0]["known_for"])
+
+            # 2) Free movie search deduplicates Inception (title + director), excludes Producer-only
+            m_res = tmdb_mod.search_tmdb_for_discover("Nolan", "k", media_type="movie", limit=20)
+            self.assertTrue(m_res["ok"])
+            ids = [it["id"] for it in m_res["items"]]
+            self.assertEqual(len(ids), len(set(ids)))
+            self.assertIn(157336, ids)
+            self.assertIn(27205, ids)
+            self.assertNotIn(888, ids)
+
+            # 3) Person-scoped TV search keeps Creator + cast and excludes Editor
+            tv_res = tmdb_mod.search_tmdb_for_discover("", "k", media_type="tv", person_id=525, limit=20)
+            self.assertTrue(tv_res["ok"])
+            tv_ids = [it["id"] for it in tv_res["items"]]
+            self.assertEqual(tv_ids, [1396, 60059])
+            self.assertNotIn(777, tv_ids)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -67,6 +67,7 @@ from app.tmdb import (
     get_tmdb_tv_detail,
     get_tmdb_watch_providers_catalog,
     search_tmdb,
+    search_tmdb_for_discover,
     suggest_tmdb_titles,
 )
 from app.tv_sources import list_tv_sources, normalize_tv_record, search_tv_sources
@@ -469,13 +470,49 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 mtype = str((qs.get("media_type") or ["movie"])[0]).strip().lower()
                 if mtype not in ("movie", "tv"):
                     mtype = "movie"
-                raw_limit = (qs.get("limit") or ["8"])[0]
+                include_people = str((qs.get("include_people") or [""])[0]).strip().lower() in ("1", "true", "yes")
+                raw_limit = (qs.get("limit") or ["5" if include_people else "8"])[0]
                 try:
                     limit_val = max(1, min(int(raw_limit), 15))
                 except ValueError:
-                    limit_val = 8
+                    limit_val = 5 if include_people else 8
                 settings = load_settings(ctx.settings_path)
-                res = suggest_tmdb_titles(q, settings.get("tmdb_api_key", ""), media_type=mtype, limit=limit_val)
+                res = suggest_tmdb_titles(
+                    q,
+                    settings.get("tmdb_api_key", ""),
+                    media_type=mtype,
+                    limit=limit_val,
+                    include_people=include_people,
+                )
+                status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
+                self._send_json(res, status)
+                return
+
+            if path == "/api/tmdb/discover-search":
+                qs = urllib.parse.parse_qs(parsed.query)
+                q = (qs.get("q") or [""])[0]
+                mtype = str((qs.get("media_type") or ["movie"])[0]).strip().lower()
+                if mtype not in ("movie", "tv"):
+                    mtype = "movie"
+                raw_pid = (qs.get("person_id") or [""])[0].strip()
+                pid_val = int(raw_pid) if raw_pid.isdigit() else None
+                raw_limit = (qs.get("limit") or ["30"])[0]
+                try:
+                    limit_val = max(1, min(int(raw_limit), 50))
+                except ValueError:
+                    limit_val = 30
+                settings = load_settings(ctx.settings_path)
+                res = search_tmdb_for_discover(
+                    q,
+                    settings.get("tmdb_api_key", ""),
+                    media_type=mtype,
+                    person_id=pid_val,
+                    limit=limit_val,
+                )
+                if res.get("items"):
+                    if mtype == "tv":
+                        res["items"] = [normalize_tv_record(it, source="tmdb") for it in res["items"]]
+                    res["items"] = enrich_films_with_imdb(res["items"])
                 status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
                 self._send_json(res, status)
                 return

@@ -7,6 +7,7 @@ const API_ENDPOINTS = Object.freeze({
   tmdbSearch: '/api/tmdb/search',
   tmdbNovita: '/api/tmdb/novita',
   tmdbSuggest: '/api/tmdb/suggest',
+  tmdbDiscoverSearch: '/api/tmdb/discover-search',
   tmdbRecommendations: '/api/tmdb/recommendations',
   tmdbGenres: '/api/tmdb/genres',
   tmdbWatchProvidersCatalog: '/api/tmdb/watch-providers-catalog',
@@ -1199,10 +1200,14 @@ let novitaActivePreset = 'latest';
 let novitaFiltersOpen = false;
 let novitaSimilarTo = null; // { id, title, year } | null
 let novitaSimilarOpen = false;
-let novitaLastSurpriseKey = null;
 let novitaSimilarSuggestTimer = null;
 let novitaSimilarAbortCtrl = null;
 let novitaSimilarSuggestions = [];
+let novitaDiscoverSearch = null; // { query, personId, personName, personRole } | null
+let novitaSearchOpen = false;
+let novitaSearchSuggestTimer = null;
+let novitaSearchAbortCtrl = null;
+let novitaSearchSuggestions = { titles: [], people: [] };
 
 function createEmptyDiscoverState() {
   return {
@@ -1231,7 +1236,7 @@ function createEmptyDiscoverState() {
     activePreset: 'latest',
     filtersOpen: false,
     similarTo: null,
-    lastSurpriseKey: null,
+    discoverSearch: null,
   };
 }
 
@@ -1294,7 +1299,7 @@ function saveCurrentDiscoverState(mtype) {
   st.activePreset = novitaActivePreset;
   st.filtersOpen = novitaFiltersOpen;
   st.similarTo = novitaSimilarTo ? { ...novitaSimilarTo } : null;
-  st.lastSurpriseKey = novitaLastSurpriseKey;
+  st.discoverSearch = novitaDiscoverSearch ? { ...novitaDiscoverSearch } : null;
 }
 
 function loadDiscoverStateIntoGlobals(mtype) {
@@ -1327,7 +1332,8 @@ function loadDiscoverStateIntoGlobals(mtype) {
   novitaFiltersOpen = Boolean(st.filtersOpen);
   novitaSimilarTo = st.similarTo ? { ...st.similarTo } : null;
   novitaSimilarOpen = false;
-  novitaLastSurpriseKey = st.lastSurpriseKey || null;
+  novitaDiscoverSearch = st.discoverSearch ? { ...st.discoverSearch } : null;
+  novitaSearchOpen = false;
 }
 
 function restoreScrollPosition(y) {
@@ -3061,14 +3067,18 @@ document.addEventListener('click', (e) => {
   document.querySelectorAll('.country-more-menu.open').forEach(menu => {
     if (!e.target.closest('.country-more-wrap')) menu.classList.remove('open');
   });
-  if (novitaSimilarOpen && !e.target.closest('.novita-similar-wrap')) {
+  if (novitaSimilarOpen && !e.target.closest('.novita-similar-only-wrap')) {
     closeNovitaSimilarPopover();
+  }
+  if (novitaSearchOpen && !e.target.closest('.novita-search-wrap')) {
+    closeNovitaSearchPopover();
   }
 });
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && novitaSimilarOpen) {
-    closeNovitaSimilarPopover();
+  if (e.key === 'Escape') {
+    if (novitaSimilarOpen) closeNovitaSimilarPopover();
+    if (novitaSearchOpen) closeNovitaSearchPopover();
   }
 });
 
@@ -3124,9 +3134,10 @@ function clearNovitaManualFiltersState() {
 }
 
 function syncNovitaPresetWithManualFilters() {
-  if (novitaSimilarTo) {
-    // /recommendations does not support /discover filters: switch cleanly to Intero catalogo + filter
+  if (novitaSimilarTo || novitaDiscoverSearch) {
+    // /recommendations and /search do not support /discover filters: switch cleanly to Intero catalogo + filter
     novitaSimilarTo = null;
+    novitaDiscoverSearch = null;
     novitaActivePreset = 'catalog';
     return true;
   }
@@ -3146,8 +3157,22 @@ function closeNovitaSimilarPopover() {
     try { novitaSimilarAbortCtrl.abort(); } catch {}
     novitaSimilarAbortCtrl = null;
   }
-  document.querySelectorAll('.novita-similar-popover.open').forEach(el => el.classList.remove('open'));
+  document.querySelectorAll('.novita-similar-only-popover.open').forEach(el => el.classList.remove('open'));
   document.querySelectorAll('.novita-tool-similar[aria-expanded="true"]').forEach(el => el.setAttribute('aria-expanded', 'false'));
+}
+
+function closeNovitaSearchPopover() {
+  novitaSearchOpen = false;
+  if (novitaSearchSuggestTimer) {
+    clearTimeout(novitaSearchSuggestTimer);
+    novitaSearchSuggestTimer = null;
+  }
+  if (novitaSearchAbortCtrl) {
+    try { novitaSearchAbortCtrl.abort(); } catch {}
+    novitaSearchAbortCtrl = null;
+  }
+  document.querySelectorAll('.novita-search-popover.open').forEach(el => el.classList.remove('open'));
+  document.querySelectorAll('.novita-tool-search[aria-expanded="true"]').forEach(el => el.setAttribute('aria-expanded', 'false'));
 }
 
 const NOVITA_RECENT_YEARS = ['2026', '2025', '2024', '2023', '2022', '2021', '2020'];
@@ -3233,6 +3258,7 @@ window.setMediaType = function(nextType) {
   if (appMode === 'discover') {
     if (discoverMediaType === next) return;
     closeNovitaSimilarPopover();
+    closeNovitaSearchPopover();
     discoverStates[discoverMediaType].scrollY = window.scrollY;
     saveCurrentDiscoverState(discoverMediaType);
     discoverMediaType = next;
@@ -3284,7 +3310,9 @@ window.setNovitaMediaType = function(mtype) {
 window.selectNovitaPreset = function(presetKey) {
   const key = String(presetKey || 'latest').trim();
   novitaSimilarTo = null;
+  novitaDiscoverSearch = null;
   closeNovitaSimilarPopover();
+  closeNovitaSearchPopover();
   novitaActivePreset = key || 'latest';
   novitaUserSort = 'preset';
   loadNovita(true, false);
@@ -3304,31 +3332,14 @@ window.toggleNovitaFiltersPanel = function() {
   saveCurrentDiscoverState(novitaMediaType);
 };
 
-window.surpriseNovitaPick = function() {
-  if (!resultsEl) return;
-  const cards = Array.from(resultsEl.querySelectorAll('.novita-cards-grid .novita-card[data-item-key]'));
-  const keys = cards
-    .map(el => el.getAttribute('data-item-key'))
-    .filter(k => k && currentItemsMap[k]);
-  if (keys.length === 0) return;
-  let pool = keys;
-  if (keys.length > 1 && novitaLastSurpriseKey) {
-    const filtered = keys.filter(k => k !== novitaLastSurpriseKey);
-    if (filtered.length > 0) pool = filtered;
-  }
-  const picked = pool[Math.floor(Math.random() * pool.length)];
-  novitaLastSurpriseKey = picked;
-  saveCurrentDiscoverState(novitaMediaType);
-  openCardFromList(picked);
-};
-
 window.toggleNovitaSimilarPopover = function(ev) {
   if (ev) ev.stopPropagation();
   const nextOpen = !novitaSimilarOpen;
   closeNovitaSimilarPopover();
+  closeNovitaSearchPopover();
   if (!nextOpen || !resultsEl) return;
   novitaSimilarOpen = true;
-  const pop = resultsEl.querySelector('.novita-similar-popover');
+  const pop = resultsEl.querySelector('.novita-similar-only-popover');
   const btn = resultsEl.querySelector('.novita-tool-similar');
   if (pop) pop.classList.add('open');
   if (btn) btn.setAttribute('aria-expanded', 'true');
@@ -3341,9 +3352,229 @@ window.toggleNovitaSimilarPopover = function(ev) {
   }
 };
 
+window.toggleNovitaSearchPopover = function(ev) {
+  if (ev) ev.stopPropagation();
+  const nextOpen = !novitaSearchOpen;
+  closeNovitaSimilarPopover();
+  closeNovitaSearchPopover();
+  if (!nextOpen || !resultsEl) return;
+  novitaSearchOpen = true;
+  const pop = resultsEl.querySelector('.novita-search-popover');
+  const btn = resultsEl.querySelector('.novita-tool-search');
+  if (pop) pop.classList.add('open');
+  if (btn) btn.setAttribute('aria-expanded', 'true');
+  const inp = pop ? pop.querySelector('.novita-search-input') : null;
+  if (inp) {
+    inp.value = novitaDiscoverSearch && !novitaDiscoverSearch.personId ? String(novitaDiscoverSearch.query || '') : '';
+    const listEl = pop.querySelector('.novita-search-list');
+    if (listEl) listEl.innerHTML = '';
+    setTimeout(() => {
+      inp.focus();
+      if (inp.value) inp.select();
+    }, 10);
+  }
+};
+
+window.onNovitaSearchKeydown = function(ev, rawVal) {
+  if (!ev || ev.key !== 'Enter') return;
+  ev.preventDefault();
+  const q = String(rawVal || '').trim();
+  if (!q) return;
+  closeNovitaSearchPopover();
+  clearNovitaManualFiltersState();
+  novitaActivePreset = '';
+  novitaSimilarTo = null;
+  novitaDiscoverSearch = { query: q, personId: null, personName: '', personRole: '' };
+  loadNovitaDiscoverSearch(novitaDiscoverSearch);
+};
+
+window.onNovitaSearchInput = function(rawVal) {
+  const q = String(rawVal || '').trim();
+  const listEl = resultsEl ? resultsEl.querySelector('.novita-search-list') : null;
+  if (novitaSearchSuggestTimer) {
+    clearTimeout(novitaSearchSuggestTimer);
+    novitaSearchSuggestTimer = null;
+  }
+  if (novitaSearchAbortCtrl) {
+    try { novitaSearchAbortCtrl.abort(); } catch {}
+    novitaSearchAbortCtrl = null;
+  }
+  if (q.length < 2) {
+    novitaSearchSuggestions = { titles: [], people: [] };
+    if (listEl) listEl.innerHTML = '';
+    return;
+  }
+  if (listEl) {
+    listEl.innerHTML = '<div class="novita-similar-status">Ricerca suggerimenti…</div>';
+  }
+  const reqType = novitaMediaType;
+  novitaSearchSuggestTimer = setTimeout(async () => {
+    const ctrl = new AbortController();
+    novitaSearchAbortCtrl = ctrl;
+    try {
+      const params = new URLSearchParams({ q, media_type: reqType, limit: '5', include_people: '1' });
+      const resp = await fetch(`${API_ENDPOINTS.tmdbSuggest}?${params.toString()}`, { signal: ctrl.signal });
+      const data = await resp.json();
+      if (!novitaSearchOpen || reqType !== novitaMediaType) return;
+      const targetList = resultsEl ? resultsEl.querySelector('.novita-search-list') : null;
+      if (!targetList) return;
+      if (!resp.ok || !data.ok) {
+        targetList.innerHTML = `<div class="novita-similar-status">${escHtml(data.error || 'Errore ricerca suggerimenti')}</div>`;
+        return;
+      }
+      const titles = Array.isArray(data.items) ? data.items : [];
+      const people = Array.isArray(data.people) ? data.people : [];
+      novitaSearchSuggestions = { titles, people };
+      if (titles.length === 0 && people.length === 0) {
+        targetList.innerHTML = '<div class="novita-similar-status">Nessun suggerimento · premi Invio per cercare</div>';
+        return;
+      }
+      let html = '';
+      if (people.length > 0) {
+        html += `<div class="novita-search-section-label">${reqType === 'tv' ? 'Creatori, registi e cast' : 'Registi e cast'}</div>`;
+        html += people.map((p, idx) => {
+          const avatar = p.profile_url
+            ? `<img class="novita-similar-thumb is-person" src="${escHtml(p.profile_url)}" alt="" loading="lazy" />`
+            : `<span class="novita-similar-thumb is-person is-empty"></span>`;
+          const sub = [p.role, p.known_for].filter(Boolean).join(' · ');
+          return `
+            <button type="button" class="novita-similar-option" onclick="selectNovitaSearchPerson(${idx})">
+              ${avatar}
+              <span class="novita-similar-text">
+                <span class="novita-similar-name">${escHtml(p.name)}</span>
+                ${sub ? `<span class="novita-similar-orig">${escHtml(sub)}</span>` : ''}
+              </span>
+            </button>
+          `;
+        }).join('');
+      }
+      if (titles.length > 0) {
+        html += `<div class="novita-search-section-label">${reqType === 'tv' ? 'Serie TV' : 'Film'}</div>`;
+        html += titles.map((it, idx) => {
+          const poster = it.poster_url
+            ? `<img class="novita-similar-thumb" src="${escHtml(it.poster_url)}" alt="" loading="lazy" />`
+            : `<span class="novita-similar-thumb is-empty"></span>`;
+          const yearTxt = it.anno ? ` (${escHtml(String(it.anno))})` : '';
+          const origSub = (it.titolo_orig && it.titolo_orig.toLowerCase() !== String(it.titolo_it || '').toLowerCase())
+            ? `<span class="novita-similar-orig">${escHtml(it.titolo_orig)}</span>`
+            : '';
+          return `
+            <button type="button" class="novita-similar-option" onclick="selectNovitaSearchTitle(${idx})">
+              ${poster}
+              <span class="novita-similar-text">
+                <span class="novita-similar-name">${escHtml(it.titolo_it)}${yearTxt}</span>
+                ${origSub}
+              </span>
+            </button>
+          `;
+        }).join('');
+      }
+      targetList.innerHTML = html;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      const targetList = resultsEl ? resultsEl.querySelector('.novita-search-list') : null;
+      if (targetList) targetList.innerHTML = '<div class="novita-similar-status">Errore di rete</div>';
+    }
+  }, 300);
+};
+
+window.selectNovitaSearchPerson = function(idx) {
+  const person = (novitaSearchSuggestions.people || [])[Number(idx)];
+  if (!person || !person.id) return;
+  closeNovitaSearchPopover();
+  clearNovitaManualFiltersState();
+  novitaActivePreset = '';
+  novitaSimilarTo = null;
+  novitaDiscoverSearch = {
+    query: String(person.name || ''),
+    personId: Number(person.id),
+    personName: String(person.name || ''),
+    personRole: String(person.role || ''),
+  };
+  loadNovitaDiscoverSearch(novitaDiscoverSearch);
+};
+
+window.selectNovitaSearchTitle = function(idx) {
+  const item = (novitaSearchSuggestions.titles || [])[Number(idx)];
+  if (!item || !item.titolo_it) return;
+  closeNovitaSearchPopover();
+  clearNovitaManualFiltersState();
+  novitaActivePreset = '';
+  novitaSimilarTo = null;
+  novitaDiscoverSearch = {
+    query: String(item.titolo_it || ''),
+    personId: null,
+    personName: '',
+    personRole: '',
+  };
+  loadNovitaDiscoverSearch(novitaDiscoverSearch);
+};
+
+async function loadNovitaDiscoverSearch(searchSpec) {
+  if (appMode !== 'discover' || searchSource !== 'novita' || !searchSpec) return;
+  const reqMediaType = novitaMediaType;
+  const reqResultsEl = getDiscoverResultsEl(reqMediaType);
+  const reqId = ++novitaRequestId;
+  novitaPage = 1;
+  novitaTotalPages = 1;
+  novitaHasMore = false;
+  novitaLoadingMore = false;
+  novitaDistChecking = false;
+  novitaMode = 'search';
+  novitaLastItems = [];
+
+  const displayLabel = searchSpec.personName || searchSpec.query || '';
+  reqResultsEl.innerHTML = renderNovitaFilterBoxHtml({ loading: true })
+    + renderNovitaViewHeaderHtml({ loading: true })
+    + `<div class="empty-msg">Ricerca «${escHtml(displayLabel)}» su TMDB…</div>`;
+
+  try {
+    const params = new URLSearchParams({
+      media_type: reqMediaType,
+      limit: '30',
+    });
+    if (searchSpec.personId) {
+      params.set('person_id', String(searchSpec.personId));
+    } else {
+      params.set('q', String(searchSpec.query || ''));
+    }
+    const resp = await fetch(`${API_ENDPOINTS.tmdbDiscoverSearch}?${params.toString()}`);
+    const data = await resp.json();
+    if (reqId !== novitaRequestId || appMode !== 'discover' || searchSource !== 'novita' || reqMediaType !== novitaMediaType) return;
+    if (!resp.ok || data.error) {
+      if (data.missing_key) {
+        renderMissingApiKeyPrompt('tmdb', data.error);
+        return;
+      }
+      reqResultsEl.innerHTML = renderNovitaFilterBoxHtml()
+        + renderNovitaViewHeaderHtml()
+        + `<div class="error-msg">${escHtml(data.error || 'Errore ricerca TMDB')}</div>`;
+      return;
+    }
+    const items = Array.isArray(data.items) ? data.items : [];
+    novitaTotalResults = items.length;
+    novitaHasMore = false;
+    renderNovitaView(items, { skipAutoHydrate: true });
+    discoverStates[reqMediaType].initialized = true;
+    saveCurrentDiscoverState(reqMediaType);
+
+    const missingIds = Array.isArray(data.missing_summary_ids) ? data.missing_summary_ids : [];
+    if (reqMediaType === 'tv' && missingIds.length > 0) {
+      hydrateNovitaTvFilteredSummaries(reqId, missingIds, '');
+    } else if (reqMediaType === 'movie' && missingIds.length > 0) {
+      hydrateNovitaMovieSummaries(reqId, missingIds);
+    }
+  } catch (err) {
+    if (reqId !== novitaRequestId || appMode !== 'discover' || searchSource !== 'novita' || reqMediaType !== novitaMediaType) return;
+    reqResultsEl.innerHTML = renderNovitaFilterBoxHtml()
+      + renderNovitaViewHeaderHtml()
+      + `<div class="error-msg">Errore locale: ${escHtml(err.message)}</div>`;
+  }
+}
+
 window.onNovitaSimilarInput = function(rawVal) {
   const q = String(rawVal || '').trim();
-  const listEl = resultsEl ? resultsEl.querySelector('.novita-similar-list') : null;
+  const listEl = resultsEl ? resultsEl.querySelector('.novita-similar-only-popover .novita-similar-list') : null;
   if (novitaSimilarSuggestTimer) {
     clearTimeout(novitaSimilarSuggestTimer);
     novitaSimilarSuggestTimer = null;
@@ -3369,7 +3600,7 @@ window.onNovitaSimilarInput = function(rawVal) {
       const resp = await fetch(`${API_ENDPOINTS.tmdbSuggest}?${params.toString()}`, { signal: ctrl.signal });
       const data = await resp.json();
       if (!novitaSimilarOpen || reqType !== novitaMediaType) return;
-      const targetList = resultsEl ? resultsEl.querySelector('.novita-similar-list') : null;
+      const targetList = resultsEl ? resultsEl.querySelector('.novita-similar-only-popover .novita-similar-list') : null;
       if (!targetList) return;
       if (!resp.ok || !data.ok) {
         targetList.innerHTML = `<div class="novita-similar-status">${escHtml(data.error || 'Errore ricerca suggerimenti')}</div>`;
@@ -3401,7 +3632,7 @@ window.onNovitaSimilarInput = function(rawVal) {
       }).join('');
     } catch (err) {
       if (err && err.name === 'AbortError') return;
-      const targetList = resultsEl ? resultsEl.querySelector('.novita-similar-list') : null;
+      const targetList = resultsEl ? resultsEl.querySelector('.novita-similar-only-popover .novita-similar-list') : null;
       if (targetList) targetList.innerHTML = '<div class="novita-similar-status">Errore di rete</div>';
     }
   }, 300);
@@ -3411,8 +3642,10 @@ window.selectNovitaSimilarSuggestion = function(idx) {
   const item = novitaSimilarSuggestions[Number(idx)];
   if (!item || !item.id) return;
   closeNovitaSimilarPopover();
+  closeNovitaSearchPopover();
   clearNovitaManualFiltersState();
   novitaActivePreset = '';
+  novitaDiscoverSearch = null;
   novitaSimilarTo = {
     id: Number(item.id),
     title: String(item.titolo_it || ''),
@@ -3575,11 +3808,13 @@ window.setNovitaSortBy = function(nextSort) {
 
 window.resetNovitaFilters = function() {
   clearNovitaManualFiltersState();
-  if (novitaSimilarTo || !novitaActivePreset) {
+  if (novitaSimilarTo || novitaDiscoverSearch || !novitaActivePreset) {
     novitaSimilarTo = null;
+    novitaDiscoverSearch = null;
     novitaActivePreset = 'latest';
   }
   closeNovitaSimilarPopover();
+  closeNovitaSearchPopover();
   loadNovita(true, false);
 };
 
@@ -3594,6 +3829,10 @@ function getNovitaViewCountText(loading = false) {
     const vc = getNovitaVisibleItems().length;
     return `${vc} ${vc === 1 ? 'titolo consigliato' : 'titoli consigliati'}`;
   }
+  if (novitaDiscoverSearch) {
+    const vc = getNovitaVisibleItems().length;
+    return `${vc} ${vc === 1 ? 'risultato' : 'risultati'}`;
+  }
   return getNovitaFilterCountLabel();
 }
 
@@ -3601,7 +3840,9 @@ function renderNovitaViewHeaderHtml(options = {}) {
   const countText = getNovitaViewCountText(Boolean(options.loading));
   const similarRefHtml = novitaSimilarTo
     ? `<span class="novita-view-similar-ref">· Simili a: <strong>${escHtml(novitaSimilarTo.title)}${novitaSimilarTo.year ? ` (${escHtml(String(novitaSimilarTo.year))})` : ''}</strong></span>`
-    : '';
+    : (novitaDiscoverSearch
+      ? `<span class="novita-view-similar-ref">· Cerca: <strong>${escHtml(novitaDiscoverSearch.personName || `«${novitaDiscoverSearch.query}»`)}</strong>${novitaDiscoverSearch.personRole ? ` (${escHtml(novitaDiscoverSearch.personRole)})` : ''}</span>`
+      : '');
 
   return `
     <div class="novita-view-header">
@@ -3618,15 +3859,14 @@ function renderNovitaFilterBoxHtml(options = {}) {
   const presets = getNovitaPresets(novitaMediaType);
   const hasAny = hasActiveNovitaFilters();
   const activeFilterGroups = countActiveNovitaFilterGroups();
-  const visibleCount = options.loading ? 0 : getNovitaVisibleItems().length;
-  const surpriseDisabled = options.loading || visibleCount === 0;
 
   const presetPillsHtml = presets.map(p => {
-    const isActive = !novitaSimilarTo && (novitaActivePreset === p.key || (!novitaActivePreset && p.key === 'latest'));
+    const isActive = !novitaSimilarTo && !novitaDiscoverSearch && (novitaActivePreset === p.key || (!novitaActivePreset && p.key === 'latest'));
     return `<button type="button" class="novita-preset-pill${isActive ? ' active' : ''}" onclick="selectNovitaPreset('${p.key}')">${escHtml(p.label)}</button>`;
   }).join('');
 
   const similarActiveCls = novitaSimilarTo ? ' active' : '';
+  const searchActiveCls = novitaDiscoverSearch ? ' active' : '';
   const filterBtnLabel = activeFilterGroups > 0 ? `Filtra (${activeFilterGroups})` : 'Filtra';
   const filterOpenCls = novitaFiltersOpen ? ' is-open' : '';
   const filterActiveCls = activeFilterGroups > 0 ? ' has-active' : '';
@@ -3634,6 +3874,12 @@ function renderNovitaFilterBoxHtml(options = {}) {
   const similarPlaceholder = novitaMediaType === 'tv'
     ? 'Parti da una serie TV che conosci…'
     : 'Parti da un film che conosci…';
+  const searchPlaceholder = novitaMediaType === 'tv'
+    ? 'Cerca per titolo, creatore/regista o attore/trice…'
+    : 'Cerca per titolo, regista o attore/trice…';
+  const searchHint = novitaMediaType === 'tv'
+    ? 'Solo titolo, creatore/regista e attore/trice · Invio per cercare'
+    : 'Solo titolo, regista e attore/trice · Invio per cercare';
 
   const discoverBarHtml = `
     <div class="novita-discover-bar">
@@ -3642,20 +3888,27 @@ function renderNovitaFilterBoxHtml(options = {}) {
       </div>
       <span class="novita-bar-divider" aria-hidden="true"></span>
       <div class="novita-tools-row">
-        <div class="novita-similar-wrap">
+        <div class="novita-similar-wrap novita-similar-only-wrap">
           <button type="button" class="novita-tool-btn novita-tool-similar${similarActiveCls}" aria-expanded="${novitaSimilarOpen ? 'true' : 'false'}" onclick="toggleNovitaSimilarPopover(event)">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z"></path><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"></path></svg>
             <span>Simili a…</span>
           </button>
-          <div class="novita-similar-popover${novitaSimilarOpen ? ' open' : ''}" onclick="event.stopPropagation()">
+          <div class="novita-similar-popover novita-similar-only-popover${novitaSimilarOpen ? ' open' : ''}" onclick="event.stopPropagation()">
             <input type="text" class="novita-similar-input" placeholder="${escHtml(similarPlaceholder)}" oninput="onNovitaSimilarInput(this.value)" autocomplete="off" />
             <div class="novita-similar-list"></div>
           </div>
         </div>
-        <button type="button" class="novita-tool-btn novita-tool-surprise" onclick="surpriseNovitaPick()"${surpriseDisabled ? ' disabled' : ''} title="Apri un titolo casuale tra quelli visibili">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"></rect><circle cx="8.5" cy="8.5" r="1.3" fill="currentColor"></circle><circle cx="15.5" cy="8.5" r="1.3" fill="currentColor"></circle><circle cx="12" cy="12" r="1.3" fill="currentColor"></circle><circle cx="8.5" cy="15.5" r="1.3" fill="currentColor"></circle><circle cx="15.5" cy="15.5" r="1.3" fill="currentColor"></circle></svg>
-          <span>Sorprendimi</span>
-        </button>
+        <div class="novita-similar-wrap novita-search-wrap">
+          <button type="button" class="novita-tool-btn novita-tool-search${searchActiveCls}" aria-expanded="${novitaSearchOpen ? 'true' : 'false'}" onclick="toggleNovitaSearchPopover(event)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+            <span>Cerca</span>
+          </button>
+          <div class="novita-similar-popover novita-search-popover${novitaSearchOpen ? ' open' : ''}" onclick="event.stopPropagation()">
+            <input type="text" class="novita-similar-input novita-search-input" placeholder="${escHtml(searchPlaceholder)}" oninput="onNovitaSearchInput(this.value)" onkeydown="onNovitaSearchKeydown(event, this.value)" autocomplete="off" />
+            <div class="novita-search-hint">${escHtml(searchHint)}</div>
+            <div class="novita-similar-list novita-search-list"></div>
+          </div>
+        </div>
         <button type="button" class="novita-tool-btn novita-tool-filter${filterOpenCls}${filterActiveCls}" aria-expanded="${novitaFiltersOpen ? 'true' : 'false'}" onclick="toggleNovitaFiltersPanel()">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"></line><line x1="4" y1="12" x2="20" y2="12"></line><line x1="4" y1="18" x2="20" y2="18"></line><circle cx="9" cy="6" r="2" fill="var(--card)"></circle><circle cx="15" cy="12" r="2" fill="var(--card)"></circle><circle cx="10" cy="18" r="2" fill="var(--card)"></circle></svg>
           <span>${escHtml(filterBtnLabel)}</span>
@@ -4023,7 +4276,9 @@ function renderNovitaView(items, options = {}) {
       ? 'Verifica disponibilità piattaforme in corso...'
       : (novitaSimilarTo
         ? 'Nessun titolo simile trovato su TMDB per questa selezione.'
-        : 'Nessun titolo trovato con i filtri selezionati.');
+        : (novitaDiscoverSearch
+          ? 'Nessun titolo trovato su TMDB per questa ricerca.'
+          : 'Nessun titolo trovato con i filtri selezionati.'));
     resultsEl.innerHTML = html + `<div class="empty-msg">${emptyMsg}</div>`;
     return;
   }
@@ -4190,6 +4445,7 @@ async function hydrateAndLoadMoreNovitaTv(reqId, initialMissingIds, initialHasMo
     || (novitaActivePreset && novitaActivePreset !== 'latest')
     || (novitaUserSort && novitaUserSort !== 'preset')
     || Boolean(novitaSimilarTo)
+    || Boolean(novitaDiscoverSearch)
   );
   const todayIso = new Date().toISOString().slice(0, 10);
 

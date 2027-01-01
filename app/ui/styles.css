@@ -1872,24 +1872,17 @@ body.mode-discover .unified-categories-row {
   opacity: 0.45;
   cursor: not-allowed;
 }
-.novita-tool-similar.active {
+.novita-tool-similar.active,
+.novita-tool-search.active {
   background: var(--ink-teal);
   border-color: var(--ink-teal);
   color: #ffffff;
   box-shadow: 0 1px 4px rgba(17, 94, 99, 0.25);
 }
-.novita-tool-similar.active:hover:not(:disabled) {
+.novita-tool-similar.active:hover:not(:disabled),
+.novita-tool-search.active:hover:not(:disabled) {
   background: var(--ink-teal-dark);
   border-color: var(--ink-teal-dark);
-}
-.novita-tool-surprise {
-  background: var(--accent-primary-pill-bg);
-  border-color: var(--accent-primary-pill-border);
-  color: var(--accent-primary-pill-text);
-}
-.novita-tool-surprise:hover:not(:disabled) {
-  background: #fbd5df;
-  border-color: var(--accent-primary-border);
 }
 .novita-tool-filter {
   background: var(--surface-chip);
@@ -1948,6 +1941,26 @@ body.mode-discover .unified-categories-row {
 .novita-similar-input:focus {
   border-color: var(--ink-teal);
   box-shadow: 0 0 0 2px var(--ink-teal-soft);
+}
+.novita-search-hint {
+  margin-top: 5px;
+  padding: 0 2px;
+  font-size: 0.72rem;
+  color: var(--muted);
+  line-height: 1.3;
+}
+.novita-search-section-label {
+  padding: 4px 8px 2px;
+  font-size: 0.69rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.novita-similar-thumb.is-person {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
 }
 .novita-similar-list {
   margin-top: 6px;
