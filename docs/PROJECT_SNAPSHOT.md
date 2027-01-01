@@ -5,20 +5,18 @@
 
 ## Git & Version State
 <!-- SNAPSHOT_GIT_START -->
-- **Ultimo aggiornamento:** `2027-01-01 02:18 UTC`
+- **Ultimo aggiornamento:** `2027-01-01 02:19 UTC`
 - **Branch attivo:** `dev`
-- **Versione:** `1.0.40-beta.5 (beta, from app/__init__.py)`
+- **Versione:** `1.0.40-beta.6 (beta, from app/__init__.py)`
 - **Stato Git (`git status --short`):**
   - `M STATO_PROGETTO.md`
-  - ` M app/ui/app.js`
-  - ` M app/ui/index.html`
-  - ` M app/ui/styles.css`
+  - ` M app/__init__.py`
 - **Ultimi commit:**
+  - `c801051 feat(search): split search selectors into 2 centered rows and fix crimson adv toggle active state`
   - `c4c3d3c feat(search): restyle 4x3 advanced filter drawer, add TROVATO IN and IMDb sort in results panel`
   - `0f224cf feat(search): unify filter panel, 2-col cards, modal metadata, and same-director/creator filmography`
   - `7f92251 feat(discover): keep 30-day TV latest window with filters, add close-and-reset button, and sync popover/preset filter state`
   - `0195e15 feat(discover): redesign 3-band filter drawer, expose all TV genres, and bump to v1.0.40-beta.5`
-  - `35ae518 feat: replace Sorprendimi with Discover Cerca popover for title, director/creator, and cast`
 - **Ultimi tag:** `v1.0.40-beta.5`, `v1.0.40-beta.4`, `v1.0.40-beta.3`, `v1.0.40-beta.2`, `v1.0.40-beta.1`
 <!-- SNAPSHOT_GIT_END -->
 
