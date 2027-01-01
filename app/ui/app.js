@@ -3444,7 +3444,7 @@ function renderUnifiedResults(data, q, resetCategory = true) {
     const metaHtml = buildSearchCardMetaHtml(f);
     const previewText = getSearchCardPreviewText(f);
     const previewHtml = previewText
-      ? `<div class="novita-card-synopsis">${highlight(previewText, q)}</div>`
+      ? `<div class="novita-card-synopsis">${escHtml(previewText)}</div>`
       : '';
 
     const dubiousPillHtml = isDubious
@@ -3553,7 +3553,7 @@ function renderWikiResults(data, q) {
               <h2 class="film-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2>
               ${f.anno ? `<span class="meta"><strong>${escHtml(String(f.anno))}</strong></span>` : ''}
             </div>
-            ${f.extract ? `<div class="unified-review-snippet" style="margin-top:6px;">${highlight(f.extract, q)}</div>` : ''}
+            ${f.extract ? `<div class="unified-review-snippet" style="margin-top:6px;">${escHtml(f.extract)}</div>` : ''}
           </div>
         </div>
       </article>

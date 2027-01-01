@@ -5,19 +5,22 @@
 
 ## Git & Version State
 <!-- SNAPSHOT_GIT_START -->
-- **Ultimo aggiornamento:** `2027-01-01 22:20 UTC`
+- **Ultimo aggiornamento:** `2027-01-01 22:39 UTC`
 - **Branch attivo:** `dev`
 - **Versione:** `1.0.42-beta.2 (beta, from app/__init__.py)`
 - **Stato Git (`git status --short`):**
   - `M STATO_PROGETTO.md`
-  - ` M app/__init__.py`
+  - ` M app/ui/app.js`
+  - ` M app/unified_search.py`
+  - ` M app/wiki.py`
+  - ` M tests/test_unified_search.py`
 - **Ultimi commit:**
+  - `da0138d chore(release): bump version to 1.0.42-beta.2 and sync project state`
   - `e7793dd fix(ui): align Anime and TV Discover modals, fix Favorites modal and Back navigation, hide Cast for Anime`
   - `3731e58 feat(anime): add AnimeUnity JSON resolver, TMDB Latin title fallback, and HTTP/DNS error distinction`
   - `eb96032 feat(discover): add persistent Favorites for Film/Serie TV/Anime and release v1.0.42-beta.1`
   - `8c8a1ed feat(ui): add anime free streaming settings, shared channels.json block, and ordered mini-report`
-  - `0f13b52 feat(streaming): add dedicated anime free streaming backend with ordered exact-title resolver`
-- **Ultimi tag:** `v1.0.42-beta.1`, `v1.0.41`, `v1.0.41-beta.1`, `v1.0.40`, `v1.0.40-beta.6`
+- **Ultimi tag:** `v1.0.42-beta.2`, `v1.0.42-beta.1`, `v1.0.41`, `v1.0.41-beta.1`, `v1.0.40`
 <!-- SNAPSHOT_GIT_END -->
 
 ## Governance Files

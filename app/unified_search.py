@@ -26,7 +26,13 @@ from app.tmdb import (
     normalize_tecnica,
     search_tmdb,
 )
-from app.wiki import USER_AGENT, _http_get_json, search_web_for_ai
+from app.wiki import (
+    FILM_INSTANCE_QIDS,
+    TV_INSTANCE_QIDS,
+    USER_AGENT,
+    _http_get_json,
+    search_web_for_ai,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -385,23 +391,46 @@ def _build_unified_card(
     }
 
 
-def _extract_wiki_year(text: str) -> int | None:
-    m = re.search(r"\b(?:film del |del |uscita[^0-9]{0,10})(18\d{2}|19\d{2}|20\d{2})\b", text or "", re.IGNORECASE)
-    if m:
-        return int(m.group(1))
-    return _extract_year_int(text[:160] if text else "")
+_WIKI_TITLE_YEAR_RE = re.compile(
+    r"\(\s*(?:film|cortometraggio|lungometraggio|mediometraggio|documentario|serie\s+televisiva|miniserie(?:\s+televisiva)?|anime)\b[^)]*\b(18\d{2}|19\d{2}|20\d{2})\b",
+    re.IGNORECASE,
+)
+_WIKI_MOVIE_INCIPIT_YEAR_RE = re.compile(
+    r"\b(?:è|fu)\s+un\s+(?:film|cortometraggio|lungometraggio|mediometraggio|documentario)(?:\s+[^.\n]{0,60}?)?\s+del\s+(18\d{2}|19\d{2}|20\d{2})\b",
+    re.IGNORECASE,
+)
+_WIKI_TV_INCIPIT_YEAR_RE = re.compile(
+    r"\b(?:è|fu)\s+un(?:a)?\s+(?:serie\s+televisiva|miniserie\s+televisiva|serie\s+animata|serie\s+anime|anime)(?:\s+[^.\n]{0,60}?)?\s+(?:del|dal)\s+(18\d{2}|19\d{2}|20\d{2})\b",
+    re.IGNORECASE,
+)
+_WIKI_MOVIE_INCIPIT_WORK_RE = re.compile(
+    r"\b(?:è|fu)\s+un\s+(?:film|cortometraggio|lungometraggio|mediometraggio|documentario)\b",
+    re.IGNORECASE,
+)
+_WIKI_TV_INCIPIT_WORK_RE = re.compile(
+    r"\b(?:è|fu)\s+un(?:a)?\s+(?:serie\s+televisiva|miniserie\s+televisiva|serie\s+animata|serie\s+anime|anime)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_wiki_title_year(raw_title: str) -> int | None:
+    m = _WIKI_TITLE_YEAR_RE.search(raw_title or "")
+    return int(m.group(1)) if m else None
+
+
+def _extract_wiki_incipit_year(text: str, media_type: str = "movie") -> int | None:
+    pattern = _WIKI_TV_INCIPIT_YEAR_RE if is_tv_like(media_type) else _WIKI_MOVIE_INCIPIT_YEAR_RE
+    m = pattern.search(text or "")
+    return int(m.group(1)) if m else None
+
+
+def _extract_wiki_year(text: str, media_type: str = "movie") -> int | None:
+    """Extract release year strictly from explicit work title disambiguator or work incipit."""
+    return _extract_wiki_title_year(text) or _extract_wiki_incipit_year(text, media_type=media_type)
 
 
 _WIKI_EXCLUDED_TITLE_RE = re.compile(
-    r"\(\s*(?:disambigua|album|singolo|ep|brano musicale|canzone|romanzo|libro|racconto|fumetto|manga|videogioco|comune|frazione|provincia|regione|stato|azienda)\b",
-    re.IGNORECASE,
-)
-_WIKI_CINEMA_EXTRACT_RE = re.compile(
-    r"\b(?:è un film|film del|film d'animazione|film diretto|regia di|diretto da|regista|attore|attrice|sceneggiatore|sceneggiatrice|cortometraggio|documentario|lungometraggio|pellicola|cinematograf\w*)\b",
-    re.IGNORECASE,
-)
-_WIKI_CINEMA_CATEGORY_RE = re.compile(
-    r"\b(?:film|cinematograf\w*|registi|attori|attrici|sceneggiatori|pellicole|documentari|cortometraggi|oscar)\b",
+    r"\(\s*(?:disambigua|album|singolo|ep|brano musicale|canzone|romanzo|libro|racconto|fumetto|manga|videogioco|comune|frazione|provincia|regione|stato|azienda|personaggio|gruppo musicale|band|musicista|cantante|attore|attrice|regista)\b",
     re.IGNORECASE,
 )
 _WIKI_DISAMBIG_EXTRACT_RE = re.compile(
@@ -410,23 +439,116 @@ _WIKI_DISAMBIG_EXTRACT_RE = re.compile(
 )
 
 
-def _is_cinema_wiki_page(raw_title: str, extract: str, categories: list[dict[str, Any]]) -> bool:
-    """Return True only when a Wikipedia page clearly relates to cinema/film."""
+def _has_wiki_template(templates: list[dict[str, Any]] | None, expected_names: tuple[str, ...]) -> bool:
+    for tpl in (templates or []):
+        title = str(tpl.get("title") or "").strip().lower()
+        if title in expected_names:
+            return True
+    return False
+
+
+def _fetch_wikidata_batch_work_info(
+    qids: list[str],
+    media_type: str = "movie",
+) -> dict[str, dict[str, Any]]:
+    """Batch-verify Wikidata P31 (instance of) and structured release year (P577/P580) in one call."""
+    unique = [q for q in dict.fromkeys(str(x or "").strip() for x in qids) if q]
+    if not unique:
+        return {}
+
+    tv_mode = is_tv_like(media_type)
+    allowed_qids = TV_INSTANCE_QIDS if tv_mode else FILM_INSTANCE_QIDS
+    url = "https://www.wikidata.org/w/api.php?" + urllib.parse.urlencode({
+        "action": "wbgetentities",
+        "ids": "|".join(unique[:50]),
+        "props": "claims",
+        "format": "json",
+    })
+    try:
+        data = _http_get_json(url, timeout=3.0, headers={"User-Agent": USER_AGENT})
+    except Exception as exc:
+        logger.warning("Wikidata batch P31 check failed: %s", exc)
+        return {}
+
+    entities = data.get("entities") if isinstance(data, dict) else None
+    if not isinstance(entities, dict):
+        return {}
+
+    out: dict[str, dict[str, Any]] = {}
+    for qid, ent in entities.items():
+        if not isinstance(ent, dict) or ent.get("missing") is not None:
+            continue
+        claims = ent.get("claims") or {}
+        p31_qids: set[str] = set()
+        for cl in claims.get("P31", [])[:15]:
+            val = cl.get("mainsnak", {}).get("datavalue", {}).get("value", {})
+            if isinstance(val, dict) and val.get("id"):
+                p31_qids.add(str(val["id"]))
+
+        is_human = "Q5" in p31_qids
+        is_valid_work = (not is_human) and bool(p31_qids & allowed_qids)
+
+        year_props = ("P580", "P577") if tv_mode else ("P577",)
+        years: list[int] = []
+        for prop in year_props:
+            for cl in claims.get(prop, []):
+                tval = str(cl.get("mainsnak", {}).get("datavalue", {}).get("value", {}).get("time") or "")
+                ym = re.search(r"([+-]?)(\d{4})", tval)
+                if ym and ym.group(1) != "-":
+                    y = int(ym.group(2))
+                    if 1880 <= y <= 2099:
+                        years.append(y)
+            if years:
+                break
+
+        out[qid] = {
+            "is_valid_work": is_valid_work,
+            "p31": p31_qids,
+            "year": min(years) if years else None,
+        }
+    return out
+
+
+def _is_cinema_wiki_page(
+    raw_title: str,
+    extract: str,
+    categories: list[dict[str, Any]],
+    *,
+    media_type: str = "movie",
+    pageprops: dict[str, Any] | None = None,
+    templates: list[dict[str, Any]] | None = None,
+    wikidata_info: dict[str, Any] | None = None,
+) -> bool:
+    """Return True strictly when a Wikipedia page is a verified film (or TV/anime work), never a person."""
     t_low = (raw_title or "").lower()
     if _WIKI_EXCLUDED_TITLE_RE.search(t_low):
+        return False
+    if isinstance(pageprops, dict) and "disambiguation" in pageprops:
         return False
     if _WIKI_DISAMBIG_EXTRACT_RE.search(extract or ""):
         return False
     cat_titles = " ".join(str(c.get("title") or "") for c in (categories or [])).lower()
     if "disambigua" in cat_titles:
         return False
+
+    # Authoritative Wikidata P31 whitelist when available (fail-closed on humans/non-works)
+    if wikidata_info is not None:
+        return bool(wikidata_info.get("is_valid_work"))
+
+    # Safe fail-closed fallback when Wikidata is unavailable or QID is missing:
+    # require explicit work infobox template, explicit title disambiguator, or strict work incipit.
+    if is_tv_like(media_type):
+        if _has_wiki_template(templates, ("template:fictiontv", "template:infobox television")):
+            return True
+        if any(tag in t_low for tag in ("(serie televisiva", "(miniserie", "(anime")):
+            return True
+        return bool(_WIKI_TV_INCIPIT_WORK_RE.search(extract or ""))
+
+    if _has_wiki_template(templates, ("template:film", "template:infobox film")):
+        return True
     if "(film" in t_low:
         return True
-    if _WIKI_CINEMA_EXTRACT_RE.search(extract or ""):
-        return True
-    if _WIKI_CINEMA_CATEGORY_RE.search(cat_titles):
-        return True
-    return False
+    return bool(_WIKI_MOVIE_INCIPIT_WORK_RE.search(extract or ""))
 
 
 _CACHE_TTL_SECONDS = 300.0
@@ -609,12 +731,14 @@ def suggest_typo_corrections(
     return [disp for _, _, disp in scored[:max_suggestions]]
 
 
-def search_wikipedia_entries(query: str, limit: int = 10) -> dict[str, Any]:
-    """Search clean encyclopedic Wikipedia IT entries filtered to cinema via MediaWiki API."""
+def search_wikipedia_entries(query: str, limit: int = 10, media_type: str = "movie") -> dict[str, Any]:
+    """Search encyclopedic Wikipedia IT entries strictly filtered to film (or TV/anime) works."""
     q = (query or "").strip()
     if not q:
         return {"items": [], "error": ""}
 
+    mtype = normalize_media_type(media_type, default="movie")
+    tv_mode = is_tv_like(mtype)
     desired_limit = max(1, min(int(limit), 20))
     fetch_limit = max(desired_limit, min(desired_limit * 2, 20))
     api_url = "https://it.wikipedia.org/w/api.php?" + urllib.parse.urlencode({
@@ -622,7 +746,7 @@ def search_wikipedia_entries(query: str, limit: int = 10) -> dict[str, Any]:
         "generator": "search",
         "gsrsearch": q,
         "gsrlimit": fetch_limit,
-        "prop": "extracts|pageimages|info|categories",
+        "prop": "extracts|pageimages|info|pageprops|templates",
         "exintro": 1,
         "explaintext": 1,
         "exlimit": "max",
@@ -630,7 +754,9 @@ def search_wikipedia_entries(query: str, limit: int = 10) -> dict[str, Any]:
         "piprop": "thumbnail",
         "pithumbsize": 320,
         "inprop": "url",
-        "cllimit": 20,
+        "ppprop": "wikibase_item|disambiguation",
+        "tltemplates": "Template:FictionTV" if tv_mode else "Template:Film",
+        "tllimit": "max",
         "format": "json",
         "formatversion": "2",
     })
@@ -656,6 +782,28 @@ def search_wikipedia_entries(query: str, limit: int = 10) -> dict[str, Any]:
     pages = list(raw_pages.values()) if isinstance(raw_pages, dict) else list(raw_pages)
     pages.sort(key=lambda p: int(p.get("index") or 999))
 
+    # Batch-verify Wikidata P31 + release year (P577/P580) in a single request
+    candidate_qids: list[str] = []
+    for p in pages:
+        raw_title = str(p.get("title") or "").strip()
+        if not raw_title or _WIKI_EXCLUDED_TITLE_RE.search(raw_title.lower()):
+            continue
+        pprops = p.get("pageprops") if isinstance(p.get("pageprops"), dict) else {}
+        if "disambiguation" in pprops:
+            continue
+        qid = str(pprops.get("wikibase_item") or "").strip()
+        if qid:
+            candidate_qids.append(qid)
+
+    wd_map = _fetch_wikidata_batch_work_info(candidate_qids, media_type=mtype) if candidate_qids else {}
+
+    title_strip_re = (
+        r"\s*\((?:serie\s+televisiva|miniserie(?:\s+televisiva)?|anime)[^)]*\)\s*$"
+        if tv_mode
+        else r"\s*\(film[^)]*\)\s*$"
+    )
+    priority_marker = ("(serie televisiva", "(miniserie", "(anime") if tv_mode else ("(film",)
+
     items: list[dict[str, Any]] = []
     for p in pages:
         raw_title = str(p.get("title") or "").strip()
@@ -663,14 +811,30 @@ def search_wikipedia_entries(query: str, limit: int = 10) -> dict[str, Any]:
             continue
         extract = re.sub(r"\s+", " ", str(p.get("extract") or "")).strip()
         categories = p.get("categories") if isinstance(p.get("categories"), list) else []
-        if not _is_cinema_wiki_page(raw_title, extract, categories):
+        pprops = p.get("pageprops") if isinstance(p.get("pageprops"), dict) else {}
+        templates = p.get("templates") if isinstance(p.get("templates"), list) else []
+        qid = str(pprops.get("wikibase_item") or "").strip()
+        wd_info = wd_map.get(qid) if qid else None
+        if not _is_cinema_wiki_page(
+            raw_title,
+            extract,
+            categories,
+            media_type=mtype,
+            pageprops=pprops,
+            templates=templates,
+            wikidata_info=wd_info,
+        ):
             continue
-        clean_title = re.sub(r"\s*\(film[^)]*\)\s*$", "", raw_title, flags=re.IGNORECASE).strip()
+        clean_title = re.sub(title_strip_re, "", raw_title, flags=re.IGNORECASE).strip()
         thumb = str((p.get("thumbnail") or {}).get("source") or "").strip()
         fullurl = str(p.get("fullurl") or "").strip()
         if not fullurl:
             fullurl = "https://it.wikipedia.org/wiki/" + urllib.parse.quote(raw_title.replace(" ", "_"))
-        year = _extract_wiki_year(raw_title) or _extract_wiki_year(extract)
+        year = (
+            (wd_info.get("year") if isinstance(wd_info, dict) else None)
+            or _extract_wiki_title_year(raw_title)
+            or _extract_wiki_incipit_year(extract, media_type=mtype)
+        )
         items.append({
             "id": p.get("pageid") or raw_title,
             "source": "wikipedia",
@@ -685,8 +849,13 @@ def search_wikipedia_entries(query: str, limit: int = 10) -> dict[str, Any]:
             "_wiki_index": int(p.get("index") or 999),
         })
 
-    # Prioritize explicit "(film" titles while preserving MediaWiki relevance order
-    items.sort(key=lambda it: (0 if "(film" in str(it.get("wiki_title") or "").lower() else 1, it.get("_wiki_index", 999)))
+    # Prioritize explicit work disambiguator titles while preserving MediaWiki relevance order
+    items.sort(
+        key=lambda it: (
+            0 if any(mk in str(it.get("wiki_title") or "").lower() for mk in priority_marker) else 1,
+            it.get("_wiki_index", 999),
+        )
+    )
     items = items[:desired_limit]
     for it in items:
         it.pop("_wiki_index", None)

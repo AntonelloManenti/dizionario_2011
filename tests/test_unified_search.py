@@ -138,8 +138,16 @@ class TestUnifiedSearchMatching(unittest.TestCase):
         from app.wiki import enrich_cinema_web_query
 
         self.assertTrue(_is_cinema_wiki_page("Il padrino (film)", "", []))
-        self.assertTrue(_is_cinema_wiki_page("Brandon Lee", "È stato un attore statunitense.", []))
-        self.assertTrue(_is_cinema_wiki_page("Solaris", "Opera celebre.", [{"title": "Categoria:Film del 1972"}]))
+        self.assertFalse(_is_cinema_wiki_page("Brandon Lee", "È stato un attore statunitense.", []))
+        self.assertTrue(
+            _is_cinema_wiki_page(
+                "Solaris",
+                "Solaris è un film del 1972 diretto da Andrej Tarkovskij.",
+                [],
+                templates=[{"title": "Template:Film"}],
+            )
+        )
+        self.assertFalse(_is_cinema_wiki_page("Solaris", "Opera celebre.", [{"title": "Categoria:Film del 1972"}]))
         self.assertFalse(_is_cinema_wiki_page("Il padrino (romanzo)", "Romanzo di Mario Puzo.", []))
         self.assertFalse(_is_cinema_wiki_page("Brandon (disambigua)", "Può riferirsi a:", []))
         self.assertFalse(_is_cinema_wiki_page("Brandon (album)", "Album musicale.", []))
@@ -148,22 +156,182 @@ class TestUnifiedSearchMatching(unittest.TestCase):
             "query": {
                 "pages": [
                     {"index": 1, "pageid": 1, "title": "Il padrino (romanzo)", "extract": "Romanzo di Mario Puzo.", "categories": []},
-                    {"index": 2, "pageid": 2, "title": "Il padrino (disambigua)", "extract": "Il padrino può riferirsi a:", "categories": []},
-                    {"index": 3, "pageid": 3, "title": "Mario Puzo", "extract": "Scrittore e sceneggiatore statunitense.", "categories": []},
-                    {"index": 4, "pageid": 4, "title": "Il padrino (film)", "extract": "Il padrino è un film del 1972 diretto da Francis Ford Coppola.", "categories": [{"title": "Categoria:Film del 1972"}]},
+                    {"index": 2, "pageid": 2, "title": "Il padrino (disambigua)", "extract": "Il padrino può riferirsi a:", "pageprops": {"disambiguation": ""}},
+                    {"index": 3, "pageid": 3, "title": "Mario Puzo", "extract": "Scrittore e sceneggiatore statunitense (1920-1999).", "pageprops": {"wikibase_item": "Q182870"}},
+                    {"index": 4, "pageid": 4, "title": "Il padrino (film)", "extract": "Il padrino è un film del 1972 diretto da Francis Ford Coppola.", "pageprops": {"wikibase_item": "Q47703"}, "templates": [{"title": "Template:Film"}]},
                 ]
             }
         }
-        with patch("app.unified_search._http_get_json", return_value=fake_payload):
+        fake_wd = {
+            "entities": {
+                "Q182870": {"claims": {"P31": [{"mainsnak": {"datavalue": {"value": {"id": "Q5"}}}}]}},
+                "Q47703": {
+                    "claims": {
+                        "P31": [{"mainsnak": {"datavalue": {"value": {"id": "Q11424"}}}}],
+                        "P577": [{"mainsnak": {"datavalue": {"value": {"time": "+1972-03-14T00:00:00Z"}}}}],
+                    }
+                },
+            }
+        }
+        with patch("app.unified_search._http_get_json", side_effect=[fake_payload, fake_wd]):
             res = search_wikipedia_entries("il padrino", limit=10)
         titles = [it["wiki_title"] for it in res["items"]]
-        self.assertEqual(titles, ["Il padrino (film)", "Mario Puzo"])
+        self.assertEqual(titles, ["Il padrino (film)"])
+        self.assertEqual(res["items"][0]["anno"], 1972)
 
         self.assertEqual(enrich_cinema_web_query("brandon"), "brandon film")
         self.assertEqual(enrich_cinema_web_query("il padrino"), "il padrino film")
         self.assertEqual(enrich_cinema_web_query("il padrino film"), "il padrino film")
         self.assertEqual(enrich_cinema_web_query("miglior regista anni 70"), "miglior regista anni 70")
         self.assertEqual(enrich_cinema_web_query("cinema italiano"), "cinema italiano")
+
+    def test_wikipedia_rejects_biographies_and_extracts_strict_year(self) -> None:
+        from unittest.mock import patch
+        from app.unified_search import search_wikipedia_entries, unify_results
+
+        wiki_payload = {
+            "query": {
+                "pages": [
+                    {
+                        "index": 1,
+                        "pageid": 101,
+                        "title": "Jack Black",
+                        "extract": "Thomas Jacob Black, noto come Jack Black (Santa Monica, 28 agosto 1969), è un attore, comico e musicista statunitense.",
+                        "thumbnail": {"source": "https://upload.wikimedia.org/jack_black.jpg"},
+                        "pageprops": {"wikibase_item": "Q189012"},
+                    },
+                    {
+                        "index": 2,
+                        "pageid": 102,
+                        "title": "Jack White",
+                        "extract": "Jack White, nato John Anthony Gillis (Detroit, 9 luglio 1975), è un musicista e attore statunitense, inserito nella classifica del 2010.",
+                        "thumbnail": {"source": "https://upload.wikimedia.org/jack_white.jpg"},
+                        "pageprops": {"wikibase_item": "Q272039"},
+                    },
+                    {
+                        "index": 3,
+                        "pageid": 103,
+                        "title": "Jack Lowden",
+                        "extract": "Jack Andrew Lowden (Chelmsford, 2 giugno 1990) è un attore scozzese.",
+                        "thumbnail": {"source": "https://upload.wikimedia.org/jack_lowden.jpg"},
+                        "pageprops": {"wikibase_item": "Q16731643"},
+                    },
+                    {
+                        "index": 4,
+                        "pageid": 104,
+                        "title": "Jack (film 1996)",
+                        "extract": "Jack è un film del 1996 diretto da Francis Ford Coppola, ispirato a una storia nata nel 1955.",
+                        "pageprops": {"wikibase_item": "Q1334789"},
+                        "templates": [{"title": "Template:Film"}],
+                    },
+                    {
+                        "index": 5,
+                        "pageid": 105,
+                        "title": "Jack il solitario",
+                        "extract": "Jack il solitario è un film documentario dedicato allo scrittore nato nel 1920.",
+                        "pageprops": {"wikibase_item": "Q9999991"},
+                        "templates": [{"title": "Template:Film"}],
+                    },
+                ]
+            }
+        }
+        wd_payload = {
+            "entities": {
+                "Q189012": {"claims": {"P31": [{"mainsnak": {"datavalue": {"value": {"id": "Q5"}}}}]}},
+                "Q272039": {"claims": {"P31": [{"mainsnak": {"datavalue": {"value": {"id": "Q5"}}}}]}},
+                "Q16731643": {"claims": {"P31": [{"mainsnak": {"datavalue": {"value": {"id": "Q5"}}}}]}},
+                "Q1334789": {
+                    "claims": {
+                        "P31": [{"mainsnak": {"datavalue": {"value": {"id": "Q11424"}}}}],
+                        "P577": [{"mainsnak": {"datavalue": {"value": {"time": "+1996-08-09T00:00:00Z"}}}}],
+                    }
+                },
+                "Q9999991": {
+                    "claims": {
+                        "P31": [{"mainsnak": {"datavalue": {"value": {"id": "Q93204"}}}}],
+                    }
+                },
+            }
+        }
+
+        # 1) With Wikidata batch verification: only real films survive; year never comes from birth years
+        with patch("app.unified_search._http_get_json", side_effect=[wiki_payload, wd_payload]):
+            res = search_wikipedia_entries("jack", limit=10)
+        by_title = {it["titolo_it"]: it for it in res["items"]}
+        self.assertEqual(set(by_title.keys()), {"Jack", "Jack il solitario"})
+        self.assertEqual(by_title["Jack"]["anno"], 1996)
+        # No P577 and no "del YYYY" after "è un film": must stay None (never 1920 birth year)
+        self.assertIsNone(by_title["Jack il solitario"]["anno"])
+
+        # 2) Fail-closed fallback when Wikidata times out: biographies still rejected
+        with patch("app.unified_search._http_get_json", side_effect=[wiki_payload, TimeoutError("wd timeout")]):
+            res_fb = search_wikipedia_entries("jack", limit=10)
+        fb_titles = {it["titolo_it"] for it in res_fb["items"]}
+        self.assertEqual(fb_titles, {"Jack", "Jack il solitario"})
+
+        # 3) Real films from Mereghetti / TMDB (e.g. Saint Jack) remain intact alongside filtered Wikipedia
+        local_saint_jack = {
+            "id": 42,
+            "source": "local",
+            "titolo_it": "Saint Jack",
+            "titolo_orig": "Saint Jack",
+            "anno": 1979,
+            "regista": "Peter Bogdanovich",
+            "stelle": 3.0,
+            "recensione": "Jack Flowers vive a Singapore.",
+        }
+        tmdb_saint_jack = {
+            "id": 25150,
+            "source": "tmdb",
+            "titolo_it": "Saint Jack",
+            "titolo_orig": "Saint Jack",
+            "anno": 1979,
+            "regista": "Peter Bogdanovich",
+            "tmdb_vote": 6.9,
+            "tmdb_vote_count": 120,
+            "recensione": "Un americano a Singapore.",
+        }
+        unified = unify_results("jack", [local_saint_jack], [tmdb_saint_jack], [], res["items"])
+        titles = [c["titolo_it"] for c in unified]
+        self.assertIn("Saint Jack", titles)
+        self.assertIn("Jack", titles)
+        self.assertNotIn("Jack Black", titles)
+        self.assertNotIn("Jack White", titles)
+        self.assertNotIn("Jack Lowden", titles)
+        saint_card = next(c for c in unified if c["titolo_it"] == "Saint Jack")
+        self.assertEqual(saint_card["anno"], 1979)
+        self.assertEqual(saint_card["stelle"], 3.0)
+        self.assertEqual(set(saint_card["sources"]), {"tmdb", "local"})
+
+    def test_wikipedia_tv_mode_rejects_movies_and_people(self) -> None:
+        from unittest.mock import patch
+        from app.unified_search import search_wikipedia_entries
+
+        wiki_payload = {
+            "query": {
+                "pages": [
+                    {"index": 1, "pageid": 201, "title": "Jack Ryan (serie televisiva)", "extract": "Jack Ryan è una serie televisiva statunitense dal 2018.", "pageprops": {"wikibase_item": "Q28860116"}, "templates": [{"title": "Template:FictionTV"}]},
+                    {"index": 2, "pageid": 202, "title": "Jack (film 1996)", "extract": "Jack è un film del 1996.", "pageprops": {"wikibase_item": "Q1334789"}, "templates": [{"title": "Template:Film"}]},
+                    {"index": 3, "pageid": 203, "title": "Jack Black", "extract": "Attore statunitense (1969).", "pageprops": {"wikibase_item": "Q189012"}},
+                ]
+            }
+        }
+        wd_payload = {
+            "entities": {
+                "Q28860116": {
+                    "claims": {
+                        "P31": [{"mainsnak": {"datavalue": {"value": {"id": "Q5398426"}}}}],
+                        "P580": [{"mainsnak": {"datavalue": {"value": {"time": "+2018-08-31T00:00:00Z"}}}}],
+                    }
+                },
+                "Q1334789": {"claims": {"P31": [{"mainsnak": {"datavalue": {"value": {"id": "Q11424"}}}}]}},
+                "Q189012": {"claims": {"P31": [{"mainsnak": {"datavalue": {"value": {"id": "Q5"}}}}]}},
+            }
+        }
+        with patch("app.unified_search._http_get_json", side_effect=[wiki_payload, wd_payload]):
+            res = search_wikipedia_entries("jack", limit=10, media_type="tv")
+        self.assertEqual([it["titolo_it"] for it in res["items"]], ["Jack Ryan"])
+        self.assertEqual(res["items"][0]["anno"], 2018)
 
     def test_match_categories_for_local_and_external(self) -> None:
         from app.unified_search import unify_results

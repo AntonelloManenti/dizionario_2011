@@ -25,7 +25,26 @@ FIELD_LABELS = {
     "regista": "Regia",
     "cast": "Cast",
 }
-FILM_INSTANCE_QIDS = {"Q11424", "Q24862", "Q506240", "Q202866", "Q29168811"}
+FILM_INSTANCE_QIDS = {
+    "Q11424",     # film
+    "Q24869",     # feature film
+    "Q24862",     # short film
+    "Q506240",    # television film
+    "Q202866",    # animated film
+    "Q29168811",  # animated feature film
+    "Q17517379",  # animated short film
+    "Q93204",     # documentary film
+    "Q226730",    # silent film
+    "Q1261214",   # direct-to-video film
+    "Q20650540",  # anime film
+}
+TV_INSTANCE_QIDS = {
+    "Q5398426",    # television series
+    "Q1259759",    # miniseries
+    "Q63952888",   # anime television series
+    "Q581714",     # animated series
+    "Q117467246",  # animated television series
+}
 
 
 class WikiHttpError(RuntimeError):
