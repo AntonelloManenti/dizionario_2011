@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait as futures_wait
 import difflib
 import logging
 from pathlib import Path
@@ -11,13 +11,21 @@ import socket
 import sqlite3
 import threading
 import time
-from typing import Any
+from typing import Any, Iterable
 import unicodedata
 import urllib.error
 import urllib.parse
 
 from app.db import find_films_by_directors, parse_director_names, search_films
 from app.omdb import get_omdb_quota_status, is_omdb_rate_limited, search_omdb
+from app.source_registry import (
+    SourceSpec,
+    get_source,
+    get_source_entry,
+    get_source_label,
+    list_sources,
+    ordered_sources_for_field,
+)
 from app.tmdb import (
     get_tmdb_creator_tv_shows,
     get_tmdb_director_movies,
@@ -26,6 +34,7 @@ from app.tmdb import (
     normalize_tecnica,
     search_tmdb,
 )
+from app.tv_sources import search_tv_sources
 from app.wiki import (
     FILM_INSTANCE_QIDS,
     TV_INSTANCE_QIDS,
@@ -42,19 +51,140 @@ _ARTICLES = (
 )
 
 _DISCREPANCY_FIELDS = ("anno", "durata_min", "regista", "titolo_orig")
-_TECH_PRIORITY = ("tmdb", "omdb", "wikipedia", "local")
-_SOURCE_LABELS = {
-    "local": "Mereghetti",
-    "tmdb": "TMDB",
-    "omdb": "OMDb",
-    "wikipedia": "Wikipedia",
-    "web": "Web",
-}
+_CROSS_SOURCE_ID_KEYS = ("imdb_id", "tmdb_id", "mal_id", "anilist_id", "wikidata_id", "tvdb_id")
 
 DUBIOUS_ALERT_MESSAGE = (
     "Attenzione: corrispondenza incerta con il database locale. "
     "La recensione e il voto Mereghetti potrebbero riferirsi a un altro film."
 )
+
+
+def _norm_ext_id(key: str, raw: Any) -> str:
+    if raw in (None, ""):
+        return ""
+    val = str(raw).strip()
+    if not val:
+        return ""
+    if key == "imdb_id":
+        low = val.lower()
+        return low if low.startswith("tt") and low[2:].isdigit() else ""
+    if key in ("tmdb_id", "mal_id", "anilist_id", "tvdb_id"):
+        return val if val.isdigit() else ""
+    if key == "wikidata_id":
+        up = val.upper()
+        return up if up.startswith("Q") and up[1:].isdigit() else ""
+    return val
+
+
+def extract_external_ids(item: dict[str, Any] | None, source_id: str = "") -> dict[str, str]:
+    """Extract normalized external IDs from a source record."""
+    if not isinstance(item, dict):
+        return {}
+    out: dict[str, str] = {}
+    raw_ext = item.get("external_ids")
+    if isinstance(raw_ext, dict):
+        for k, v in raw_ext.items():
+            nk = str(k or "").strip().lower()
+            nv = _norm_ext_id(nk, v)
+            if nk and nv:
+                out[nk] = nv
+
+    for k in ("imdb_id", "tmdb_id", "mal_id", "anilist_id", "wikidata_id", "tvdb_id"):
+        if k not in out:
+            nv = _norm_ext_id(k, item.get(k))
+            if nv:
+                out[k] = nv
+    if "imdb_id" not in out:
+        nv = _norm_ext_id("imdb_id", item.get("tconst"))
+        if nv:
+            out["imdb_id"] = nv
+
+    src = str(source_id or item.get("source") or item.get("fonte") or "").strip().lower()
+    raw_id = item.get("id")
+    if src == "omdb" and "imdb_id" not in out:
+        nv = _norm_ext_id("imdb_id", raw_id)
+        if nv:
+            out["imdb_id"] = nv
+    elif src == "tmdb" and "tmdb_id" not in out:
+        nv = _norm_ext_id("tmdb_id", raw_id)
+        if nv:
+            out["tmdb_id"] = nv
+    elif src == "local" and "local_id" not in out and raw_id not in (None, ""):
+        out["local_id"] = str(raw_id).strip()
+    if "local_id" not in out and item.get("local_id") not in (None, ""):
+        out["local_id"] = str(item.get("local_id")).strip()
+    return out
+
+
+def _compare_external_ids(ids_a: dict[str, str], ids_b: dict[str, str]) -> str:
+    """Compare cross-source external IDs.
+
+    Returns:
+        - "conflict" if any shared cross-source ID key has different non-empty values
+          (blocks fuzzy title+year false merges on remakes/homonyms).
+        - "match" if at least one shared cross-source ID key matches identically and none conflict.
+        - "none" if no cross-source ID key is present on both sides.
+    """
+    matched = False
+    for k in _CROSS_SOURCE_ID_KEYS:
+        va = ids_a.get(k)
+        vb = ids_b.get(k)
+        if va and vb:
+            if va != vb:
+                return "conflict"
+            matched = True
+    return "match" if matched else "none"
+
+
+def _merge_external_ids(items_map: dict[str, dict[str, Any]]) -> dict[str, str]:
+    merged: dict[str, str] = {}
+    for src in ordered_sources_for_field("titolo_it", items_map.keys()):
+        ext = extract_external_ids(items_map.get(src), src)
+        for k, v in ext.items():
+            if k not in merged and v:
+                merged[k] = v
+    return merged
+
+
+def _decorate_source_status(source_id: str, raw_status: dict[str, Any] | None) -> dict[str, Any]:
+    """Attach normalized status enum and registry metadata while preserving legacy keys."""
+    st = dict(raw_status or {})
+    entry = get_source_entry(source_id)
+    reason = str(st.get("reason") or "").strip().lower()
+    err = str(st.get("error") or "").strip()
+    count = int(st.get("count") or 0)
+    active = bool(st.get("active"))
+
+    if st.get("status"):
+        norm_status = str(st["status"])
+    elif err and ("timeout" in err.lower() or reason == "timeout"):
+        norm_status = "timeout"
+    elif err:
+        norm_status = "error"
+    elif reason == "requires_query":
+        norm_status = "skipped_no_query"
+    elif reason == "missing_key":
+        norm_status = "skipped_no_key"
+    elif reason == "offline" or st.get("offline"):
+        norm_status = "skipped_offline"
+    elif reason == "rate_limited" or st.get("rate_limited"):
+        norm_status = "rate_limited"
+    elif reason == "filter_incompatible":
+        norm_status = "skipped_filter"
+    elif not active:
+        norm_status = "skipped_disabled"
+    elif count > 0:
+        norm_status = "ok"
+    else:
+        norm_status = "empty"
+
+    st.setdefault("active", active)
+    st.setdefault("count", count)
+    st["status"] = norm_status
+    st["label"] = entry["label"]
+    st["short_label"] = entry["short_label"]
+    st["category"] = entry["category"]
+    return st
 
 
 def normalize_title(raw: Any) -> str:
@@ -208,7 +338,7 @@ def build_discrepancies(sources_data: dict[str, dict[str, Any]]) -> dict[str, li
     for field in _DISCREPANCY_FIELDS:
         entries: list[dict[str, str]] = []
         distinct_norms: set[str] = set()
-        for src in _TECH_PRIORITY:
+        for src in ordered_sources_for_field(field, sources_data.keys()):
             item = sources_data.get(src)
             if not item:
                 continue
@@ -219,7 +349,7 @@ def build_discrepancies(sources_data: dict[str, dict[str, Any]]) -> dict[str, li
             distinct_norms.add(norm)
             entries.append({
                 "source": src,
-                "label": _SOURCE_LABELS.get(src, src),
+                "label": get_source_label(src, short=True),
                 "value": _format_field_value(field, raw_val),
             })
         if len(distinct_norms) >= 2:
@@ -228,7 +358,7 @@ def build_discrepancies(sources_data: dict[str, dict[str, Any]]) -> dict[str, li
 
 
 def _pick_first(sources_data: dict[str, dict[str, Any]], field: str) -> tuple[Any, str]:
-    for src in _TECH_PRIORITY:
+    for src in ordered_sources_for_field(field, sources_data.keys()):
         item = sources_data.get(src)
         if not item:
             continue
@@ -243,9 +373,11 @@ def _build_unified_card(
     match_status: str,
     local_match_status: str | None,
     web_items: list[dict[str, str]] | None = None,
+    *,
+    media_type: str | None = None,
 ) -> dict[str, Any]:
-    sources = [src for src in _TECH_PRIORITY if src in cluster]
-    if web_items:
+    sources = ordered_sources_for_field("titolo_it", cluster.keys())
+    if web_items and "web" not in sources:
         sources.append("web")
 
     tech_fields = ("titolo_it", "titolo_orig", "anno", "durata_min", "paese", "colore", "regista", "cast", "generi")
@@ -255,15 +387,15 @@ def _build_unified_card(
         val, src = _pick_first(cluster, f)
         merged[f] = val
         if src:
-            field_sources[f] = _SOURCE_LABELS.get(src, src)
+            field_sources[f] = get_source_label(src, short=True)
 
     poster_url = ""
     poster_source = ""
-    for src in ("tmdb", "omdb", "wikipedia"):
+    for src in ordered_sources_for_field("poster", cluster.keys()):
         it = cluster.get(src)
         if it and it.get("poster_url"):
             poster_url = str(it["poster_url"])
-            poster_source = _SOURCE_LABELS.get(src, src)
+            poster_source = get_source_label(src, short=True)
             break
 
     local_it = cluster.get("local")
@@ -320,6 +452,26 @@ def _build_unified_card(
                 "display": str(omdb_it["metacritic"]),
             })
 
+    # Generic ratings from any additional registered source
+    builtin_rating_ids = {"local", "tmdb", "omdb", "wikipedia", "web"}
+    for src in sources:
+        if src in builtin_rating_ids or src not in cluster:
+            continue
+        it = cluster[src]
+        lbl = get_source_label(src, short=True)
+        if isinstance(it.get("ratings"), list) and it["ratings"]:
+            for r in it["ratings"]:
+                if isinstance(r, dict):
+                    ratings.append({"source": src, "label": lbl, **r})
+        elif it.get("rating") not in (None, "") or it.get("voto") not in (None, ""):
+            raw_v = it.get("rating") if it.get("rating") not in (None, "") else it.get("voto")
+            ratings.append({
+                "source": src,
+                "label": lbl,
+                "kind": "score",
+                "display": str(raw_v),
+            })
+
     reviews: list[dict[str, Any]] = []
     if local_it and str(local_it.get("recensione") or "").strip():
         reviews.append({
@@ -354,19 +506,62 @@ def _build_unified_card(
             "url": str(omdb_it.get("omdb_url") or ""),
         })
 
+    # Generic reviews / synopses from any additional registered source
+    for src in sources:
+        if src in builtin_rating_ids or src not in cluster:
+            continue
+        it = cluster[src]
+        spec = get_source(src)
+        short_lbl = get_source_label(src, short=True)
+        full_lbl = get_source_label(src, short=False)
+        if isinstance(it.get("reviews"), list) and it["reviews"]:
+            for rev in it["reviews"]:
+                if isinstance(rev, dict) and str(rev.get("text") or "").strip():
+                    reviews.append({"source": src, "badge": short_lbl, **rev})
+        else:
+            txt = str(it.get("recensione") or it.get("trama") or it.get("extract") or "").strip()
+            if txt:
+                is_ed = bool(spec and spec.role == "editorial_local")
+                reviews.append({
+                    "source": src,
+                    "label": f"Giudizio {full_lbl}" if is_ed else f"Sinossi {short_lbl}",
+                    "badge": short_lbl,
+                    "text": txt,
+                    "url": str(it.get("url") or it.get("source_url") or ""),
+                })
+
     discrepancies = build_discrepancies(cluster)
     is_dubious = local_match_status == "dubious"
+    external_ids = _merge_external_ids(cluster)
+    source_entries = [get_source_entry(s) for s in sources]
 
-    return {
+    # Pick canonical flat ID preserving legacy priority (local -> tmdb -> omdb -> wiki -> first other)
+    primary_id: Any = ""
+    if local_it:
+        primary_id = local_it.get("id")
+    elif tmdb_it:
+        primary_id = tmdb_it.get("id")
+    elif omdb_it:
+        primary_id = omdb_it.get("id")
+    elif wiki_it:
+        primary_id = wiki_it.get("id")
+    else:
+        for s in sources:
+            if s in cluster and cluster[s].get("id") not in (None, ""):
+                primary_id = cluster[s].get("id")
+                break
+
+    card: dict[str, Any] = {
         "source": "unified",
-        "id": local_it.get("id") if local_it else (
-            tmdb_it.get("id") if tmdb_it else (omdb_it.get("id") if omdb_it else (wiki_it.get("id") if wiki_it else ""))
-        ),
+        "id": primary_id,
         "local_id": local_it.get("id") if local_it else None,
-        "tmdb_id": tmdb_it.get("id") if tmdb_it else None,
+        "tmdb_id": tmdb_it.get("id") if tmdb_it else (int(external_ids["tmdb_id"]) if external_ids.get("tmdb_id", "").isdigit() else None),
+        "imdb_id": external_ids.get("imdb_id") or "",
+        "external_ids": external_ids,
         "local_film": local_it,
         "sources": sources,
-        "source_labels": [_SOURCE_LABELS.get(s, s) for s in sources],
+        "source_entries": source_entries,
+        "source_labels": [get_source_label(s, short=True) for s in sources],
         "match_status": match_status,
         "local_match_status": local_match_status,
         "dubious_alert": DUBIOUS_ALERT_MESSAGE if is_dubious else "",
@@ -389,6 +584,16 @@ def _build_unified_card(
         "verificato": int(local_it.get("verificato") or 0) if local_it else 0,
         "verificato_fonte": str(local_it.get("verificato_fonte") or "") if local_it else "",
     }
+    if media_type:
+        card["media_type"] = normalize_media_type(media_type, default="movie")
+    elif tmdb_it and tmdb_it.get("media_type"):
+        card["media_type"] = normalize_media_type(tmdb_it.get("media_type"), default="movie")
+    # Preserve TV/Anime flat fields when present on primary catalog record
+    if tmdb_it and is_tv_like(card.get("media_type")):
+        for tv_k in ("stagioni", "episodi", "seasons", "last_episode_air_date", "creatori_regia", "tmdb_vote", "tmdb_vote_count", "popularity"):
+            if tv_k in tmdb_it:
+                card[tv_k] = tmdb_it[tv_k]
+    return card
 
 
 _WIKI_TITLE_YEAR_RE = re.compile(
@@ -731,7 +936,13 @@ def suggest_typo_corrections(
     return [disp for _, _, disp in scored[:max_suggestions]]
 
 
-def search_wikipedia_entries(query: str, limit: int = 10, media_type: str = "movie") -> dict[str, Any]:
+def search_wikipedia_entries(
+    query: str,
+    limit: int = 10,
+    media_type: str = "movie",
+    *,
+    timeout: float = 5.5,
+) -> dict[str, Any]:
     """Search encyclopedic Wikipedia IT entries strictly filtered to film (or TV/anime) works."""
     q = (query or "").strip()
     if not q:
@@ -761,7 +972,7 @@ def search_wikipedia_entries(query: str, limit: int = 10, media_type: str = "mov
         "formatversion": "2",
     })
     try:
-        data = _http_get_json(api_url, timeout=5.5, headers={"User-Agent": USER_AGENT})
+        data = _http_get_json(api_url, timeout=float(timeout), headers={"User-Agent": USER_AGENT})
     except (urllib.error.URLError, socket.gaierror, ConnectionError, TimeoutError) as exc:
         reason = getattr(exc, "reason", None)
         is_timeout = isinstance(exc, (TimeoutError, socket.timeout)) or isinstance(reason, (TimeoutError, socket.timeout))
@@ -910,11 +1121,14 @@ def compute_match_categories(
         if _text_matches_query(card.get("cast"), tokens):
             found.add("cast")
         for rev in (card.get("reviews") or []):
-            src = rev.get("source")
+            src = str(rev.get("source") or "").strip().lower()
             txt = rev.get("text") or ""
-            if src == "local" and _text_matches_query(txt, tokens):
+            if not _text_matches_query(txt, tokens):
+                continue
+            spec = get_source(src)
+            if (spec is not None and spec.role == "editorial_local") or src == "local":
                 found.add("recensione")
-            elif src in ("tmdb", "omdb", "wikipedia") and _text_matches_query(txt, tokens):
+            else:
                 found.add("trama")
 
     if not found:
@@ -945,30 +1159,40 @@ def _flatten_group_items(groups: list[dict[str, Any]] | None, max_items: int = 3
     return out
 
 
-def unify_results(
+def unify_source_results(
     query: str,
-    local_items: list[dict[str, Any]],
-    tmdb_items: list[dict[str, Any]],
-    omdb_items: list[dict[str, Any]],
-    wiki_items: list[dict[str, Any]],
+    results_by_source: dict[str, list[dict[str, Any]]],
+    *,
     web_items: list[dict[str, str]] | None = None,
+    media_type: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Deterministically merge local and external film records into unified cards."""
+    """Deterministically merge multi-source records using ID-first deduplication + controlled fuzzy fallback."""
     clusters: list[dict[str, Any]] = []
 
     def _add_to_cluster(src: str, item: dict[str, Any]) -> None:
+        item_ext_ids = extract_external_ids(item, src)
         best_idx = -1
         best_status: str | None = None
         best_score = -1.0
+
         for idx, cl in enumerate(clusters):
             if src in cl["items"]:
                 continue
-            # Prefer comparing against local if present, else primary item in cluster
-            ref = cl["items"].get("local") or next(iter(cl["items"].values()))
-            st, sim = classify_match(ref, item)
-            if st is None:
+            id_cmp = _compare_external_ids(cl["external_ids"], item_ext_ids)
+            if id_cmp == "conflict":
+                # Conflicting authoritative external IDs: never merge via fuzzy title+year fallback
                 continue
-            rank = (2 if st == "exact" else 1) + sim
+            if id_cmp == "match":
+                st: str | None = "exact"
+                rank = 10.0
+            else:
+                # Prefer comparing against editorial_local if present, else first item in cluster
+                ref = cl["items"].get("local") or next(iter(cl["items"].values()))
+                st, sim = classify_match(ref, item)
+                if st is None:
+                    continue
+                rank = (2 if st == "exact" else 1) + sim
+
             if rank > best_score:
                 best_score = rank
                 best_idx = idx
@@ -977,6 +1201,9 @@ def unify_results(
         if best_idx >= 0 and best_status is not None:
             cl = clusters[best_idx]
             cl["items"][src] = item
+            for k, v in item_ext_ids.items():
+                if v and k not in cl["external_ids"]:
+                    cl["external_ids"][k] = v
             if "local" in cl["items"] and src != "local":
                 if cl["local_match_status"] is None:
                     cl["local_match_status"] = best_status
@@ -989,22 +1216,25 @@ def unify_results(
         else:
             clusters.append({
                 "items": {src: item},
+                "external_ids": dict(item_ext_ids),
                 "match_status": "single",
                 "local_match_status": None,
             })
 
-    # Seed with local Mereghetti first, then TMDB, OMDb, Wikipedia
-    for it in local_items:
-        _add_to_cluster("local", it)
-    for it in tmdb_items:
-        _add_to_cluster("tmdb", it)
-    for it in omdb_items:
-        _add_to_cluster("omdb", it)
-    for it in wiki_items:
-        # Avoid attaching generic non-film Wikipedia articles to movies unless title is close
-        if not it.get("titolo_it"):
-            continue
-        _add_to_cluster("wikipedia", it)
+    # Seed order: registry display_order (editorial_local first, then primary/enrichment/encyclopedia),
+    # followed by any ad-hoc unregistered keys.
+    ordered_keys = [s.id for s in list_sources() if s.id in results_by_source]
+    for extra in results_by_source.keys():
+        if extra not in ordered_keys:
+            ordered_keys.append(extra)
+
+    for src_id in ordered_keys:
+        spec = get_source(src_id)
+        is_encyclopedia = bool(spec and spec.role == "encyclopedia")
+        for it in (results_by_source.get(src_id) or []):
+            if is_encyclopedia and not it.get("titolo_it"):
+                continue
+            _add_to_cluster(src_id, it)
 
     unified: list[dict[str, Any]] = []
     q_norm = normalize_title(query)
@@ -1013,6 +1243,7 @@ def unify_results(
             cl["items"],
             cl["match_status"],
             cl["local_match_status"],
+            media_type=media_type,
         )
         local_fields: set[str] = set()
         for it in cl["items"].values():
@@ -1020,7 +1251,6 @@ def unify_results(
             if isinstance(mf, (set, list, tuple)):
                 local_fields.update(mf)
         card["match_categories"] = compute_match_categories(card, query, local_fields=local_fields)
-        # Compute simple sort score so closest / primary-field / multi-source matches appear first
         src_count = len(cl["items"])
         t_sim = title_similarity(card.get("titolo_it") or "", q_norm) if q_norm else 0.0
         has_local = 1 if "local" in cl["items"] else 0
@@ -1043,14 +1273,35 @@ def unify_results(
     unified.sort(key=lambda c: c["_sort_key"], reverse=True)
     for idx, c in enumerate(unified):
         c.pop("_sort_key", None)
-        # Attach web results only to the top card (when Web search is enabled) so we don't repeat them everywhere
         if idx == 0 and web_items:
             c["web_results"] = list(web_items)
             if "web" not in c["sources"]:
                 c["sources"].append("web")
-                c["source_labels"].append("Web")
+                c["source_entries"].append(get_source_entry("web"))
+                c["source_labels"].append(get_source_label("web", short=True))
 
     return unified
+
+
+def unify_results(
+    query: str,
+    local_items: list[dict[str, Any]],
+    tmdb_items: list[dict[str, Any]],
+    omdb_items: list[dict[str, Any]],
+    wiki_items: list[dict[str, Any]],
+    web_items: list[dict[str, str]] | None = None,
+) -> list[dict[str, Any]]:
+    """Backward-compatible wrapper around `unify_source_results` for 4-list callers."""
+    return unify_source_results(
+        query,
+        {
+            "local": list(local_items or []),
+            "tmdb": list(tmdb_items or []),
+            "omdb": list(omdb_items or []),
+            "wikipedia": list(wiki_items or []),
+        },
+        web_items=web_items,
+    )
 
 
 def run_web_search_cached(
@@ -1088,25 +1339,49 @@ def run_web_search_cached(
         pool.shutdown(wait=False, cancel_futures=True)
 
 
+def _parse_selected_sources(
+    selected_sources: Iterable[str] | None,
+    filters: dict[str, Any],
+) -> set[str] | None:
+    """Parse requested source IDs (`sources=a,b` or `source=a`), returning None for 'all'."""
+    if selected_sources is not None:
+        cleaned = {str(s or "").strip().lower() for s in selected_sources if str(s or "").strip()}
+        if not cleaned or "all" in cleaned:
+            return None
+        return cleaned
+    raw_multi = str(filters.get("sources") or "").strip()
+    if raw_multi:
+        parts = {p.strip().lower() for p in raw_multi.split(",") if p.strip()}
+        if not parts or "all" in parts:
+            return None
+        return parts
+    raw_single = str(filters.get("source") or "").strip().lower()
+    if raw_single and raw_single != "all":
+        return {raw_single}
+    return None
+
+
 def search_all_sources(
     db_path: Path,
     query: str,
     filters: dict[str, Any] | None,
     settings: dict[str, Any] | None,
+    *,
+    media_type: str | None = None,
+    selected_sources: Iterable[str] | None = None,
 ) -> dict[str, Any]:
-    """Run enabled sources in parallel and return unified cards plus per-source status."""
+    """Run registered sources for `media_type` in parallel with per-source timeouts and ID-first merge."""
     flt = dict(filters or {})
     cfg = dict(settings or {})
     q = (query or "").strip()
+    mtype = normalize_media_type(media_type or flt.get("media_type") or "movie", default="movie")
+    tv_mode = is_tv_like(mtype)
+    selected_set = _parse_selected_sources(selected_sources, flt)
 
-    tmdb_key = str(cfg.get("tmdb_api_key") or "").strip()
-    omdb_key = str(cfg.get("omdb_api_key") or "").strip()
-    web_enabled = bool(cfg.get("allow_ai_web_search"))
-
-    tecnica = normalize_tecnica(flt.get("tecnica"))
+    tecnica = normalize_tecnica(flt.get("tecnica")) if not tv_mode else "all"
     has_tecnica = tecnica != "all"
 
-    local_only_filters = any(
+    local_only_filters = (not tv_mode) and any(
         str(flt.get(k) or "").strip()
         for k in ("stars_min", "stars_max", "colore")
     )
@@ -1117,10 +1392,11 @@ def search_all_sources(
 
     if not q and not has_tecnica and not any(
         str(flt.get(k) or "").strip()
-        for k in ("stars_min", "stars_max", "year_min", "year_max", "dur_min", "dur_max", "colore", "paese", "genre", "vote_min", "person", "imdb_min")
+        for k in ("stars_min", "stars_max", "year_min", "year_max", "dur_min", "dur_max", "colore", "paese", "country", "genre", "vote_min", "person", "imdb_min")
     ):
         return {
             "items": [],
+            "media_type": mtype,
             "offline": not is_network_online(),
             "sources_status": {},
             "web_results": [],
@@ -1140,14 +1416,17 @@ def search_all_sources(
     tmdb_params: dict[str, Any] = {}
     if q:
         tmdb_params["q"] = q
+    if tv_mode:
+        tmdb_params["media_type"] = mtype
     for k in ("year_min", "year_max", "dur_min", "dur_max", "genre", "vote_min", "person", "fields"):
         v = str(flt.get(k) or "").strip()
         if v:
             tmdb_params[k] = v
     if has_tecnica:
         tmdb_params["tecnica"] = tecnica
-    if str(flt.get("paese") or "").strip():
-        tmdb_params["country"] = str(flt["paese"]).strip()
+    paese_val = str(flt.get("country") or flt.get("paese") or "").strip()
+    if paese_val:
+        tmdb_params["country"] = paese_val
 
     omdb_params: dict[str, Any] = {}
     for k in ("year_min", "year_max", "fields"):
@@ -1155,7 +1434,18 @@ def search_all_sources(
         if v:
             omdb_params[k] = v
 
-    def _run_local() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    registered_specs = list_sources(media_type=mtype)
+    active_specs: list[SourceSpec] = []
+    for spec in registered_specs:
+        if selected_set is None:
+            active_specs.append(spec)
+        elif spec.id in selected_set:
+            active_specs.append(spec)
+        elif not spec.selectable_in_dropdown and spec.id == "web" and bool(cfg.get("allow_ai_web_search")):
+            # Preserve optional cinema-scoped web search even on subsets when enabled in settings
+            active_specs.append(spec)
+
+    def _run_builtin_local(spec: SourceSpec) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         if tmdb_only_filters and not local_only_filters:
             return [], {"active": False, "reason": "filter_incompatible", "count": 0}
         try:
@@ -1166,21 +1456,28 @@ def search_all_sources(
             logger.warning("Unified search local error for %r: %s", q, exc)
             return [], {"active": True, "count": 0, "error": str(exc)}
 
-    def _run_tmdb() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    def _run_builtin_tmdb(spec: SourceSpec) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        tmdb_key = str(cfg.get(spec.settings_key or "tmdb_api_key") or "").strip()
         if not tmdb_key:
             return [], {"active": False, "reason": "missing_key", "count": 0}
         if not online:
             return [], {"active": False, "reason": "offline", "offline": True, "count": 0}
         if local_only_filters and not tmdb_only_filters:
             return [], {"active": False, "reason": "filter_incompatible", "count": 0}
-        if not q and not has_tecnica and not any(tmdb_params.get(k) for k in ("year_min", "year_max", "dur_min", "dur_max", "genre", "vote_min", "person", "country")):
+        if not q and not has_tecnica and not any(
+            tmdb_params.get(k) for k in ("year_min", "year_max", "dur_min", "dur_max", "genre", "vote_min", "person", "country")
+        ):
             return [], {"active": True, "count": 0}
-        ckey = ("tmdb", q.lower(), tuple(sorted(tmdb_params.items())))
+        ckey = ("tmdb", mtype, q.lower(), tuple(sorted(tmdb_params.items())))
         hit, cached = _cache_get(ckey)
         if hit:
             return cached
         try:
-            res = search_tmdb(q, tmdb_key, filters=tmdb_params)
+            res = (
+                search_tv_sources(q, tmdb_key, filters=tmdb_params)
+                if tv_mode
+                else search_tmdb(q, tmdb_key, filters=tmdb_params)
+            )
             if res.get("error"):
                 logger.warning("Unified search TMDB error for %r: %s", q, res["error"])
                 return [], {"active": True, "count": 0, "error": str(res["error"])}
@@ -1192,7 +1489,8 @@ def search_all_sources(
             logger.warning("Unified search TMDB exception for %r: %s", q, exc)
             return [], {"active": True, "count": 0, "error": str(exc)}
 
-    def _run_omdb() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    def _run_builtin_omdb(spec: SourceSpec) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        omdb_key = str(cfg.get(spec.settings_key or "omdb_api_key") or "").strip()
         if not omdb_key:
             return [], {"active": False, "reason": "missing_key", "count": 0}
         if is_omdb_rate_limited():
@@ -1205,9 +1503,11 @@ def search_all_sources(
             }
         if not online:
             return [], {"active": False, "reason": "offline", "offline": True, "count": 0}
-        if local_only_filters or tmdb_only_filters or has_tecnica or any(str(flt.get(k) or "").strip() for k in ("dur_min", "dur_max", "paese")):
+        if local_only_filters or tmdb_only_filters or has_tecnica or any(
+            str(flt.get(k) or "").strip() for k in ("dur_min", "dur_max", "paese", "country")
+        ):
             return [], {"active": False, "reason": "filter_incompatible", "count": 0, "quota": get_omdb_quota_status()}
-        if not q:
+        if not q and not spec.supports_discover:
             return [], {"active": False, "reason": "requires_query", "count": 0, "quota": get_omdb_quota_status()}
         ckey = ("omdb", q.lower(), tuple(sorted(omdb_params.items())))
         hit, cached = _cache_get(ckey)
@@ -1234,17 +1534,17 @@ def search_all_sources(
             logger.warning("Unified search OMDb exception for %r: %s", q, exc)
             return [], {"active": True, "count": 0, "error": str(exc), "quota": get_omdb_quota_status()}
 
-    def _run_wiki() -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        if not q:
-            return [], {"active": True, "count": 0}
+    def _run_builtin_wiki(spec: SourceSpec) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        if not q and not spec.supports_discover:
+            return [], {"active": False, "reason": "requires_query", "count": 0}
         if not online:
             return [], {"active": False, "reason": "offline", "offline": True, "count": 0}
-        ckey = ("wikipedia", q.lower())
+        ckey = ("wikipedia", mtype, q.lower())
         hit, cached = _cache_get(ckey)
         if hit:
             return cached
         try:
-            res = search_wikipedia_entries(q, limit=8)
+            res = search_wikipedia_entries(q, limit=8, media_type=mtype, timeout=spec.timeout_sec)
             items = list(res.get("items") or [])
             st: dict[str, Any] = {"active": True, "count": len(items)}
             if res.get("error"):
@@ -1257,9 +1557,10 @@ def search_all_sources(
             logger.warning("Unified search Wikipedia exception for %r: %s", q, exc)
             return [], {"active": True, "count": 0, "error": str(exc)}
 
-    def _run_web() -> tuple[list[dict[str, str]], dict[str, Any]]:
-        if not web_enabled or not q:
-            return [], {"active": web_enabled, "count": 0}
+    def _run_builtin_web(spec: SourceSpec) -> tuple[list[dict[str, str]], dict[str, Any]]:
+        web_enabled = bool(cfg.get(spec.settings_key or "allow_ai_web_search"))
+        if not web_enabled or (not q and not spec.supports_discover):
+            return [], {"active": web_enabled and bool(q), "count": 0, **({"reason": "requires_query"} if web_enabled and not q else {})}
         if not online:
             return [], {"active": False, "reason": "offline", "offline": True, "count": 0}
         ckey = ("web", q.lower())
@@ -1275,69 +1576,145 @@ def search_all_sources(
             logger.warning("Unified search Web exception for %r: %s", q, exc)
             return [], {"active": True, "count": 0, "error": str(exc)}
 
-    pool = ThreadPoolExecutor(max_workers=5)
-    try:
-        f_local = pool.submit(_run_local)
-        f_tmdb = pool.submit(_run_tmdb)
-        f_omdb = pool.submit(_run_omdb)
-        f_wiki = pool.submit(_run_wiki)
-        f_web = pool.submit(_run_web)
-        all_futs = [f_local, f_tmdb, f_omdb, f_wiki, f_web]
-        # Independent timeout: never let one slow external API block the others
-        futures_wait(all_futs, timeout=6.0)
+    def _run_custom_source(spec: SourceSpec) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        if spec.requires_api_key and not str(cfg.get(spec.settings_key) or "").strip():
+            return [], {"active": False, "reason": "missing_key", "count": 0}
+        if not spec.enabled_by_default and spec.settings_key and not bool(cfg.get(spec.settings_key)):
+            return [], {"active": False, "count": 0}
+        if spec.role != "editorial_local" and not online:
+            return [], {"active": False, "reason": "offline", "offline": True, "count": 0}
+        if not q and not spec.supports_discover:
+            return [], {"active": False, "reason": "requires_query", "count": 0}
+        if spec.handler is None:
+            return [], {"active": False, "reason": "no_handler", "count": 0}
+        try:
+            res_items, res_st = spec.handler(
+                query=q,
+                filters=flt,
+                settings=cfg,
+                media_type=mtype,
+                db_path=db_path,
+                timeout=spec.timeout_sec,
+            )
+            items = list(res_items or [])
+            st = dict(res_st or {})
+            st.setdefault("active", True)
+            st.setdefault("count", len(items))
+            return items, st
+        except Exception as exc:
+            logger.warning("Unified search custom source %s exception for %r: %s", spec.id, q, exc)
+            return [], {"active": True, "count": 0, "error": str(exc)}
 
-        def _collect(fut: Any, default_active: bool, label: str) -> tuple[list[Any], dict[str, Any]]:
-            if fut.done():
-                try:
-                    return fut.result()
-                except Exception as exc:
-                    logger.warning("Unified search %s failed: %s", label, exc)
-                    return [], {"active": default_active, "count": 0, "error": str(exc)}
-            logger.warning("Unified search %s timed out (>6s)", label)
-            return [], {"active": default_active, "count": 0, "error": "Timeout (>6s)"}
+    builtin_runners = {
+        "local": _run_builtin_local,
+        "tmdb": _run_builtin_tmdb,
+        "omdb": _run_builtin_omdb,
+        "wikipedia": _run_builtin_wiki,
+        "web": _run_builtin_web,
+    }
 
-        local_items, local_st = _collect(f_local, True, "local")
-        tmdb_items, tmdb_st = _collect(f_tmdb, bool(tmdb_key), "tmdb")
-        omdb_items, omdb_st = _collect(f_omdb, bool(omdb_key), "omdb")
-        wiki_items, wiki_st = _collect(f_wiki, True, "wikipedia")
-        web_items, web_st = _collect(f_web, web_enabled, "web")
-    finally:
-        pool.shutdown(wait=False, cancel_futures=True)
+    results_by_source: dict[str, list[dict[str, Any]]] = {}
+    web_items: list[dict[str, str]] = []
+    sources_status: dict[str, dict[str, Any]] = {}
 
-    unified_items = unify_results(q, local_items, tmdb_items, omdb_items, wiki_items, web_items=web_items)
-    if has_tecnica:
+    if active_specs:
+        pool = ThreadPoolExecutor(max_workers=max(1, min(6, len(active_specs))))
+        try:
+            start_ts = time.monotonic()
+            fut_to_spec: dict[Any, SourceSpec] = {}
+            deadlines: dict[Any, float] = {}
+            for spec in active_specs:
+                runner = (
+                    (lambda s=spec: _run_custom_source(s))
+                    if spec.handler is not None
+                    else (lambda s=spec: builtin_runners[s.id](s))
+                )
+                fut = pool.submit(runner)
+                fut_to_spec[fut] = spec
+                deadlines[fut] = start_ts + float(spec.timeout_sec)
+
+            pending = set(fut_to_spec.keys())
+            while pending:
+                now = time.monotonic()
+                expired = [f for f in pending if deadlines[f] <= now]
+                for f in expired:
+                    pending.remove(f)
+                    spec = fut_to_spec[f]
+                    f.cancel()
+                    logger.warning("Unified search %s timed out (>%.1fs)", spec.id, spec.timeout_sec)
+                    sources_status[spec.id] = _decorate_source_status(
+                        spec.id,
+                        {
+                            "active": True,
+                            "count": 0,
+                            "reason": "timeout",
+                            "status": "timeout",
+                            "error": f"Timeout (>{spec.timeout_sec:g}s)",
+                        },
+                    )
+                    if spec.id != "web":
+                        results_by_source[spec.id] = []
+
+                if not pending:
+                    break
+
+                wait_sec = max(0.01, min(deadlines[f] for f in pending) - time.monotonic())
+                done, pending = futures_wait(pending, timeout=wait_sec, return_when=FIRST_COMPLETED)
+                for f in done:
+                    spec = fut_to_spec[f]
+                    try:
+                        items, st = f.result()
+                    except Exception as exc:
+                        logger.warning("Unified search %s failed: %s", spec.id, exc)
+                        items, st = [], {"active": True, "count": 0, "error": str(exc)}
+                    sources_status[spec.id] = _decorate_source_status(spec.id, st)
+                    if spec.id == "web":
+                        web_items = list(items or [])
+                    else:
+                        results_by_source[spec.id] = list(items or [])
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    unified_items = unify_source_results(
+        q,
+        results_by_source,
+        web_items=web_items,
+        media_type=mtype,
+    )
+    if has_tecnica and not tv_mode:
         # Local Mereghetti DB is read-only and has no TMDB genre 16 metadata:
         # keep local films only when enriched/matched with TMDB (which already applied tecnica).
         unified_items = [c for c in unified_items if "tmdb" in (c.get("sources") or [])]
+        local_st = sources_status.get("local")
         if isinstance(local_st, dict) and local_st.get("active"):
-            local_st = {
-                **local_st,
-                "count": sum(1 for c in unified_items if "local" in (c.get("sources") or [])),
-                "note": "Filtrato solo sui titoli con metadati TMDB per tecnica",
-            }
+            sources_status["local"] = _decorate_source_status(
+                "local",
+                {
+                    **local_st,
+                    "count": sum(1 for c in unified_items if "local" in (c.get("sources") or [])),
+                    "note": "Filtrato solo sui titoli con metadati TMDB per tecnica",
+                },
+            )
+
     category_counts: dict[str, int] = {cat: 0 for cat in _MATCH_CATEGORY_ORDER}
     for card in unified_items:
         for cat in (card.get("match_categories") or []):
             category_counts[cat] = category_counts.get(cat, 0) + 1
     category_counts = {k: v for k, v in category_counts.items() if v > 0}
 
+    local_items = results_by_source.get("local") or []
     suggestions: list[str] = []
-    if q and len(local_items) <= 3:
+    if not tv_mode and q and len(local_items) <= 3 and (selected_set is None or "local" in selected_set):
         suggestions = suggest_typo_corrections(db_path, q, max_suggestions=3)
 
     return {
         "items": unified_items,
+        "media_type": mtype,
         "offline": not online,
         "category_counts": category_counts,
         "suggestions": suggestions,
         "web_results": web_items,
-        "sources_status": {
-            "local": local_st,
-            "tmdb": tmdb_st,
-            "omdb": omdb_st,
-            "wikipedia": wiki_st,
-            "web": web_st,
-        },
+        "sources_status": sources_status,
     }
 
 

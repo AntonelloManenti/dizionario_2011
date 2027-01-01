@@ -50,6 +50,7 @@ from app.imdb_datasets import (
     sync_imdb_datasets,
 )
 from app.omdb import get_omdb_quota_status, search_omdb
+from app.source_registry import serialize_registry_for_ui
 from app.streaming import (
     check_enabled_services_for_title,
     check_paid_provider_availability,
@@ -284,9 +285,17 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         "settings": settings,
                         "omdb_quota": get_omdb_quota_status(),
                         "imdb_status": get_imdb_status(),
+                        "search_sources": serialize_registry_for_ui(settings),
                         "offline": not is_network_online(),
                     }
                 )
+                return
+
+            if path == "/api/search/sources":
+                qs = urllib.parse.parse_qs(parsed.query)
+                mtype = (qs.get("media_type") or [""])[0].strip().lower() or None
+                settings = load_settings(ctx.settings_path)
+                self._send_json({"ok": True, **serialize_registry_for_ui(settings, media_type=mtype)})
                 return
 
             if path == "/api/app-update/check":
@@ -443,12 +452,13 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 qs = urllib.parse.parse_qs(parsed.query)
                 flat = {k: v[0] for k, v in qs.items() if v}
                 q = flat.get("q", "")
+                mtype = normalize_media_type(flat.get("media_type") or "movie", default="movie")
                 imdb_min_raw = flat.get("imdb_min", "").strip()
                 imdb_min = float(imdb_min_raw) if imdb_min_raw else None
                 imdb_sort = flat.get("imdb_sort", "").strip()
                 settings = load_settings(ctx.settings_path)
                 try:
-                    res = search_all_sources(ctx.db_path, q, flat, settings)
+                    res = search_all_sources(ctx.db_path, q, flat, settings, media_type=mtype)
                     items = enrich_films_with_imdb(res.get("items") or [])
                     if imdb_min is not None or imdb_sort:
                         items = filter_and_sort_by_imdb(items, imdb_min=imdb_min, sort_by=imdb_sort)

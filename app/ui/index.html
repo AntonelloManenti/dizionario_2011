@@ -53,12 +53,7 @@
               <span id="searchSourceLabel">Tutte le fonti</span>
               <span class="search-dropdown-caret" aria-hidden="true">▾</span>
             </button>
-            <div id="searchSourceMenu" class="search-dropdown-menu" role="listbox" aria-label="Fonti di ricerca">
-              <button type="button" class="search-dropdown-item active" data-source="all" role="option" aria-selected="true" onclick="selectSearchSourceFromMenu('all')">Tutte le fonti</button>
-              <button type="button" class="search-dropdown-item" data-source="local" role="option" aria-selected="false" onclick="selectSearchSourceFromMenu('local')"><span class="search-src-dot local" aria-hidden="true"></span>Mereghetti 2011</button>
-              <button type="button" class="search-dropdown-item" data-source="tmdb" role="option" aria-selected="false" onclick="selectSearchSourceFromMenu('tmdb')"><span class="search-src-dot tmdb" aria-hidden="true"></span>TMDB</button>
-              <button type="button" class="search-dropdown-item" data-source="omdb" role="option" aria-selected="false" onclick="selectSearchSourceFromMenu('omdb')"><span class="search-src-dot omdb" aria-hidden="true"></span>OMDb</button>
-            </div>
+            <div id="searchSourceMenu" class="search-dropdown-menu search-source-menu" role="listbox" aria-label="Fonti di ricerca"></div>
           </div>
           <button type="button" id="dictAdvOpenBtn" class="search-adv-btn" aria-haspopup="dialog" aria-expanded="false" onclick="openDictAdvModal()">Ricerca avanzata</button>
           <button type="submit" class="btn-primary-gold">Cerca</button>

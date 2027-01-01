@@ -6,6 +6,7 @@ import re
 import unicodedata
 from typing import Any
 
+from app.source_registry import get_source_entry, get_source_label, list_sources
 from app.tmdb import is_tv_like, normalize_media_type, search_tmdb_tv
 
 
@@ -19,16 +20,21 @@ def _norm_tv_title(raw: str | None) -> str:
     return re.sub(r"\s+", " ", txt).strip()
 
 
-def list_tv_sources() -> list[dict[str, Any]]:
-    """Return registered TV sources (ready for adding a future local TV dictionary)."""
-    return [
-        {
-            "id": "tmdb",
-            "label": "TMDB",
-            "kind": "remote",
-            "enabled": True,
-        }
-    ]
+def list_tv_sources(media_type: str = "tv") -> list[dict[str, Any]]:
+    """Return registered TV/Anime sources backed by the central Source Registry."""
+    mtype = normalize_media_type(media_type, default="tv")
+    resolved = mtype if is_tv_like(mtype) else "tv"
+    out: list[dict[str, Any]] = []
+    for spec in list_sources(media_type=resolved):
+        out.append({
+            "id": spec.id,
+            "label": spec.label,
+            "short_label": spec.short_label,
+            "category": spec.category,
+            "kind": "local" if spec.role == "editorial_local" else "remote",
+            "enabled": spec.enabled_by_default,
+        })
+    return out
 
 
 def normalize_tv_record(
@@ -57,6 +63,15 @@ def normalize_tv_record(
     tmdb_url = str(raw.get("tmdb_url") or "")
 
     sources = list(dict.fromkeys([*(raw.get("sources") or []), src]))
+    source_entries = [get_source_entry(s) for s in sources]
+    source_labels = [get_source_label(s, short=True) for s in sources]
+    external_ids: dict[str, str] = dict(raw.get("external_ids") or {})
+    if src == "tmdb" and ext_id not in (None, "") and str(ext_id).isdigit():
+        external_ids.setdefault("tmdb_id", str(ext_id))
+    elif raw.get("tmdb_id") not in (None, "") and str(raw.get("tmdb_id")).isdigit():
+        external_ids.setdefault("tmdb_id", str(raw.get("tmdb_id")))
+    if raw.get("imdb_id"):
+        external_ids.setdefault("imdb_id", str(raw.get("imdb_id")).strip().lower())
     ratings: list[dict[str, Any]] = list(raw.get("ratings") or [])
     if not ratings and voto is not None:
         if src == "tmdb":
@@ -113,6 +128,9 @@ def normalize_tv_record(
         "media_type": resolved_mtype,
         "source": "unified",
         "sources": sources,
+        "source_entries": source_entries,
+        "source_labels": source_labels,
+        "external_ids": external_ids,
         "release_date": str(raw.get("release_date") or ""),
         "regista": creatori,
         "durata_min": None,
@@ -205,6 +223,8 @@ def match_and_merge_tv_records(
         is_dubious = exact is None
 
         item["sources"] = list(dict.fromkeys([*item["sources"], loc_src]))
+        item["source_entries"] = [get_source_entry(s) for s in item["sources"]]
+        item["source_labels"] = [get_source_label(s, short=True) for s in item["sources"]]
         item["local_tv"] = chosen
         item["local_match_status"] = "dubious" if is_dubious else "exact"
         if is_dubious:

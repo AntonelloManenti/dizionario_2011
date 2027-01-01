@@ -5,19 +5,27 @@
 
 ## Git & Version State
 <!-- SNAPSHOT_GIT_START -->
-- **Ultimo aggiornamento:** `2027-01-01 23:21 UTC`
+- **Ultimo aggiornamento:** `2027-01-01 23:38 UTC`
 - **Branch attivo:** `dev`
 - **Versione:** `1.0.42-beta.2 (beta, from app/__init__.py)`
 - **Stato Git (`git status --short`):**
-  - `M STATO_PROGETTO.md`
+  - `M PROJECT_MAP.md`
+  - ` M STATO_PROGETTO.md`
+  - ` M app/main.py`
+  - ` M app/tv_sources.py`
   - ` M app/ui/app.js`
+  - ` M app/ui/index.html`
   - ` M app/ui/styles.css`
+  - ` M app/unified_search.py`
+  - `?? app/source_registry.py`
+  - `?? docs/ADDING_SOURCES.md`
+  - `?? tests/test_source_registry.py`
 - **Ultimi commit:**
+  - `57f5ab6 feat(search): align list-card Sinossi block and keep only source pills in footer`
   - `b7c0163 feat(ui): unify dictionary search bar, single-row filter strip, and free utility row`
   - `4434f03 feat(search): replace advanced filters drawer with crimson lightbox in search pill`
   - `867c987 fix(search): strictly filter Wikipedia results to works and remove list-card yellow highlight`
   - `da0138d chore(release): bump version to 1.0.42-beta.2 and sync project state`
-  - `e7793dd fix(ui): align Anime and TV Discover modals, fix Favorites modal and Back navigation, hide Cast for Anime`
 - **Ultimi tag:** `v1.0.42-beta.2`, `v1.0.42-beta.1`, `v1.0.41`, `v1.0.41-beta.1`, `v1.0.40`
 <!-- SNAPSHOT_GIT_END -->
 

@@ -4,6 +4,7 @@ const API_ENDPOINTS = Object.freeze({
   favorites: '/api/favorites',
   favoritesToggle: '/api/favorites/toggle',
   search: '/api/search',
+  searchSources: '/api/search/sources',
   unifiedSearch: '/api/unified-search',
   wikiSearch: '/api/wiki/search',
   tmdbSearch: '/api/tmdb/search',
@@ -2010,12 +2011,193 @@ async function ensureTmdbGenresLoaded(forMedia = null) {
   } catch { /* fallback static genres used */ }
 }
 
-const SEARCH_SOURCE_LABELS = {
-  all: 'Tutte le fonti',
-  local: 'Mereghetti 2011',
-  tmdb: 'TMDB',
-  omdb: 'OMDb',
+// ======================== DATA-DRIVEN SOURCE REGISTRY ========================
+const SOURCE_CATEGORY_FALLBACK = Object.freeze({
+  editorial_local: { id: 'editorial_local', label: 'Archivio editoriale', color: '#c82348' },
+  catalog_general: { id: 'catalog_general', label: 'Catalogo generale', color: '#115e63' },
+  ratings_meta: { id: 'ratings_meta', label: 'Voti e metadati', color: '#d98218' },
+  encyclopedia: { id: 'encyclopedia', label: 'Enciclopedia e web', color: '#5b6b5d' },
+});
+
+const DEFAULT_SEARCH_SOURCES_LIST = [
+  {
+    id: 'local', label: 'Mereghetti 2011', short_label: 'Mereghetti',
+    category: 'editorial_local', media_types: ['movie'], role: 'editorial_local',
+    supports_text_search: true, supports_discover: true,
+    supports_fields: ['titolo_it', 'titolo_orig', 'regista', 'cast', 'recensione', 'paese', 'anno'],
+    filter_capabilities: ['year', 'duration', 'country', 'color', 'stars'],
+    requires_api_key: false, settings_key: '', enabled_by_default: true,
+    selectable_in_dropdown: true, show_in_source_strip: true, display_order: 10,
+  },
+  {
+    id: 'tmdb', label: 'TMDB', short_label: 'TMDB',
+    category: 'catalog_general', media_types: ['movie', 'tv', 'anime'], role: 'primary_catalog',
+    supports_text_search: true, supports_discover: true,
+    supports_fields: ['titolo_it', 'titolo_orig', 'regista', 'cast', 'paese', 'anno'],
+    filter_capabilities: ['year', 'duration', 'genre', 'country', 'person', 'tmdb_rating', 'technique'],
+    requires_api_key: true, settings_key: 'tmdb_api_key', enabled_by_default: true,
+    selectable_in_dropdown: true, show_in_source_strip: true, display_order: 20,
+  },
+  {
+    id: 'omdb', label: 'OMDb', short_label: 'OMDb',
+    category: 'ratings_meta', media_types: ['movie'], role: 'enrichment',
+    supports_text_search: true, supports_discover: false,
+    supports_fields: ['titolo_it', 'titolo_orig', 'anno'],
+    filter_capabilities: ['year', 'imdb_rating'],
+    requires_api_key: true, settings_key: 'omdb_api_key', enabled_by_default: true,
+    selectable_in_dropdown: true, show_in_source_strip: true, display_order: 30,
+  },
+  {
+    id: 'wikipedia', label: 'Wikipedia', short_label: 'Wikipedia',
+    category: 'encyclopedia', media_types: ['movie'], role: 'encyclopedia',
+    supports_text_search: true, supports_discover: false,
+    supports_fields: ['titolo_it', 'titolo_orig', 'anno'],
+    filter_capabilities: [],
+    requires_api_key: false, settings_key: '', enabled_by_default: true,
+    selectable_in_dropdown: false, show_in_source_strip: false, display_order: 40,
+  },
+  {
+    id: 'web', label: 'Web', short_label: 'Web',
+    category: 'encyclopedia', media_types: ['movie'], role: 'encyclopedia',
+    supports_text_search: true, supports_discover: false,
+    supports_fields: [], filter_capabilities: [],
+    requires_api_key: false, settings_key: 'allow_ai_web_search', enabled_by_default: false,
+    selectable_in_dropdown: false, show_in_source_strip: false, display_order: 50,
+  },
+];
+
+let searchSourceRegistry = {
+  categories: { ...SOURCE_CATEGORY_FALLBACK },
+  sources: [...DEFAULT_SEARCH_SOURCES_LIST],
+  byId: Object.fromEntries(DEFAULT_SEARCH_SOURCES_LIST.map(s => [s.id, s])),
 };
+
+// Per-media source selection: null means "all selectable sources", otherwise non-empty string[]
+let selectedSourcesByMedia = {
+  movie: null,
+  tv: null,
+  anime: null,
+};
+
+function applySearchSourceRegistry(payload) {
+  if (!payload || !Array.isArray(payload.sources) || payload.sources.length === 0) return;
+  const sorted = [...payload.sources].sort((a, b) => (a.display_order || 100) - (b.display_order || 100));
+  searchSourceRegistry = {
+    categories: { ...SOURCE_CATEGORY_FALLBACK, ...(payload.categories || {}) },
+    sources: sorted,
+    byId: Object.fromEntries(sorted.map(s => [s.id, s])),
+  };
+}
+
+function getSourceSpec(sourceId) {
+  const sid = String(sourceId || '').trim().toLowerCase();
+  return searchSourceRegistry.byId[sid] || null;
+}
+
+function getSourceEntry(src) {
+  if (src && typeof src === 'object') {
+    const sid = String(src.id || '').trim().toLowerCase();
+    const spec = getSourceSpec(sid);
+    return {
+      id: sid,
+      label: src.label || (spec ? spec.label : sid),
+      short_label: src.short_label || src.label || (spec ? spec.short_label : sid),
+      category: src.category || (spec ? spec.category : 'encyclopedia'),
+    };
+  }
+  const sid = String(src || '').trim().toLowerCase();
+  const spec = getSourceSpec(sid);
+  if (spec) {
+    return {
+      id: spec.id,
+      label: spec.label,
+      short_label: spec.short_label || spec.label,
+      category: spec.category || 'encyclopedia',
+    };
+  }
+  return {
+    id: sid,
+    label: sid ? (sid.length <= 4 ? sid.toUpperCase() : sid.charAt(0).toUpperCase() + sid.slice(1)) : '',
+    short_label: sid ? (sid.length <= 4 ? sid.toUpperCase() : sid.charAt(0).toUpperCase() + sid.slice(1)) : '',
+    category: 'encyclopedia',
+  };
+}
+
+function getRegisteredSourcesForMedia(mtype, opts = {}) {
+  const mt = normalizeMediaType(mtype || mediaType);
+  return searchSourceRegistry.sources.filter(spec => {
+    if (!Array.isArray(spec.media_types) || !spec.media_types.includes(mt)) return false;
+    if (opts.dropdownOnly && !spec.selectable_in_dropdown) return false;
+    if (opts.stripOnly && !spec.show_in_source_strip) return false;
+    return true;
+  });
+}
+
+function getSourceAvailability(spec) {
+  if (!spec) return { available: false, reason: 'Fonte non registrata' };
+  const isLocal = spec.role === 'editorial_local';
+  if (!isLocal && isOffline) {
+    return { available: false, reason: OFFLINE_TOOLTIP };
+  }
+  if (spec.requires_api_key && spec.settings_key) {
+    const hasKey = Boolean(String(appSettings[spec.settings_key] || '').trim());
+    if (!hasKey) {
+      return { available: false, reason: `Richiede chiave ${spec.short_label || spec.label}` };
+    }
+  }
+  if (spec.id === 'omdb' && Boolean(omdbQuotaStatus && omdbQuotaStatus.rate_limited)) {
+    return { available: false, reason: OMDB_RATE_LIMIT_TOOLTIP };
+  }
+  return { available: true, reason: '' };
+}
+
+function normalizeSelectedSourcesForMedia(mtype, rawSelection) {
+  const mt = normalizeMediaType(mtype || mediaType);
+  const selectable = getRegisteredSourcesForMedia(mt, { dropdownOnly: true });
+  const availIds = selectable.filter(s => getSourceAvailability(s).available).map(s => s.id);
+  const allIds = selectable.map(s => s.id);
+  if (rawSelection === null || rawSelection === undefined || rawSelection === 'all') return null;
+  const arr = Array.isArray(rawSelection) ? rawSelection : [rawSelection];
+  const valid = Array.from(new Set(arr.map(x => String(x || '').trim().toLowerCase()).filter(id => availIds.includes(id))));
+  if (valid.length === 0) return null;
+  if (allIds.length > 0 && valid.length >= availIds.length && availIds.length === allIds.length) return null;
+  return valid;
+}
+
+function getEffectiveSelectedSourceIds(mtype) {
+  const mt = normalizeMediaType(mtype || mediaType);
+  const norm = normalizeSelectedSourcesForMedia(mt, selectedSourcesByMedia[mt]);
+  selectedSourcesByMedia[mt] = norm;
+  return norm;
+}
+
+function syncLegacySearchSourceVar(mtype) {
+  if (appMode === 'discover') {
+    searchSource = 'novita';
+    return;
+  }
+  const mt = normalizeMediaType(mtype || mediaType);
+  const sel = getEffectiveSelectedSourceIds(mt);
+  if (sel === null) {
+    searchSource = 'all';
+  } else if (sel.length === 1) {
+    searchSource = sel[0];
+  } else {
+    searchSource = 'all';
+  }
+}
+
+function formatSelectedSourcesLabel(mtype, sel) {
+  const mt = normalizeMediaType(mtype || mediaType);
+  const selectable = getRegisteredSourcesForMedia(mt, { dropdownOnly: true });
+  if (selectable.length === 1) return selectable[0].label;
+  if (sel === null || !Array.isArray(sel) || sel.length === 0) return 'Tutte le fonti';
+  if (sel.length === 1) {
+    const spec = getSourceSpec(sel[0]);
+    return spec ? spec.label : sel[0];
+  }
+  return `${sel.length} fonti`;
+}
 
 function closeAllSearchDropdowns() {
   for (const id of ['searchSourceDropdown', 'searchExportDropdown']) {
@@ -2040,9 +2222,75 @@ window.toggleSearchSourceMenu = function(ev) {
   }
 };
 
-window.selectSearchSourceFromMenu = function(src) {
+function _triggerSearchAfterSourceChange() {
+  const mt = normalizeMediaType(mediaType);
+  const applied = dictAdvAppliedByMedia[mt];
+  if (applied) {
+    applied.sources = selectedSourcesByMedia[mt] ? [...selectedSourcesByMedia[mt]] : null;
+    applied.source = searchSource;
+    runSearch(false, { fromAdvanced: true });
+  } else if (input && input.value.trim()) {
+    runSearch(false);
+  } else if (resultsSearchEl) {
+    resultsSearchEl.innerHTML = '';
+  }
+}
+
+window.selectAllSearchSources = function(ev) {
+  if (ev) ev.stopPropagation();
+  const mt = normalizeMediaType(mediaType);
+  appMode = 'search';
+  selectedSourcesByMedia[mt] = null;
   closeAllSearchDropdowns();
-  window.setSearchSource(src);
+  syncSourceButtonsAndFilters();
+  _triggerSearchAfterSourceChange();
+};
+
+window.selectOnlySearchSource = function(srcId, ev) {
+  if (ev) ev.stopPropagation();
+  const mt = normalizeMediaType(mediaType);
+  const spec = getSourceSpec(srcId);
+  if (!spec || !getSourceAvailability(spec).available) return;
+  appMode = 'search';
+  selectedSourcesByMedia[mt] = [spec.id];
+  closeAllSearchDropdowns();
+  syncSourceButtonsAndFilters();
+  _triggerSearchAfterSourceChange();
+};
+
+window.toggleSearchSourceCheckbox = function(srcId, ev) {
+  if (ev) ev.stopPropagation();
+  const mt = normalizeMediaType(mediaType);
+  const spec = getSourceSpec(srcId);
+  if (!spec || !getSourceAvailability(spec).available) return;
+  const selectable = getRegisteredSourcesForMedia(mt, { dropdownOnly: true });
+  const availIds = selectable.filter(s => getSourceAvailability(s).available).map(s => s.id);
+  const cur = getEffectiveSelectedSourceIds(mt);
+  let nextSet = new Set(cur === null ? availIds : cur);
+  if (nextSet.has(spec.id)) {
+    if (nextSet.size <= 1) {
+      // Never allow 0 selected sources: reset cleanly to "all"
+      selectedSourcesByMedia[mt] = null;
+    } else {
+      nextSet.delete(spec.id);
+      selectedSourcesByMedia[mt] = Array.from(nextSet);
+    }
+  } else {
+    nextSet.add(spec.id);
+    selectedSourcesByMedia[mt] = (nextSet.size >= availIds.length && availIds.length === selectable.length)
+      ? null
+      : Array.from(nextSet);
+  }
+  syncSourceButtonsAndFilters();
+  _triggerSearchAfterSourceChange();
+};
+
+window.selectSearchSourceFromMenu = function(src) {
+  if (src === 'all') {
+    window.selectAllSearchSources();
+  } else {
+    window.selectOnlySearchSource(src);
+  }
 };
 
 window.toggleSearchExportMenu = function(ev) {
@@ -2069,9 +2317,42 @@ document.addEventListener('click', (e) => {
   }
 });
 
+function renderSearchSourceDropdownMenu(mt, selectableSpecs, selectedIds) {
+  const menuEl = document.getElementById('searchSourceMenu');
+  if (!menuEl) return;
+  const isAll = selectedIds === null;
+  const availIds = selectableSpecs.filter(s => getSourceAvailability(s).available).map(s => s.id);
+  const checkedSet = new Set(isAll ? availIds : selectedIds);
+
+  const rowsHtml = selectableSpecs.map(spec => {
+    const av = getSourceAvailability(spec);
+    const isChecked = av.available && checkedSet.has(spec.id);
+    const disAttr = av.available ? '' : ' disabled';
+    const titleAttr = av.reason ? ` title="${escHtml(av.reason)}"` : '';
+    const onlyBtnHtml = av.available
+      ? `<button type="button" class="search-dropdown-solo-btn" onclick="selectOnlySearchSource('${escHtml(spec.id)}', event)" title="Cerca solo in ${escHtml(spec.label)}">Solo</button>`
+      : '';
+    return `
+      <div class="search-source-row${av.available ? '' : ' is-disabled'}"${titleAttr} onclick="event.stopPropagation()">
+        <label class="search-source-check-label">
+          <input type="checkbox"${isChecked ? ' checked' : ''}${disAttr} onchange="toggleSearchSourceCheckbox('${escHtml(spec.id)}', event)" />
+          <span class="search-src-dot cat-${escHtml(spec.category)}" aria-hidden="true"></span>
+          <span>${escHtml(spec.label)}</span>
+        </label>
+        ${onlyBtnHtml}
+      </div>
+    `;
+  }).join('');
+
+  menuEl.innerHTML = `
+    <button type="button" class="search-dropdown-item${isAll ? ' active' : ''}" data-source="all" role="option" aria-selected="${isAll ? 'true' : 'false'}" onclick="selectAllSearchSources(event)">Tutte le fonti</button>
+    <div class="search-source-divider" aria-hidden="true"></div>
+    ${rowsHtml}
+  `;
+}
+
 function syncSourceButtonsAndFilters() {
   const hasTmdb = Boolean((appSettings.tmdb_api_key || '').trim());
-  const hasOmdb = Boolean((appSettings.omdb_api_key || '').trim());
 
   const modeSearchBtn = document.getElementById('modeSearchBtn');
   const modeDiscoverBtn = document.getElementById('modeDiscoverBtn');
@@ -2079,7 +2360,6 @@ function syncSourceButtonsAndFilters() {
   const searchFormEl = document.getElementById('searchForm');
   const searchSourceDropdownEl = document.getElementById('searchSourceDropdown');
   const searchSourceLabelEl = document.getElementById('searchSourceLabel');
-  const searchSourceMenuEl = document.getElementById('searchSourceMenu');
   const isDiscover = appMode === 'discover';
   document.body.classList.toggle('mode-discover', isDiscover);
   document.body.classList.toggle('mode-search', !isDiscover);
@@ -2122,48 +2402,20 @@ function syncSourceButtonsAndFilters() {
     animeModeBtn.setAttribute('aria-selected', isAnime ? 'true' : 'false');
   }
 
-  const isTvMode = isTvLikeMediaType(mediaType);
-  const omdbLimited = hasOmdb && Boolean(omdbQuotaStatus && omdbQuotaStatus.rate_limited);
+  const mt = normalizeMediaType(mediaType);
+  const selectableSpecs = getRegisteredSourcesForMedia(mt, { dropdownOnly: true });
+  const selectedIds = getEffectiveSelectedSourceIds(mt);
+  syncLegacySearchSourceVar(mt);
 
-  // If currently on a source unavailable in TV/Anime mode, switch to 'all' (routes to active TV source: TMDB)
-  if (isTvMode && (searchSource === 'local' || searchSource === 'omdb')) {
-    searchSource = 'all';
-  }
-  // If currently on a source whose key was removed, OMDb rate-limited, or offline, fall back gracefully
-  if (searchSource === 'novita' && (!hasTmdb || isOffline)) searchSource = isOffline ? 'local' : 'all';
-  if (searchSource === 'tmdb' && (!hasTmdb || isOffline)) searchSource = isOffline ? 'local' : 'all';
-  if (searchSource === 'omdb' && (!hasOmdb || isOffline || omdbLimited)) searchSource = isOffline ? 'local' : 'all';
-  if (searchSource === 'imdb' || searchSource === 'wiki') searchSource = isOffline ? 'local' : 'all';
-
-  // Hide pre-search source dropdown on Serie TV / Anime (single active source: TMDB)
+  // Hide pre-search source dropdown when a media has <= 1 selectable source (auto-activates when a 2nd DB is added)
   if (searchSourceDropdownEl) {
-    searchSourceDropdownEl.style.display = (isDiscover || isTvMode) ? 'none' : '';
+    searchSourceDropdownEl.style.display = (isDiscover || selectableSpecs.length <= 1) ? 'none' : '';
   }
   if (searchSourceLabelEl) {
-    searchSourceLabelEl.textContent = SEARCH_SOURCE_LABELS[searchSource] || 'Tutte le fonti';
+    searchSourceLabelEl.textContent = formatSelectedSourcesLabel(mt, selectedIds);
   }
-  if (searchSourceMenuEl) {
-    const itemConfig = {
-      all: { disabled: false, title: '' },
-      local: { disabled: false, title: '' },
-      tmdb: {
-        disabled: !hasTmdb || isOffline,
-        title: isOffline ? OFFLINE_TOOLTIP : (hasTmdb ? '' : 'Richiede chiave TMDB'),
-      },
-      omdb: {
-        disabled: !hasOmdb || omdbLimited || isOffline,
-        title: isOffline ? OFFLINE_TOOLTIP : (!hasOmdb ? 'Richiede chiave OMDb' : (omdbLimited ? OMDB_RATE_LIMIT_TOOLTIP : '')),
-      },
-    };
-    searchSourceMenuEl.querySelectorAll('.search-dropdown-item[data-source]').forEach((btn) => {
-      const key = btn.getAttribute('data-source') || 'all';
-      const cfg = itemConfig[key] || { disabled: false, title: '' };
-      const isActive = (searchSource === key);
-      btn.classList.toggle('active', isActive);
-      btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
-      btn.disabled = Boolean(cfg.disabled);
-      btn.title = cfg.title || '';
-    });
+  if (!isDiscover && selectableSpecs.length > 1) {
+    renderSearchSourceDropdownMenu(mt, selectableSpecs, selectedIds);
   }
 
   const tmdbAvailable = hasTmdb && !isOffline;
@@ -2239,35 +2491,24 @@ window.setSearchSource = function(src) {
     return;
   }
   appMode = 'search';
-  const allowed = ['all', 'local', 'tmdb', 'omdb'];
-  searchSource = allowed.includes(src) ? src : 'all';
+  const mt = normalizeMediaType(mediaType);
+  if (!src || src === 'all') {
+    selectedSourcesByMedia[mt] = null;
+  } else {
+    const spec = getSourceSpec(src);
+    if (spec && spec.requires_api_key && spec.settings_key && !String(appSettings[spec.settings_key] || '').trim()) {
+      renderMissingApiKeyPrompt(spec.id);
+      return;
+    }
+    selectedSourcesByMedia[mt] = spec ? [spec.id] : null;
+  }
   syncSourceButtonsAndFilters();
   updateDictAdvOpenBtn();
 
-  if (searchSource === 'tmdb' || searchSource === 'all') {
-    if ((appSettings.tmdb_api_key || '').trim()) {
-      ensureTmdbGenresLoaded();
-    }
+  if ((appSettings.tmdb_api_key || '').trim()) {
+    ensureTmdbGenresLoaded();
   }
-
-  if (searchSource === 'tmdb' && !(appSettings.tmdb_api_key || '').trim()) {
-    renderMissingApiKeyPrompt('tmdb');
-    return;
-  }
-  if (searchSource === 'omdb' && !(appSettings.omdb_api_key || '').trim()) {
-    renderMissingApiKeyPrompt('omdb');
-    return;
-  }
-
-  const applied = dictAdvAppliedByMedia[mediaType];
-  if (applied) {
-    applied.source = searchSource;
-    runSearch(false, { fromAdvanced: true });
-  } else if (input.value.trim()) {
-    runSearch(false);
-  } else {
-    resultsEl.innerHTML = '';
-  }
+  _triggerSearchAfterSourceChange();
 };
 
 function cleanPersonQuery(rawName) {
@@ -2427,9 +2668,11 @@ function getDictAdvDefaultFields(mtype) {
 
 function createEmptyDictAdvState(mtype) {
   const mt = normalizeMediaType(mtype || mediaType);
+  const sel = getEffectiveSelectedSourceIds(mt);
   return {
     query: '',
-    source: mt === 'movie' ? (searchSource === 'novita' ? 'all' : searchSource) : 'all',
+    source: sel && sel.length === 1 ? sel[0] : 'all',
+    sources: sel ? [...sel] : null,
     yearMin: '',
     yearMax: '',
     durMin: '',
@@ -2453,6 +2696,7 @@ function cloneDictAdvState(src, mtype) {
   return {
     ...base,
     ...src,
+    sources: Array.isArray(src.sources) ? [...src.sources] : (src.sources === null ? null : base.sources),
     fields: Array.isArray(src.fields) ? [...src.fields] : [...base.fields],
   };
 }
@@ -2471,36 +2715,79 @@ let dictAdvDraft = null;
 let dictAdvModalOpen = false;
 let dictAdvBackdropMouseDown = false;
 
-function getDictAdvFieldCapability(mtype, srcKey) {
+function getActiveSpecsForSelection(mtype, selectionOrSource) {
+  const mt = normalizeMediaType(mtype);
+  const selectable = getRegisteredSourcesForMedia(mt, { dropdownOnly: true });
+  const availSpecs = selectable.filter(s => getSourceAvailability(s).available);
+  let selArr = null;
+  if (Array.isArray(selectionOrSource)) {
+    selArr = selectionOrSource;
+  } else if (typeof selectionOrSource === 'string' && selectionOrSource && selectionOrSource !== 'all') {
+    selArr = [selectionOrSource];
+  }
+  if (!selArr || selArr.length === 0) return availSpecs;
+  const selSet = new Set(selArr);
+  const matched = availSpecs.filter(s => selSet.has(s.id));
+  return matched.length > 0 ? matched : availSpecs;
+}
+
+function getDictAdvFieldCapability(mtype, selectionOrSource) {
   const mt = normalizeMediaType(mtype);
   const isTv = isTvLikeMediaType(mt);
+  const hasImdb = Boolean(imdbStatus && imdbStatus.available);
+  const activeSpecs = getActiveSpecsForSelection(mt, selectionOrSource);
+  const capSet = new Set();
+  const fieldSet = new Set();
+  for (const spec of activeSpecs) {
+    for (const c of (spec.filter_capabilities || [])) capSet.add(c);
+    for (const f of (spec.supports_fields || [])) fieldSet.add(f);
+  }
   const hasTmdb = Boolean((appSettings.tmdb_api_key || '').trim());
   const hasOmdb = Boolean((appSettings.omdb_api_key || '').trim());
-  const hasImdb = Boolean(imdbStatus && imdbStatus.available);
   const tmdbAvail = hasTmdb && !isOffline;
-  const src = isTv ? 'all' : (srcKey || 'all');
-  const localActive = !isTv && (src === 'all' || src === 'local');
-  const tmdbActive = tmdbAvail && (isTv || src === 'all' || src === 'tmdb');
-  const omdbActive = !isTv && hasOmdb && !isOffline && !(omdbQuotaStatus && omdbQuotaStatus.rate_limited) && (src === 'all' || src === 'omdb');
+  const localActive = activeSpecs.some(s => s.role === 'editorial_local');
+  const tmdbActive = activeSpecs.some(s => s.id === 'tmdb');
+  const omdbActive = activeSpecs.some(s => s.id === 'omdb');
+  const nonDiscoverSpecs = activeSpecs.filter(s => s.supports_discover === false);
   return {
-    mt, isTv, src, hasTmdb, hasOmdb, hasImdb, tmdbAvail,
+    mt, isTv, activeSpecs, capSet, fieldSet,
+    hasTmdb, hasOmdb, hasImdb, tmdbAvail,
     localActive, tmdbActive, omdbActive,
-    durEnabled: !isTv && src !== 'omdb',
-    genreEnabled: tmdbActive,
-    paeseEnabled: src !== 'omdb' && (!isTv || tmdbAvail),
-    personEnabled: tmdbActive,
-    tecnicaEnabled: !isTv && tmdbActive,
-    coloreEnabled: localActive,
-    starsEnabled: localActive,
-    voteEnabled: tmdbActive,
-    imdbEnabled: hasImdb || (!isTv && hasOmdb && !isOffline),
+    nonDiscoverSpecs,
+    durEnabled: !isTv && capSet.has('duration'),
+    genreEnabled: capSet.has('genre'),
+    paeseEnabled: capSet.has('country'),
+    personEnabled: capSet.has('person'),
+    tecnicaEnabled: !isTv && capSet.has('technique'),
+    coloreEnabled: capSet.has('color'),
+    starsEnabled: capSet.has('stars'),
+    voteEnabled: capSet.has('tmdb_rating'),
+    imdbEnabled: hasImdb || capSet.has('imdb_rating'),
   };
+}
+
+function buildCapabilityDotsHtml(mt, capKey, includeImdbLocal = false) {
+  const specs = getRegisteredSourcesForMedia(mt, { dropdownOnly: true })
+    .filter(s => Array.isArray(s.filter_capabilities) && s.filter_capabilities.includes(capKey));
+  const seenCats = [];
+  const names = [];
+  for (const s of specs) {
+    names.push(s.short_label || s.label);
+    if (!seenCats.includes(s.category)) seenCats.push(s.category);
+  }
+  if (includeImdbLocal) {
+    if (!names.includes('IMDb locale')) names.unshift('IMDb locale');
+    if (!seenCats.includes('ratings_meta')) seenCats.push('ratings_meta');
+  }
+  if (seenCats.length === 0) return '';
+  const dots = seenCats.map(c => `<span class="search-src-dot cat-${escHtml(c)}" aria-hidden="true"></span>`).join('');
+  return `<span class="adv-label-dots" title="${escHtml(names.join(' · '))}">${dots}</span>`;
 }
 
 function countDictAdvCriteria(state, mtype) {
   if (!state) return 0;
   const mt = normalizeMediaType(mtype || mediaType);
-  const cap = getDictAdvFieldCapability(mt, state.source);
+  const cap = getDictAdvFieldCapability(mt, state.sources !== undefined ? state.sources : state.source);
   let count = 0;
   if (String(state.yearMin || '').trim()) count += 1;
   if (String(state.yearMax || '').trim()) count += 1;
@@ -2519,7 +2806,7 @@ function countDictAdvCriteria(state, mtype) {
   if (String(state.query || '').trim()) {
     const defs = DICT_ADV_FIELD_DEFS[mt] || DICT_ADV_FIELD_DEFS.movie;
     const eligibleKeys = defs
-      .filter(d => !d.localOnly || cap.localActive)
+      .filter(d => cap.fieldSet.size === 0 || cap.fieldSet.has(d.key))
       .map(d => d.key);
     const chosen = new Set(Array.isArray(state.fields) ? state.fields : eligibleKeys);
     if (eligibleKeys.some(k => !chosen.has(k))) count += 1;
@@ -2549,7 +2836,7 @@ function getDictGenresForMedia(mtype) {
 function formatDictAdvSummaryText(state, mtype) {
   if (!state) return '';
   const mt = normalizeMediaType(mtype || mediaType);
-  const cap = getDictAdvFieldCapability(mt, state.source);
+  const cap = getDictAdvFieldCapability(mt, state.sources !== undefined ? state.sources : state.source);
   const parts = [];
   const qTxt = String(state.query || '').trim();
   if (qTxt) parts.push(`"${qTxt}"`);
@@ -2588,7 +2875,7 @@ function formatDictAdvSummaryText(state, mtype) {
   if (cap.imdbEnabled && state.imdbMin) parts.push(`IMDb ≥ ${state.imdbMin}`);
   if (qTxt) {
     const defs = DICT_ADV_FIELD_DEFS[mt] || DICT_ADV_FIELD_DEFS.movie;
-    const eligible = defs.filter(d => !d.localOnly || cap.localActive);
+    const eligible = defs.filter(d => cap.fieldSet.size === 0 || cap.fieldSet.has(d.key));
     const chosen = new Set(Array.isArray(state.fields) ? state.fields : eligible.map(d => d.key));
     if (eligible.some(d => !chosen.has(d.key))) {
       const names = eligible.filter(d => chosen.has(d.key)).map(d => d.label);
@@ -2602,52 +2889,52 @@ function renderDictAdvModal() {
   if (!dictAdvModal || !dictAdvModalOpen || !dictAdvDraft) return;
   const mt = normalizeMediaType(mediaType);
   const d = dictAdvDraft;
-  const cap = getDictAdvFieldCapability(mt, d.source);
+  const draftSources = d.sources !== undefined ? d.sources : (d.source && d.source !== 'all' ? [d.source] : null);
+  const cap = getDictAdvFieldCapability(mt, draftSources);
   const mediaLabel = mt === 'anime' ? 'Anime' : (mt === 'tv' ? 'Serie TV' : 'Film');
   const queryPlaceholder = mt === 'anime'
     ? 'Titolo, creatore o parola chiave (facoltativo)...'
     : (mt === 'tv' ? 'Titolo, creatore, attore o parola chiave (facoltativo)...' : 'Titolo, regista, attore o parola chiave (facoltativo)...');
 
-  // Sources strip
+  // Registry-driven sources strip
+  const selectableSpecs = getRegisteredSourcesForMedia(mt, { dropdownOnly: true });
   let sourcesBarHtml = '';
-  if (mt === 'movie') {
-    const omdbLimited = cap.hasOmdb && Boolean(omdbQuotaStatus && omdbQuotaStatus.rate_limited);
-    const srcBtns = [
-      { key: 'all', label: 'Tutte le fonti', disabled: false, title: '' },
-      { key: 'local', label: 'Mereghetti 2011', dot: 'local', disabled: false, title: '' },
-      { key: 'tmdb', label: 'TMDB', dot: 'tmdb', disabled: !cap.hasTmdb || isOffline, title: isOffline ? OFFLINE_TOOLTIP : (!cap.hasTmdb ? 'Richiede chiave TMDB' : '') },
-      { key: 'omdb', label: 'OMDb', dot: 'omdb', disabled: !cap.hasOmdb || isOffline || omdbLimited, title: isOffline ? OFFLINE_TOOLTIP : (!cap.hasOmdb ? 'Richiede chiave OMDb' : (omdbLimited ? OMDB_RATE_LIMIT_TOOLTIP : '')) },
-    ].map(s => {
-      const active = d.source === s.key ? ' active' : '';
-      const dotHtml = s.dot ? `<span class="search-src-dot ${s.dot}" aria-hidden="true"></span>` : '';
-      const disAttr = s.disabled ? ' disabled' : '';
-      const titleAttr = s.title ? ` title="${escHtml(s.title)}"` : '';
-      return `<button type="button" class="dict-adv-source-chip${active}"${disAttr}${titleAttr} onclick="setDictAdvDraftSource('${s.key}')">${dotHtml}${escHtml(s.label)}</button>`;
+  if (selectableSpecs.length > 1) {
+    const isAll = draftSources === null;
+    const selSet = new Set(isAll ? [] : draftSources);
+    const allChip = `<button type="button" class="dict-adv-source-chip${isAll ? ' active' : ''}" onclick="setDictAdvDraftSource('all')">Tutte le fonti</button>`;
+    const specChips = selectableSpecs.map(spec => {
+      const av = getSourceAvailability(spec);
+      const isSelected = !isAll && selSet.has(spec.id);
+      const disAttr = av.available ? '' : ' disabled';
+      const titleAttr = av.reason ? ` title="${escHtml(av.reason)}"` : '';
+      return `<button type="button" class="dict-adv-source-chip${isSelected ? ' active' : ''}"${disAttr}${titleAttr} onclick="toggleDictAdvDraftSource('${escHtml(spec.id)}')"><span class="search-src-dot cat-${escHtml(spec.category)}" aria-hidden="true"></span>${escHtml(spec.label)}</button>`;
     }).join('');
     sourcesBarHtml = `
       <div class="dict-adv-sources-bar">
         <span class="dict-adv-sources-label">Fonti</span>
-        <div class="dict-adv-sources-pills" role="group" aria-label="Fonti di ricerca">${srcBtns}</div>
+        <div class="dict-adv-sources-pills" role="group" aria-label="Fonti di ricerca">${allChip}${specChips}</div>
       </div>
     `;
-  } else {
+  } else if (selectableSpecs.length === 1) {
+    const only = selectableSpecs[0];
     sourcesBarHtml = `
       <div class="dict-adv-sources-bar">
         <span class="dict-adv-sources-label">Fonte attiva</span>
-        <span class="dict-adv-source-readonly"><span class="search-src-dot tmdb" aria-hidden="true"></span>TMDB</span>
+        <span class="dict-adv-source-readonly"><span class="search-src-dot cat-${escHtml(only.category)}" aria-hidden="true"></span>${escHtml(only.label)}</span>
       </div>
     `;
   }
 
-  // Band 1: Query + CAMPI DI RICERCA
+  // Band 1: Query + CAMPI DI RICERCA (driven by supports_fields)
   const hasQuery = Boolean(String(d.query || '').trim());
   const fieldDefs = DICT_ADV_FIELD_DEFS[mt] || DICT_ADV_FIELD_DEFS.movie;
   const chosenFields = new Set(Array.isArray(d.fields) ? d.fields : getDictAdvDefaultFields(mt));
   const fieldChipsHtml = fieldDefs.map(fd => {
-    const unavailable = Boolean(fd.localOnly && !cap.localActive);
+    const unavailable = cap.fieldSet.size > 0 && !cap.fieldSet.has(fd.key);
     const disabled = !hasQuery || unavailable;
     const checked = !unavailable && chosenFields.has(fd.key);
-    const titleAttr = unavailable ? ' title="Disponibile solo con Mereghetti 2011 attivo"' : '';
+    const titleAttr = unavailable ? ' title="Non supportato dalle fonti selezionate"' : '';
     return `<button type="button" class="adv-field-chip${checked ? ' is-checked' : ''}"${disabled ? ' disabled' : ''}${titleAttr} onclick="toggleDictAdvDraftField('${fd.key}')"><span class="adv-chip-check" aria-hidden="true">✓</span>${escHtml(fd.label)}</button>`;
   }).join('');
 
@@ -2668,41 +2955,38 @@ function renderDictAdvModal() {
       vals.map(v => `<option value="${v}"${String(sel) === v ? ' selected' : ''}>${prefix ? `${prefix} ${Number(v).toFixed(1)}` : `${Number(v).toFixed(1)}+`}</option>`).join('');
   };
 
-  const tmdbReason = !cap.hasTmdb ? 'Richiede chiave TMDB' : (isOffline ? OFFLINE_TOOLTIP : 'Disponibile solo con TMDB attivo');
-  const localReason = 'Disponibile solo con Mereghetti 2011 attivo';
+  const tmdbReason = !cap.hasTmdb ? 'Richiede chiave TMDB' : (isOffline ? OFFLINE_TOOLTIP : 'Non supportato dalle fonti selezionate');
+  const localReason = 'Disponibile solo con una fonte editoriale locale attiva';
   const personLabel = mt === 'anime' ? 'CREATORE' : (mt === 'tv' ? 'CREATORE / ATTORE' : 'REGISTA / ATTORE');
   const personPlaceholder = mt === 'anime' ? 'es. Miyazaki, Anno...' : (mt === 'tv' ? 'es. Vince Gilligan, Cranston...' : 'es. Scorsese, De Niro...');
 
+  const durDotsHtml = buildCapabilityDotsHtml(mt, 'duration');
+  const yearDotsHtml = buildCapabilityDotsHtml(mt, 'year');
+  const genreDotsHtml = buildCapabilityDotsHtml(mt, 'genre');
+  const paeseDotsHtml = buildCapabilityDotsHtml(mt, 'country');
+  const personDotsHtml = buildCapabilityDotsHtml(mt, 'person');
+  const techDotsHtml = buildCapabilityDotsHtml(mt, 'technique');
+  const starsDotsHtml = buildCapabilityDotsHtml(mt, 'stars');
+  const colorDotsHtml = buildCapabilityDotsHtml(mt, 'color');
+  const voteDotsHtml = buildCapabilityDotsHtml(mt, 'tmdb_rating');
+  const imdbDotsHtml = buildCapabilityDotsHtml(mt, 'imdb_rating', true);
+
   // Band 2: Common criteria
   const durHtml = !cap.isTv ? `
-    <div class="adv-field${cap.durEnabled ? '' : ' disabled-filter'}"${cap.durEnabled ? '' : ' title="Non disponibile per solo OMDb"'}>
-      <label for="dictAdvDurMin">
-        <span>DURATA MIN</span>
-        <span class="adv-label-dots" title="Mereghetti · TMDB"><span class="search-src-dot local" aria-hidden="true"></span><span class="search-src-dot tmdb" aria-hidden="true"></span></span>
-      </label>
+    <div class="adv-field${cap.durEnabled ? '' : ' disabled-filter'}"${cap.durEnabled ? '' : ' title="Non supportato dalle fonti selezionate"'}>
+      <label for="dictAdvDurMin"><span>DURATA MIN</span>${durDotsHtml}</label>
       <input id="dictAdvDurMin" type="number" min="1" max="999" placeholder="es. 60" value="${escHtml(d.durMin)}"${cap.durEnabled ? '' : ' disabled'} oninput="setDictAdvDraftValue('durMin', this.value)" />
     </div>
-    <div class="adv-field${cap.durEnabled ? '' : ' disabled-filter'}"${cap.durEnabled ? '' : ' title="Non disponibile per solo OMDb"'}>
-      <label for="dictAdvDurMax">
-        <span>DURATA MAX</span>
-        <span class="adv-label-dots" title="Mereghetti · TMDB"><span class="search-src-dot local" aria-hidden="true"></span><span class="search-src-dot tmdb" aria-hidden="true"></span></span>
-      </label>
+    <div class="adv-field${cap.durEnabled ? '' : ' disabled-filter'}"${cap.durEnabled ? '' : ' title="Non supportato dalle fonti selezionate"'}>
+      <label for="dictAdvDurMax"><span>DURATA MAX</span>${durDotsHtml}</label>
       <input id="dictAdvDurMax" type="number" min="1" max="999" placeholder="es. 150" value="${escHtml(d.durMax)}"${cap.durEnabled ? '' : ' disabled'} oninput="setDictAdvDraftValue('durMax', this.value)" />
     </div>
   ` : '';
 
-  const yearDotsHtml = !cap.isTv
-    ? '<span class="adv-label-dots" title="Mereghetti · TMDB · OMDb"><span class="search-src-dot local" aria-hidden="true"></span><span class="search-src-dot tmdb" aria-hidden="true"></span><span class="search-src-dot omdb" aria-hidden="true"></span></span>'
-    : '<span class="adv-label-dots" title="TMDB"><span class="search-src-dot tmdb" aria-hidden="true"></span></span>';
-  const paeseDotsHtml = !cap.isTv
-    ? '<span class="adv-label-dots" title="Mereghetti · TMDB"><span class="search-src-dot local" aria-hidden="true"></span><span class="search-src-dot tmdb" aria-hidden="true"></span></span>'
-    : '<span class="adv-label-dots" title="TMDB"><span class="search-src-dot tmdb" aria-hidden="true"></span></span>';
-
   const tecnicaBandHtml = !cap.isTv ? `
     <div class="adv-tecnica-band${cap.tecnicaEnabled ? '' : ' disabled-filter'}" title="${escHtml(cap.tecnicaEnabled ? 'Filtra per tecnica (TMDB). In «Tutte le fonti» i titoli presenti solo su Mereghetti 2011 vengono esclusi.' : tmdbReason)}">
       <div class="adv-tecnica-label">
-        <span>TECNICA</span>
-        <span class="adv-label-dots" title="TMDB"><span class="search-src-dot tmdb" aria-hidden="true"></span></span>
+        <span>TECNICA</span>${techDotsHtml}
       </div>
       <div class="adv-tecnica-controls">
         <div class="adv-tecnica-segmented" role="group" aria-label="Tecnica film">
@@ -2718,15 +3002,15 @@ function renderDictAdvModal() {
   // Band 3: Source-specific criteria
   const movieSpecificHtml = !cap.isTv ? `
     <div class="adv-field${cap.starsEnabled ? '' : ' disabled-filter'}"${cap.starsEnabled ? '' : ` title="${escHtml(localReason)}"`}>
-      <label for="dictAdvStarsMin"><span>STELLE MIN</span><span class="adv-label-dots" title="Mereghetti"><span class="search-src-dot local" aria-hidden="true"></span></span></label>
+      <label for="dictAdvStarsMin"><span>STELLE MIN</span>${starsDotsHtml}</label>
       <select id="dictAdvStarsMin"${cap.starsEnabled ? '' : ' disabled'} onchange="setDictAdvDraftValue('starsMin', this.value)">${starOpts(d.starsMin)}</select>
     </div>
     <div class="adv-field${cap.starsEnabled ? '' : ' disabled-filter'}"${cap.starsEnabled ? '' : ` title="${escHtml(localReason)}"`}>
-      <label for="dictAdvStarsMax"><span>STELLE MAX</span><span class="adv-label-dots" title="Mereghetti"><span class="search-src-dot local" aria-hidden="true"></span></span></label>
+      <label for="dictAdvStarsMax"><span>STELLE MAX</span>${starsDotsHtml}</label>
       <select id="dictAdvStarsMax"${cap.starsEnabled ? '' : ' disabled'} onchange="setDictAdvDraftValue('starsMax', this.value)">${starOpts(d.starsMax)}</select>
     </div>
     <div class="adv-field${cap.coloreEnabled ? '' : ' disabled-filter'}"${cap.coloreEnabled ? '' : ` title="${escHtml(localReason)}"`}>
-      <label for="dictAdvColore"><span>COLORE</span><span class="adv-label-dots" title="Mereghetti"><span class="search-src-dot local" aria-hidden="true"></span></span></label>
+      <label for="dictAdvColore"><span>COLORE</span>${colorDotsHtml}</label>
       <select id="dictAdvColore"${cap.coloreEnabled ? '' : ' disabled'} onchange="setDictAdvDraftValue('colore', this.value)">
         <option value=""${!d.colore ? ' selected' : ''}>Tutti</option>
         <option value="col"${d.colore === 'col' ? ' selected' : ''}>Colori (col)</option>
@@ -2735,21 +3019,29 @@ function renderDictAdvModal() {
     </div>
   ` : '';
 
-  const omdbEmptyNoteHtml = (!cap.isTv && !hasQuery && cap.omdbActive)
-    ? `<p class="dict-adv-omdb-note">Nota: OMDb richiede un testo di ricerca e verrà saltato automaticamente senza consumare quota giornaliera.</p>`
-    : '';
+  // Registry-driven empty-query skip note (from supports_discover === false)
+  let nonDiscoverNoteHtml = '';
+  if (!hasQuery && cap.nonDiscoverSpecs.length > 0) {
+    const names = cap.nonDiscoverSpecs.map(s => s.short_label || s.label).join(' / ');
+    const allNeedQuery = cap.activeSpecs.length > 0 && cap.activeSpecs.every(s => s.supports_discover === false);
+    const noteText = allNeedQuery
+      ? `Attenzione: le fonti selezionate (${names}) richiedono un testo di ricerca per restituire risultati.`
+      : `Nota: senza testo di ricerca, ${names} non ${cap.nonDiscoverSpecs.length === 1 ? 'viene interrogata' : 'vengono interrogate'} automaticamente.`;
+    nonDiscoverNoteHtml = `<p class="dict-adv-omdb-note">${escHtml(noteText)}</p>`;
+  }
 
   const canSubmit = hasQuery || countDictAdvCriteria(d, mt) > 0;
-  const legendHtml = !cap.isTv
-    ? `<div class="adv-dot-legend" aria-label="Legenda fonti">
-         <span class="adv-dot-legend-item"><span class="search-src-dot local" aria-hidden="true"></span>Mereghetti</span>
-         <span class="adv-dot-legend-item"><span class="search-src-dot tmdb" aria-hidden="true"></span>TMDB</span>
-         <span class="adv-dot-legend-item"><span class="search-src-dot omdb" aria-hidden="true"></span>IMDb/OMDb</span>
-       </div>`
-    : `<div class="adv-dot-legend" aria-label="Legenda fonti">
-         <span class="adv-dot-legend-item"><span class="search-src-dot tmdb" aria-hidden="true"></span>TMDB</span>
-         <span class="adv-dot-legend-item"><span class="search-src-dot omdb" aria-hidden="true"></span>IMDb locale</span>
-       </div>`;
+  const presentCats = Array.from(new Set(
+    selectableSpecs.map(s => s.category).concat(cap.hasImdb ? ['ratings_meta'] : [])
+  ));
+  const legendItemsHtml = presentCats.map(catId => {
+    const meta = searchSourceRegistry.categories[catId] || SOURCE_CATEGORY_FALLBACK[catId];
+    if (!meta) return '';
+    return `<span class="adv-dot-legend-item"><span class="search-src-dot cat-${escHtml(catId)}" aria-hidden="true"></span>${escHtml(meta.label)}</span>`;
+  }).filter(Boolean).join('');
+  const legendHtml = legendItemsHtml
+    ? `<div class="adv-dot-legend" aria-label="Legenda categorie fonti">${legendItemsHtml}</div>`
+    : '';
 
   dictAdvModal.innerHTML = `
     <div class="dict-adv-card" onclick="event.stopPropagation()">
@@ -2791,15 +3083,15 @@ function renderDictAdvModal() {
             </div>
             ${durHtml}
             <div class="adv-field${cap.genreEnabled ? '' : ' disabled-filter'}"${cap.genreEnabled ? '' : ` title="${escHtml(tmdbReason)}"`}>
-              <label for="dictAdvGenre"><span>GENERE</span><span class="adv-label-dots" title="TMDB"><span class="search-src-dot tmdb" aria-hidden="true"></span></span></label>
+              <label for="dictAdvGenre"><span>GENERE</span>${genreDotsHtml}</label>
               <select id="dictAdvGenre"${cap.genreEnabled ? '' : ' disabled'} onchange="setDictAdvDraftValue('genre', this.value)">${genreOptsHtml}</select>
             </div>
-            <div class="adv-field${cap.paeseEnabled ? '' : ' disabled-filter'}"${cap.paeseEnabled ? '' : ` title="${escHtml(cap.src === 'omdb' ? 'Non disponibile per solo OMDb' : tmdbReason)}"`}>
+            <div class="adv-field${cap.paeseEnabled ? '' : ' disabled-filter'}"${cap.paeseEnabled ? '' : ` title="${escHtml(tmdbReason)}"`}>
               <label for="dictAdvPaese"><span>PAESE</span>${paeseDotsHtml}</label>
               <input id="dictAdvPaese" type="text" list="tmdbCountryList" placeholder="es. Italia, USA, IT..." value="${escHtml(d.paese)}"${cap.paeseEnabled ? '' : ' disabled'} oninput="setDictAdvDraftValue('paese', this.value)" />
             </div>
             <div class="adv-field${cap.personEnabled ? '' : ' disabled-filter'}"${cap.personEnabled ? '' : ` title="${escHtml(tmdbReason)}"`}>
-              <label for="dictAdvPerson"><span>${escHtml(personLabel)}</span><span class="adv-label-dots" title="TMDB"><span class="search-src-dot tmdb" aria-hidden="true"></span></span></label>
+              <label for="dictAdvPerson"><span>${escHtml(personLabel)}</span>${personDotsHtml}</label>
               <input id="dictAdvPerson" type="text" placeholder="${escHtml(personPlaceholder)}" value="${escHtml(d.person)}"${cap.personEnabled ? '' : ' disabled'} oninput="setDictAdvDraftValue('person', this.value)" />
             </div>
           </div>
@@ -2814,15 +3106,15 @@ function renderDictAdvModal() {
           <div class="dict-adv-grid${cap.isTv ? ' cols-2' : ' cols-3'}">
             ${movieSpecificHtml}
             <div class="adv-field${cap.voteEnabled ? '' : ' disabled-filter'}"${cap.voteEnabled ? '' : ` title="${escHtml(tmdbReason)}"`}>
-              <label for="dictAdvVoteMin"><span>VOTO TMDB MIN</span><span class="adv-label-dots" title="TMDB"><span class="search-src-dot tmdb" aria-hidden="true"></span></span></label>
+              <label for="dictAdvVoteMin"><span>VOTO TMDB MIN</span>${voteDotsHtml}</label>
               <select id="dictAdvVoteMin"${cap.voteEnabled ? '' : ' disabled'} onchange="setDictAdvDraftValue('voteMin', this.value)">${voteOpts(d.voteMin, '')}</select>
             </div>
             <div class="adv-field${cap.imdbEnabled ? '' : ' disabled-filter'}"${cap.imdbEnabled ? '' : ' title="Richiede IMDb Datasets locale o chiave OMDb"'}>
-              <label for="dictAdvImdbMin"><span>VOTO IMDB MIN</span><span class="adv-label-dots" title="IMDb locale · OMDb"><span class="search-src-dot omdb" aria-hidden="true"></span></span></label>
+              <label for="dictAdvImdbMin"><span>VOTO IMDB MIN</span>${imdbDotsHtml}</label>
               <select id="dictAdvImdbMin"${cap.imdbEnabled ? '' : ' disabled'} onchange="setDictAdvDraftValue('imdbMin', this.value)">${voteOpts(d.imdbMin, '≥')}</select>
             </div>
           </div>
-          ${omdbEmptyNoteHtml}
+          ${nonDiscoverNoteHtml}
         </div>
       </div>
       <div class="dict-adv-footer">
@@ -2837,7 +3129,9 @@ window.openDictAdvModal = function() {
   if (!dictAdvModal || appMode === 'discover') return;
   const mt = normalizeMediaType(mediaType);
   dictAdvDraft = cloneDictAdvState(dictAdvSavedByMedia[mt], mt);
-  dictAdvDraft.source = mt === 'movie' ? (searchSource === 'novita' ? 'all' : searchSource) : 'all';
+  const curSel = getEffectiveSelectedSourceIds(mt);
+  dictAdvDraft.sources = curSel ? [...curSel] : null;
+  dictAdvDraft.source = curSel && curSel.length === 1 ? curSel[0] : 'all';
   const outerQuery = input ? input.value.trim() : '';
   if (outerQuery) {
     dictAdvDraft.query = outerQuery;
@@ -2908,8 +3202,42 @@ window.setDictAdvDraftValue = function(key, val) {
 
 window.setDictAdvDraftSource = function(src) {
   if (!dictAdvDraft) return;
-  const allowed = ['all', 'local', 'tmdb', 'omdb'];
-  dictAdvDraft.source = allowed.includes(src) ? src : 'all';
+  if (!src || src === 'all') {
+    dictAdvDraft.sources = null;
+    dictAdvDraft.source = 'all';
+  } else {
+    dictAdvDraft.sources = [src];
+    dictAdvDraft.source = src;
+  }
+  renderDictAdvModal();
+};
+
+window.toggleDictAdvDraftSource = function(srcId) {
+  if (!dictAdvDraft) return;
+  const mt = normalizeMediaType(mediaType);
+  const selectable = getRegisteredSourcesForMedia(mt, { dropdownOnly: true });
+  const availIds = selectable.filter(s => getSourceAvailability(s).available).map(s => s.id);
+  if (!availIds.includes(srcId)) return;
+  const cur = dictAdvDraft.sources;
+  if (cur === null) {
+    dictAdvDraft.sources = [srcId];
+  } else {
+    const next = new Set(cur);
+    if (next.has(srcId)) {
+      if (next.size <= 1) {
+        dictAdvDraft.sources = null;
+      } else {
+        next.delete(srcId);
+        dictAdvDraft.sources = Array.from(next);
+      }
+    } else {
+      next.add(srcId);
+      dictAdvDraft.sources = (next.size >= availIds.length && availIds.length === selectable.length)
+        ? null
+        : Array.from(next);
+    }
+  }
+  dictAdvDraft.source = (dictAdvDraft.sources && dictAdvDraft.sources.length === 1) ? dictAdvDraft.sources[0] : 'all';
   renderDictAdvModal();
 };
 
@@ -2937,8 +3265,10 @@ window.resetDictAdvDraft = function() {
   if (!dictAdvDraft) return;
   const mt = normalizeMediaType(mediaType);
   const curSrc = dictAdvDraft.source;
+  const curSources = dictAdvDraft.sources ? [...dictAdvDraft.sources] : null;
   dictAdvDraft = createEmptyDictAdvState(mt);
   dictAdvDraft.source = curSrc;
+  dictAdvDraft.sources = curSources;
   renderDictAdvModal();
 };
 
@@ -2954,10 +3284,9 @@ window.submitDictAdvSearch = function() {
   dictAdvSavedByMedia[mt] = cloneDictAdvState(finalized, mt);
   dictAdvAppliedByMedia[mt] = cloneDictAdvState(finalized, mt);
 
-  if (mt === 'movie' && finalized.source && finalized.source !== searchSource) {
-    searchSource = finalized.source;
-    searchTabState.searchSource = searchSource;
-  }
+  selectedSourcesByMedia[mt] = finalized.sources ? [...finalized.sources] : null;
+  syncLegacySearchSourceVar(mt);
+  searchTabState.searchSource = searchSource;
   if (input) input.value = finalized.query;
 
   closeDictAdvModal();
@@ -3352,14 +3681,6 @@ window.closeResultSection = function(btnEl) {
   }
 };
 
-const SOURCE_BADGE_MAP = {
-  local: { label: 'Mereghetti', cls: 'local' },
-  tmdb: { label: 'TMDB', cls: 'tmdb' },
-  omdb: { label: 'OMDb', cls: 'omdb' },
-  wikipedia: { label: 'Wikipedia', cls: 'wikipedia' },
-  web: { label: 'Web', cls: 'web' },
-};
-
 const DISCREPANCY_LABELS = {
   anno: 'Anno',
   durata_min: 'Durata',
@@ -3368,8 +3689,9 @@ const DISCREPANCY_LABELS = {
 };
 
 function renderSourceBadge(src) {
-  const info = SOURCE_BADGE_MAP[src] || { label: src, cls: '' };
-  return `<span class="src-badge ${escHtml(info.cls)}">${escHtml(info.label)}</span>`;
+  const entry = getSourceEntry(src);
+  if (!entry.id && !entry.short_label) return '';
+  return `<span class="src-badge" title="${escHtml(entry.label)}"><span class="search-src-dot cat-${escHtml(entry.category)}" aria-hidden="true"></span>${escHtml(entry.short_label)}</span>`;
 }
 
 function renderDiscrepanciesHtml(discrepancies) {
@@ -3610,14 +3932,61 @@ function buildSearchCardMetaHtml(f) {
 
 function getSearchCardPreviewText(f) {
   if (Array.isArray(f.reviews) && f.reviews.length > 0) {
-    const findBySource = (src) => f.reviews.find(r => r && r.source === src && String(r.text || '').trim());
-    const preferred = findBySource('tmdb') || findBySource('omdb') || findBySource('local') || findBySource('wikipedia');
-    if (preferred) return String(preferred.text).trim();
-    const anyRev = f.reviews.find(r => r && String(r.text || '').trim());
-    if (anyRev) return String(anyRev.text).trim();
+    const roleRank = (srcId) => {
+      const spec = getSourceSpec(srcId);
+      if (!spec) return 50;
+      if (spec.role === 'primary_catalog') return 10;
+      if (spec.role === 'enrichment') return 20;
+      if (spec.role === 'editorial_local') return 30;
+      return 40;
+    };
+    const nonEmpty = f.reviews
+      .filter(r => r && String(r.text || '').trim())
+      .map((r, idx) => ({ r, rank: roleRank(r.source), idx }))
+      .sort((a, b) => (a.rank - b.rank) || (a.idx - b.idx));
+    if (nonEmpty.length > 0) return String(nonEmpty[0].r.text).trim();
   }
   return String(f.recensione || f.extract || '').trim();
 }
+
+let searchFilterStripObserver = null;
+
+function applySearchFilterStripStackedState(panel) {
+  if (!panel) return;
+  const minW = Number(panel.dataset.minSingleRowWidth || 0);
+  if (!minW) return;
+  const shouldStack = panel.clientWidth < minW;
+  panel.classList.toggle('is-stacked', shouldStack);
+}
+
+function initSearchFilterStripAdaptive(containerEl) {
+  if (searchFilterStripObserver) {
+    try { searchFilterStripObserver.disconnect(); } catch { /* ignore */ }
+    searchFilterStripObserver = null;
+  }
+  if (!containerEl) return;
+  const panel = containerEl.querySelector('.search-filter-panel');
+  const topEl = panel && panel.querySelector('.search-filter-top');
+  if (!panel || !topEl) return;
+
+  // Measure single-row minimum width once while unstacked, then reuse fixed threshold to avoid flicker loops
+  panel.classList.remove('is-stacked');
+  const minSingleRowWidth = Math.ceil(topEl.scrollWidth) + 2;
+  panel.dataset.minSingleRowWidth = String(minSingleRowWidth);
+  applySearchFilterStripStackedState(panel);
+
+  if (typeof ResizeObserver !== 'undefined') {
+    searchFilterStripObserver = new ResizeObserver(() => {
+      applySearchFilterStripStackedState(panel);
+    });
+    searchFilterStripObserver.observe(panel);
+  }
+}
+
+window.addEventListener('resize', () => {
+  const panel = resultsSearchEl && resultsSearchEl.querySelector('.search-filter-panel');
+  if (panel) applySearchFilterStripStackedState(panel);
+});
 
 function renderUnifiedResults(data, q, resetCategory = true) {
   if (resetCategory) {
@@ -3629,19 +3998,17 @@ function renderUnifiedResults(data, q, resetCategory = true) {
 
   const allItems = Array.isArray(data.items) ? data.items : [];
   const st = data.sources_status || {};
-  const isTvSearch = isTvLikeMediaType(mediaType);
+  const mt = normalizeMediaType(data.media_type || mediaType);
+  const isTvSearch = isTvLikeMediaType(mt);
   const showCategoryBand = Boolean(String(q || '').trim());
-  const showSourceBand = (searchSource === 'all' && !isTvSearch);
-  if (!showCategoryBand) activeUnifiedCategory = 'all';
-  if (!showSourceBand) activeUnifiedSourceFilter = 'all';
-  if (typeof data.offline === 'boolean' && data.offline !== isOffline) {
-    isOffline = data.offline;
-    syncSourceButtonsAndFilters();
-  }
-  if (st.omdb && st.omdb.quota) {
-    omdbQuotaStatus = { ...omdbQuotaStatus, ...st.omdb.quota };
-    syncSourceButtonsAndFilters();
-  }
+
+  const stripSpecs = getRegisteredSourcesForMedia(mt, { stripOnly: true });
+  const extraStatusIds = Object.keys(st).filter(k => {
+    const spec = getSourceSpec(k);
+    if (spec && !spec.show_in_source_strip) return false;
+    return !stripSpecs.some(s => s.id === k);
+  });
+  const orderedStripIds = [...stripSpecs.map(s => s.id), ...extraStatusIds];
 
   // Cross-filtered item subsets so TROVATO IN and FONTE counts stay in sync
   const itemsForCatCounts = activeUnifiedSourceFilter === 'all'
@@ -3663,12 +4030,39 @@ function renderUnifiedResults(data, q, resetCategory = true) {
 
   // Compute per-source counts dynamically over the currently selected category
   const srcCounts = {};
-  for (const sKey of UNIFIED_SOURCE_ORDER) srcCounts[sKey] = 0;
+  for (const sKey of orderedStripIds) srcCounts[sKey] = 0;
   for (const f of itemsForSrcCounts) {
     const srcs = Array.isArray(f.sources) ? f.sources : [];
     for (const sKey of srcs) {
-      if (UNIFIED_SOURCE_ORDER.includes(sKey)) srcCounts[sKey] += 1;
+      srcCounts[sKey] = (srcCounts[sKey] || 0) + 1;
     }
+  }
+
+  // Determine active sources to show in FONTE band (including 0-result, skipped_no_query, timeout, or errored sources)
+  const primarySourcesToShow = orderedStripIds.filter(sKey => {
+    const sInfo = st[sKey];
+    if (!sInfo) return (srcCounts[sKey] || 0) > 0;
+    return Boolean(
+      sInfo.active
+      || sInfo.reason === 'requires_query'
+      || sInfo.status === 'skipped_no_query'
+      || sInfo.status === 'timeout'
+      || sInfo.status === 'error'
+      || sInfo.error
+      || (srcCounts[sKey] || 0) > 0
+    );
+  });
+
+  const showSourceBand = primarySourcesToShow.length > 1;
+  if (!showCategoryBand) activeUnifiedCategory = 'all';
+  if (!showSourceBand) activeUnifiedSourceFilter = 'all';
+  if (typeof data.offline === 'boolean' && data.offline !== isOffline) {
+    isOffline = data.offline;
+    syncSourceButtonsAndFilters();
+  }
+  if (st.omdb && st.omdb.quota) {
+    omdbQuotaStatus = { ...omdbQuotaStatus, ...st.omdb.quota };
+    syncSourceButtonsAndFilters();
   }
 
   // Combine SEZIONE and FONTE filters locally, then apply ORDINA PER
@@ -3693,36 +4087,29 @@ function renderUnifiedResults(data, q, resetCategory = true) {
       .map(cat => `<button type="button" class="search-pill${activeUnifiedCategory === cat ? ' active' : ''}" onclick="setUnifiedCategory('${cat}')">${escHtml(catLabelFor(cat))} <span class="search-pill-count">${catCounts[cat]}</span></button>`),
   ].join('');
 
-  // Determine active primary sources to show in FONTE band (including 0-result, non-queried OMDb, or errored sources)
-  const primarySourcesToShow = UNIFIED_SOURCE_ORDER.filter(sKey => {
-    if (sKey === 'web' || sKey === 'wikipedia' || sKey === 'imdb') return false;
-    if (isTvSearch && (sKey === 'local' || sKey === 'omdb')) return false;
-    const sInfo = st[sKey];
-    return Boolean((sInfo && (sInfo.active || sInfo.reason === 'requires_query')) || (srcCounts[sKey] || 0) > 0);
-  });
-
   const srcPillsHtml = [
     `<button type="button" class="search-pill${activeUnifiedSourceFilter === 'all' ? ' active' : ''}" onclick="setUnifiedSourceFilter('all')">Tutte <span class="search-pill-count">${itemsForSrcCounts.length}</span></button>`,
     ...primarySourcesToShow.map(sKey => {
-      const lbl = SOURCE_BADGE_MAP[sKey] ? SOURCE_BADGE_MAP[sKey].label : sKey;
+      const entry = getSourceEntry(sKey);
+      const lbl = entry.short_label || sKey;
       const cnt = srcCounts[sKey] || 0;
       const sInfo = st[sKey] || {};
       const errMsg = sInfo.error ? String(sInfo.error) : '';
-      const isErr = Boolean(errMsg);
-      const isNotQueried = !isErr && sInfo.reason === 'requires_query';
+      const isErr = Boolean(errMsg) || sInfo.status === 'timeout' || sInfo.status === 'error';
+      const isNotQueried = !isErr && (sInfo.reason === 'requires_query' || sInfo.status === 'skipped_no_query');
       const isZero = !isErr && cnt === 0;
       const isActive = activeUnifiedSourceFilter === sKey;
       const cls = `search-pill${isActive ? ' active' : ''}${isErr ? ' is-error' : (isZero ? ' is-zero' : '')}`;
       const disabledAttr = (isErr || (isZero && !isActive)) ? ' disabled' : '';
       const titleAttr = isErr
-        ? ` title="${escHtml(lbl + ': ' + errMsg)}"`
+        ? ` title="${escHtml(lbl + ': ' + (errMsg || 'Errore o timeout'))}"`
         : (isNotQueried
             ? ` title="${escHtml(lbl + ': non interrogata (richiede un testo di ricerca)')}"`
             : (isZero ? ` title="${escHtml(lbl + ': nessun risultato')}"` : ''));
       const rightHtml = isErr
         ? `<span class="search-pill-warn" aria-label="Errore">⚠</span>`
         : `<span class="search-pill-count">${cnt}</span>`;
-      return `<button type="button" class="${cls}"${disabledAttr}${titleAttr} onclick="setUnifiedSourceFilter('${sKey}')"><span class="search-src-dot ${escHtml(sKey)}" aria-hidden="true"></span>${escHtml(lbl)} ${rightHtml}</button>`;
+      return `<button type="button" class="${cls}"${disabledAttr}${titleAttr} onclick="setUnifiedSourceFilter('${escHtml(sKey)}')"><span class="search-src-dot cat-${escHtml(entry.category)}" aria-hidden="true"></span>${escHtml(lbl)} ${rightHtml}</button>`;
     }),
   ].join('');
 
@@ -3761,11 +4148,11 @@ function renderUnifiedResults(data, q, resetCategory = true) {
 
   if (items.length === 0) {
     lastSearchGroups = [];
-    const errorDetails = UNIFIED_SOURCE_ORDER
-      .filter(k => st[k] && st[k].active && st[k].error)
+    const errorDetails = Object.keys(st)
+      .filter(k => st[k] && (st[k].error || st[k].status === 'timeout' || st[k].status === 'error'))
       .map(k => {
-        const lbl = SOURCE_BADGE_MAP[k] ? SOURCE_BADGE_MAP[k].label : k;
-        return `${lbl}: ${st[k].error}`;
+        const entry = getSourceEntry(k);
+        return `${entry.short_label}: ${st[k].error || 'Timeout'}`;
       });
     const hasLocalFilter = activeUnifiedCategory !== 'all' || activeUnifiedSourceFilter !== 'all';
     const msg = allItems.length > 0 && hasLocalFilter
@@ -3774,6 +4161,7 @@ function renderUnifiedResults(data, q, resetCategory = true) {
           ? `Errore nella ricerca — ${errorDetails.join(' | ')}`
           : 'Nessun risultato trovato nelle fonti attive.');
     resultsEl.innerHTML = html + `<div class="empty-msg">${escHtml(msg)}</div>`;
+    initSearchFilterStripAdaptive(resultsEl);
     return;
   }
 
@@ -3850,7 +4238,10 @@ function renderUnifiedResults(data, q, resetCategory = true) {
   for (const f of items) {
     const key = 'item_' + (idx++);
     currentItemsMap[key] = f;
-    const badges = (f.sources || []).map(renderSourceBadge).join('');
+    const badgeList = (Array.isArray(f.source_entries) && f.source_entries.length > 0)
+      ? f.source_entries
+      : (f.sources || []);
+    const badges = badgeList.map(renderSourceBadge).join('');
     const posterHtml = f.poster_url
       ? `<img class="unified-poster" src="${escHtml(f.poster_url)}" alt="${escHtml(f.titolo_it || '')}" loading="lazy" />`
       : `<div class="search-card-poster-placeholder">Nessuna locandina</div>`;
@@ -3882,6 +4273,7 @@ function renderUnifiedResults(data, q, resetCategory = true) {
   }
   html += `<div class="novita-cards-grid">${cardsHtml}</div>`;
   resultsEl.innerHTML = html;
+  initSearchFilterStripAdaptive(resultsEl);
   syncSearchAvailCheckingNote();
 }
 
@@ -4125,90 +4517,58 @@ async function runSearch(keepScroll = false, opts = {}) {
   const q = applied ? String(applied.query || '').trim() : input.value.trim();
   lastQuery = q;
 
-  if (searchSource === 'tmdb' && !(appSettings.tmdb_api_key || '').trim()) {
-    renderMissingApiKeyPrompt('tmdb');
-    return;
-  }
-  if (searchSource === 'omdb' && !(appSettings.omdb_api_key || '').trim()) {
-    renderMissingApiKeyPrompt('omdb');
+  const selectedIds = getEffectiveSelectedSourceIds(mt);
+  const selectableSpecs = getRegisteredSourcesForMedia(mt, { dropdownOnly: true });
+  const targetSpecs = selectedIds
+    ? selectableSpecs.filter(s => selectedIds.includes(s.id))
+    : selectableSpecs;
+  const availTargetSpecs = targetSpecs.filter(s => getSourceAvailability(s).available);
+
+  if (availTargetSpecs.length === 0) {
+    const missingKeySpec = targetSpecs.find(s => s.requires_api_key && s.settings_key && !String(appSettings[s.settings_key] || '').trim());
+    if (missingKeySpec) {
+      renderMissingApiKeyPrompt(missingKeySpec.id);
+      return;
+    }
+    resultsEl.innerHTML = '<div class="empty-msg">Nessuna fonte disponibile per la ricerca corrente.</div>';
     return;
   }
 
   const advCount = applied ? countDictAdvCriteria(applied, mt) : 0;
-  if (searchSource === 'all' && !q && advCount === 0) {
+  if (!q && advCount === 0) {
     resultsEl.innerHTML = '<div class="empty-msg">Inserisci un titolo, un regista, un attore o una parola, oppure usa «Ricerca avanzata».</div>';
     return;
   }
-  if (searchSource === 'wiki' && !q) {
-    resultsEl.innerHTML = '<div class="empty-msg">Inserisci un titolo o un termine per cercare su Wikipedia.</div>';
-    return;
-  }
-  if (searchSource === 'tmdb' && !q && advCount === 0) {
-    resultsEl.innerHTML = '<div class="empty-msg">Inserisci un titolo, un regista o un attore, oppure usa «Ricerca avanzata» per cercare su TMDB.</div>';
-    return;
-  }
-  if (searchSource === 'omdb' && !q) {
-    resultsEl.innerHTML = '<div class="empty-msg">Inserisci il titolo di un film per cercare su OMDb.</div>';
+  if (!q && availTargetSpecs.every(s => s.supports_discover === false)) {
+    const names = availTargetSpecs.map(s => s.label).join(', ');
+    resultsEl.innerHTML = `<div class="empty-msg">${escHtml(`Le fonti selezionate (${names}) richiedono un testo di ricerca e vengono saltate senza parole chiave.`)}</div>`;
     return;
   }
 
   const params = new URLSearchParams();
+  params.set('media_type', mt);
   if (q) params.set('q', q);
+  if (selectedIds && selectedIds.length > 0) {
+    params.set('sources', selectedIds.join(','));
+  }
 
   if (applied) {
-    const cap = getDictAdvFieldCapability(mt, searchSource);
+    const cap = getDictAdvFieldCapability(mt, selectedIds);
     const setIf = (k, v) => {
       const val = String(v || '').trim();
       if (val) params.set(k, val);
     };
-    const isTv = isTvLikeMediaType(mt);
-
-    if (isTv) {
-      setIf('year_min', applied.yearMin);
-      setIf('year_max', applied.yearMax);
-      if (cap.genreEnabled) setIf('genre', applied.genre);
-      if (cap.paeseEnabled) setIf('country', applied.paese);
-      if (cap.personEnabled) setIf('person', applied.person);
-      if (cap.voteEnabled) setIf('vote_min', applied.voteMin);
-      if (cap.imdbEnabled) setIf('imdb_min', applied.imdbMin);
-    } else if (searchSource === 'all') {
-      setIf('year_min', applied.yearMin);
-      setIf('year_max', applied.yearMax);
-      if (cap.durEnabled) { setIf('dur_min', applied.durMin); setIf('dur_max', applied.durMax); }
-      if (cap.genreEnabled) setIf('genre', applied.genre);
-      if (cap.paeseEnabled) setIf('paese', applied.paese);
-      if (cap.personEnabled) setIf('person', applied.person);
-      if (cap.tecnicaEnabled) setIf('tecnica', applied.tecnica);
-      if (cap.coloreEnabled) setIf('colore', applied.colore);
-      if (cap.starsEnabled) { setIf('stars_min', applied.starsMin); setIf('stars_max', applied.starsMax); }
-      if (cap.voteEnabled) setIf('vote_min', applied.voteMin);
-      if (cap.imdbEnabled) setIf('imdb_min', applied.imdbMin);
-    } else if (searchSource === 'local') {
-      setIf('year_min', applied.yearMin);
-      setIf('year_max', applied.yearMax);
-      setIf('dur_min', applied.durMin);
-      setIf('dur_max', applied.durMax);
-      setIf('paese', applied.paese);
-      setIf('colore', applied.colore);
-      setIf('stars_min', applied.starsMin);
-      setIf('stars_max', applied.starsMax);
-      if (cap.imdbEnabled) setIf('imdb_min', applied.imdbMin);
-    } else if (searchSource === 'tmdb') {
-      setIf('year_min', applied.yearMin);
-      setIf('year_max', applied.yearMax);
-      setIf('dur_min', applied.durMin);
-      setIf('dur_max', applied.durMax);
-      setIf('genre', applied.genre);
-      setIf('country', applied.paese);
-      setIf('person', applied.person);
-      setIf('tecnica', applied.tecnica);
-      setIf('vote_min', applied.voteMin);
-      if (cap.imdbEnabled) setIf('imdb_min', applied.imdbMin);
-    } else if (searchSource === 'omdb') {
-      setIf('year_min', applied.yearMin);
-      setIf('year_max', applied.yearMax);
-      if (cap.imdbEnabled) setIf('imdb_min', applied.imdbMin);
-    }
+    setIf('year_min', applied.yearMin);
+    setIf('year_max', applied.yearMax);
+    if (cap.durEnabled) { setIf('dur_min', applied.durMin); setIf('dur_max', applied.durMax); }
+    if (cap.genreEnabled) setIf('genre', applied.genre);
+    if (cap.paeseEnabled) setIf('paese', applied.paese);
+    if (cap.personEnabled) setIf('person', applied.person);
+    if (cap.tecnicaEnabled) setIf('tecnica', applied.tecnica);
+    if (cap.coloreEnabled) setIf('colore', applied.colore);
+    if (cap.starsEnabled) { setIf('stars_min', applied.starsMin); setIf('stars_max', applied.starsMax); }
+    if (cap.voteEnabled) setIf('vote_min', applied.voteMin);
+    if (cap.imdbEnabled) setIf('imdb_min', applied.imdbMin);
 
     if (q && Array.isArray(applied.fields) && applied.fields.length > 0) {
       params.set('fields', applied.fields.join(','));
@@ -4218,50 +4578,26 @@ async function runSearch(keepScroll = false, opts = {}) {
   heroEl.classList.add('compact');
   clearItemsMapByScope('search');
 
-  if (searchSource === 'all') {
-    resultsEl.innerHTML = '<div class="empty-msg">Ricerca in parallelo su tutte le fonti attive...</div>';
-  } else if (searchSource === 'wiki') {
-    resultsEl.innerHTML = '<div class="empty-msg">Ricerca su Wikipedia in corso...</div>';
-  } else if (searchSource === 'tmdb') {
-    resultsEl.innerHTML = '<div class="empty-msg">Ricerca su TMDB in corso...</div>';
-  } else if (searchSource === 'omdb') {
-    resultsEl.innerHTML = '<div class="empty-msg">Ricerca su OMDb in corso...</div>';
-  } else if (searchSource === 'imdb') {
-    resultsEl.innerHTML = '<div class="empty-msg">Ricerca su IMDb Datasets in corso...</div>';
-  }
+  const loadingLabel = selectedIds && selectedIds.length === 1
+    ? `Ricerca su ${getSourceEntry(selectedIds[0]).label} in corso...`
+    : 'Ricerca in parallelo su tutte le fonti attive...';
+  resultsEl.innerHTML = `<div class="empty-msg">${escHtml(loadingLabel)}</div>`;
 
   try {
-    const isTvLikeSearch = isTvLikeMediaType(mediaType);
-    const endpoint = (isTvLikeSearch || searchSource === 'tmdb')
-      ? `${API_ENDPOINTS.tmdbSearch}?`
-      : (searchSource === 'all'
-        ? `${API_ENDPOINTS.unifiedSearch}?`
-        : (searchSource === 'wiki'
-          ? `${API_ENDPOINTS.wikiSearch}?`
-          : (searchSource === 'omdb'
-            ? `${API_ENDPOINTS.omdbSearch}?`
-            : (searchSource === 'imdb' ? `${API_ENDPOINTS.imdbSearch}?` : `${API_ENDPOINTS.search}?`))));
-    if (isTvLikeSearch) params.set('media_type', mediaType);
+    const endpoint = `${API_ENDPOINTS.unifiedSearch}?`;
     const resp = await fetch(endpoint + params.toString());
     const data = await resp.json();
     if (!resp.ok || data.error) {
-      if (data.missing_key && (searchSource === 'tmdb' || searchSource === 'omdb')) {
-        renderMissingApiKeyPrompt(searchSource, data.error);
-        return;
-      }
       resultsEl.innerHTML = `<div class="error-msg">${escHtml(data.error || 'Errore ricerca')}</div>`;
       return;
     }
 
     lastSearchEndpoint = endpoint;
     lastSearchParamsStr = params.toString();
-    lastSearchSource = searchSource;
+    lastSearchSource = 'all';
 
     lastSearchGroups = [];
-    const unifiedData = (searchSource === 'all' && !isTvLikeSearch)
-      ? data
-      : adaptSingleSourceToUnified(data, (isTvLikeSearch && searchSource === 'all') ? 'tmdb' : searchSource, q);
-    renderUnifiedResults(unifiedData, q);
+    renderUnifiedResults(data, q);
     if (!keepScroll) window.scrollTo({ top: 0, behavior: 'smooth' });
   } catch (err) {
     resultsEl.innerHTML = `<div class="error-msg">Errore locale: ${escHtml(err.message)}</div>`;
@@ -4621,9 +4957,7 @@ window.setMediaType = function(nextType) {
   closeDictAdvModal();
   mediaType = next;
   searchTabState.mediaType = next;
-  if (isTvLikeMediaType(next) && (searchSource === 'local' || searchSource === 'omdb')) {
-    searchSource = 'all';
-  }
+  syncLegacySearchSourceVar(next);
   searchTabState.searchSource = searchSource;
   showActiveResultsPane();
   syncSourceButtonsAndFilters();
@@ -9742,6 +10076,7 @@ startupReadyPromise = (async function initApp() {
     appSettings = { ...appSettings, ...(data.settings || {}) };
     if (typeof data.offline === 'boolean') isOffline = data.offline;
     if (data.omdb_quota) omdbQuotaStatus = { ...omdbQuotaStatus, ...data.omdb_quota };
+    if (data.search_sources) applySearchSourceRegistry(data.search_sources);
     settingsLoadedFromServer = true;
     syncSourceButtonsAndFilters();
     loadFavoritesFromServer();
