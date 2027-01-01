@@ -595,7 +595,7 @@ class TestTmdbSearch(unittest.TestCase):
         self.assertIn("air_date.gte", p0)
         self.assertEqual(p0["air_date.lte"], today_str)
         self.assertEqual(p0["vote_count.gte"], 5)
-        self.assertEqual(p0["without_genres"], "10763,10764,10766,10767")
+        self.assertEqual(p0["without_genres"], "16,10763,10764,10766,10767")
 
     def test_tv_summary_disk_cache_fast_mode_and_detail_isolation(self) -> None:
         from datetime import datetime, timedelta
@@ -780,12 +780,12 @@ class TestTmdbSearch(unittest.TestCase):
             self.assertEqual(seen_params[-1]["primary_release_date.lte"], "1989-12-31")
             self.assertEqual(seen_params[-1]["vote_count.gte"], 250)
 
-            # TV presets + genre localization + all 16 genres exposed (while without_genres stays active by default)
+            # TV presets + genre localization + all non-16 TV genres exposed (without_genres always includes 16)
             r_mini = tmdb_mod.discover_latest_tmdb_movies("k", filters={"media_type": "tv", "preset": "miniseries"})
             self.assertEqual(r_mini["mode"], "preset")
             self.assertEqual(seen_params[-1]["with_type"], 2)
             self.assertEqual(seen_params[-1]["vote_count.gte"], 50)
-            self.assertEqual(seen_params[-1]["without_genres"], "10763,10764,10766,10767")
+            self.assertEqual(seen_params[-1]["without_genres"], "16,10763,10764,10766,10767")
             genre_names = {g["id"]: g["name"] for g in r_mini["genres"]}
             self.assertEqual(genre_names[10759], "Azione e Avventura")
             self.assertEqual(genre_names[10762], "Bambini e Ragazzi")
@@ -795,14 +795,14 @@ class TestTmdbSearch(unittest.TestCase):
                 self.assertIn(tv_fmt, genre_names)
             self.assertIn("Azione e Avventura", r_mini["items"][0]["generi"])
 
-            # Selecting all 4 TV format genres removes without_genres completely
+            # Selecting all 4 TV format genres removes format IDs but ALWAYS keeps 16 in without_genres for TV
             r_all_fmt = tmdb_mod.discover_latest_tmdb_movies(
                 "k",
                 filters={"media_type": "tv", "preset": "latest", "genres": "10763,10764,10766,10767"},
             )
             self.assertTrue(r_all_fmt["ok"])
             self.assertEqual(seen_params[-1]["with_genres"], "10763|10764|10766|10767")
-            self.assertNotIn("without_genres", seen_params[-1])
+            self.assertEqual(seen_params[-1]["without_genres"], "16")
 
             r_tv_classics = tmdb_mod.discover_latest_tmdb_movies("k", filters={"media_type": "tv", "preset": "classics"})
             self.assertEqual(r_tv_classics["mode"], "preset")
@@ -909,18 +909,18 @@ class TestTmdbSearch(unittest.TestCase):
             self.assertNotIn("vote_count.gte", seen_params[-1])
             self.assertNotIn("primary_release_date.lte", seen_params[-1])
 
-            # 2) Intero catalogo (tv): keeps without_genres unless explicitly requested
+            # 2) Intero catalogo (tv): keeps without_genres (including 16) unless format explicitly requested
             r_cat_tv = tmdb_mod.discover_latest_tmdb_movies("k", filters={"media_type": "tv", "preset": "catalog"})
             self.assertTrue(r_cat_tv["ok"])
             self.assertEqual(seen_params[-1]["sort_by"], "popularity.desc")
-            self.assertEqual(seen_params[-1]["without_genres"], "10763,10764,10766,10767")
+            self.assertEqual(seen_params[-1]["without_genres"], "16,10763,10764,10766,10767")
 
             r_cat_tv_req = tmdb_mod.discover_latest_tmdb_movies(
                 "k", filters={"media_type": "tv", "preset": "catalog", "genres": "10764"}
             )
             self.assertTrue(r_cat_tv_req["ok"])
             self.assertEqual(seen_params[-1]["with_genres"], "10764")
-            self.assertEqual(seen_params[-1]["without_genres"], "10763,10766,10767")
+            self.assertEqual(seen_params[-1]["without_genres"], "16,10763,10766,10767")
 
             # 3) AND composition: classics + genre + country keeps preset constraints & default sort
             r_cls_flt = tmdb_mod.discover_latest_tmdb_movies(
@@ -1131,7 +1131,7 @@ class TestTmdbSearch(unittest.TestCase):
             self.assertEqual(p0["air_date.lte"], today_str)
             self.assertEqual(p0["vote_count.gte"], 5)
             self.assertEqual(p0["with_genres"], "35")
-            self.assertEqual(p0["without_genres"], "10763,10764,10766,10767")
+            self.assertEqual(p0["without_genres"], "16,10763,10764,10766,10767")
             self.assertEqual(p0["sort_by"], "popularity.desc")
 
             # 2) Ultime uscite (TV) + explicit TV format (Talk=10767) + past first_air_date year (2021)
@@ -1146,7 +1146,7 @@ class TestTmdbSearch(unittest.TestCase):
             self.assertEqual(p_talk["air_date.lte"], today_str)
             self.assertEqual(p_talk["first_air_date_year"], 2021)
             self.assertEqual(p_talk["with_genres"], "10767")
-            self.assertEqual(p_talk["without_genres"], "10763,10764,10766")
+            self.assertEqual(p_talk["without_genres"], "16,10763,10764,10766")
             self.assertTrue(res_talk["capped"])
             self.assertEqual(res_talk["tmdb_total_results"], 94)
 
@@ -1277,22 +1277,296 @@ class TestTmdbSearch(unittest.TestCase):
             self.assertEqual(seen_params[-1]["sort_by"], "vote_average.desc")
             self.assertEqual(seen_params[-1]["vote_count.gte"], 10)
 
-            # 4) TV advanced with 0 params -> no 30-day air_date window, keeps without_genres
+            # 4) TV advanced with 0 params -> no 30-day air_date window, keeps without_genres including 16
             r_tv0 = tmdb_mod.discover_latest_tmdb_movies(
                 "k", filters={"media_type": "tv", "preset": "advanced"}
             )
             self.assertTrue(r_tv0["ok"])
             self.assertEqual(seen_params[-1]["sort_by"], "first_air_date.desc")
             self.assertNotIn("air_date.gte", seen_params[-1])
-            self.assertEqual(seen_params[-1]["without_genres"], "10763,10764,10766,10767")
+            self.assertEqual(seen_params[-1]["without_genres"], "16,10763,10764,10766,10767")
 
-            # 5) TV advanced with explicit Reality (10764) -> removed from without_genres
+            # 5) TV advanced with explicit Reality (10764) -> removed from without_genres, 16 stays excluded
             r_tv_fmt = tmdb_mod.discover_latest_tmdb_movies(
                 "k", filters={"media_type": "tv", "preset": "advanced", "genres": "10764"}
             )
             self.assertTrue(r_tv_fmt["ok"])
             self.assertEqual(seen_params[-1]["with_genres"], "10764")
-            self.assertEqual(seen_params[-1]["without_genres"], "10763,10766,10767")
+            self.assertEqual(seen_params[-1]["without_genres"], "16,10763,10766,10767")
+
+    def test_media_type_helpers_and_genres_exclude_animation_16(self) -> None:
+        import app.tmdb as tmdb_mod
+
+        self.assertEqual(tmdb_mod.normalize_media_type("movie"), "movie")
+        self.assertEqual(tmdb_mod.normalize_media_type("tv"), "tv")
+        self.assertEqual(tmdb_mod.normalize_media_type("anime"), "anime")
+        self.assertEqual(tmdb_mod.normalize_media_type("unknown"), "movie")
+        self.assertFalse(tmdb_mod.is_tv_like("movie"))
+        self.assertTrue(tmdb_mod.is_tv_like("tv"))
+        self.assertTrue(tmdb_mod.is_tv_like("anime"))
+        self.assertEqual(tmdb_mod.to_tmdb_media_type("movie"), "movie")
+        self.assertEqual(tmdb_mod.to_tmdb_media_type("tv"), "tv")
+        self.assertEqual(tmdb_mod.to_tmdb_media_type("anime"), "tv")
+
+        tmdb_mod._GENRES_CACHE.clear()
+        calls: list[str] = []
+
+        def fake_tmdb(path: str, api_key: str, extra_params: dict | None = None) -> dict:
+            calls.append(path)
+            if path == "/genre/movie/list":
+                return {"genres": [{"id": 16, "name": "Animazione"}, {"id": 18, "name": "Dramma"}]}
+            if path == "/genre/tv/list":
+                return {"genres": [{"id": 16, "name": "Animazione"}, {"id": 35, "name": "Commedia"}, {"id": 10767, "name": "Talk"}]}
+            return {}
+
+        with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb):
+            g_m = tmdb_mod.get_tmdb_genres("k", media_type="movie")
+            g_tv = tmdb_mod.get_tmdb_genres("k", media_type="tv")
+            g_an = tmdb_mod.get_tmdb_genres("k", media_type="anime")
+
+        self.assertEqual([g["id"] for g in g_m], [18])
+        self.assertEqual([g["id"] for g in g_tv], [35, 10767])
+        self.assertEqual([g["id"] for g in g_an], [35, 10767])
+        # tv and anime share the exact same /genre/tv/list cache entry
+        self.assertEqual(calls.count("/genre/tv/list"), 1)
+
+    def test_discover_anime_boolean_or_and_tv_always_excludes_16(self) -> None:
+        import app.tmdb as tmdb_mod
+
+        tmdb_mod._GENRES_CACHE.clear()
+        seen_calls: list[tuple[str, dict]] = []
+
+        def fake_tmdb(path: str, api_key: str, extra_params: dict | None = None) -> dict:
+            if path == "/genre/tv/list":
+                return {"genres": [{"id": 16, "name": "Animazione"}, {"id": 18, "name": "Dramma"}, {"id": 35, "name": "Commedia"}, {"id": 10767, "name": "Talk"}]}
+            if path == "/discover/tv":
+                p = dict(extra_params or {})
+                seen_calls.append((path, p))
+                wg = str(p.get("with_genres") or "")
+                if wg == "16,35":
+                    return {
+                        "total_results": 2,
+                        "total_pages": 1,
+                        "results": [
+                            {"id": 1, "name": "I Simpson", "first_air_date": "1989-12-17", "vote_average": 8.0, "vote_count": 5000, "popularity": 90.0, "genre_ids": [16, 35]},
+                            {"id": 2, "name": "Gintama", "first_air_date": "2006-04-04", "vote_average": 8.6, "vote_count": 1000, "popularity": 60.0, "genre_ids": [16, 35, 18]},
+                        ],
+                    }
+                if wg == "16,18":
+                    return {
+                        "total_results": 2,
+                        "total_pages": 1,
+                        "results": [
+                            {"id": 2, "name": "Gintama", "first_air_date": "2006-04-04", "vote_average": 8.6, "vote_count": 1000, "popularity": 60.0, "genre_ids": [16, 35, 18]},
+                            {"id": 3, "name": "Monster", "first_air_date": "2004-04-07", "vote_average": 8.5, "vote_count": 1200, "popularity": 55.0, "genre_ids": [16, 18]},
+                        ],
+                    }
+                return {
+                    "total_results": 1,
+                    "total_pages": 1,
+                    "results": [
+                        {"id": 10, "name": "Cyberpunk: Edgerunners", "first_air_date": "2022-09-13", "vote_average": 8.5, "vote_count": 1500, "popularity": 80.0, "genre_ids": [16, 18]},
+                    ],
+                }
+            return {}
+
+        with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb):
+            # 1) Anime with 2 narrative genres in OR: NEVER sends broken "16,35|18"
+            r_or = tmdb_mod.discover_latest_tmdb_movies(
+                "k",
+                filters={"media_type": "anime", "preset": "top_rated", "genres": "35,18"},
+            )
+            self.assertTrue(r_or["ok"])
+            self.assertEqual(r_or["media_type"], "anime")
+            self.assertEqual([it["id"] for it in r_or["items"]], [2, 3, 1])
+            self.assertTrue(all(it["media_type"] == "anime" for it in r_or["items"]))
+            or_wgs = [p.get("with_genres") for _, p in seen_calls[-2:]]
+            self.assertCountEqual(or_wgs, ["16,35", "16,18"])
+            self.assertTrue(all("|" not in str(wg) for wg in or_wgs))
+
+            # 2) Anime miniseries uses lowered vote_count.gte=20 and excludes TV formats
+            r_mini = tmdb_mod.discover_latest_tmdb_movies(
+                "k",
+                filters={"media_type": "anime", "preset": "miniseries"},
+            )
+            self.assertTrue(r_mini["ok"])
+            self.assertEqual(seen_calls[-1][1]["with_genres"], "16")
+            self.assertEqual(seen_calls[-1][1]["with_type"], 2)
+            self.assertEqual(seen_calls[-1][1]["vote_count.gte"], 20)
+            self.assertEqual(seen_calls[-1][1]["without_genres"], "10763,10764,10766,10767")
+
+            # 3) Serie TV selecting Talk (10767) still keeps 16 in without_genres
+            r_tv_talk = tmdb_mod.discover_latest_tmdb_movies(
+                "k",
+                filters={"media_type": "tv", "preset": "catalog", "genres": "10767"},
+            )
+            self.assertTrue(r_tv_talk["ok"])
+            self.assertEqual(seen_calls[-1][1]["with_genres"], "10767")
+            self.assertEqual(seen_calls[-1][1]["without_genres"], "16,10763,10764,10766")
+
+    def test_discover_and_search_movie_tecnica_filter(self) -> None:
+        import app.tmdb as tmdb_mod
+
+        tmdb_mod._GENRES_CACHE.clear()
+        seen_params: list[dict] = []
+
+        def fake_tmdb(path: str, api_key: str, extra_params: dict | None = None) -> dict:
+            if path == "/genre/movie/list":
+                return {"genres": [{"id": 16, "name": "Animazione"}, {"id": 18, "name": "Dramma"}, {"id": 35, "name": "Commedia"}]}
+            if path == "/discover/movie":
+                p = dict(extra_params or {})
+                seen_params.append(p)
+                return {
+                    "total_results": 1,
+                    "total_pages": 1,
+                    "results": [
+                        {"id": 129, "title": "La città incantata", "release_date": "2001-07-20", "vote_average": 8.5, "vote_count": 15000, "genre_ids": [16, 18]},
+                    ],
+                }
+            if path == "/search/movie":
+                return {
+                    "total_results": 2,
+                    "total_pages": 1,
+                    "results": [
+                        {"id": 129, "title": "Spirited Away", "release_date": "2001-07-20", "vote_average": 8.5, "vote_count": 15000, "genre_ids": [16, 14]},
+                        {"id": 550, "title": "Fight Club", "release_date": "1999-10-15", "vote_average": 8.4, "vote_count": 20000, "genre_ids": [18]},
+                    ],
+                }
+            if path == "/search/person":
+                return {"results": []}
+            if path == "/movie/129":
+                return {"id": 129, "title": "La città incantata", "original_title": "Sen to Chihiro", "release_date": "2001-07-20", "genres": [{"id": 16, "name": "Animazione"}], "credits": {"cast": [], "crew": []}}
+            if path == "/movie/550":
+                return {"id": 550, "title": "Fight Club", "original_title": "Fight Club", "release_date": "1999-10-15", "genres": [{"id": 18, "name": "Dramma"}], "credits": {"cast": [], "crew": []}}
+            return {}
+
+        with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb):
+            # Discover movie tecnica='live' -> without_genres=16
+            r_live = tmdb_mod.discover_latest_tmdb_movies("k", filters={"media_type": "movie", "preset": "advanced", "tecnica": "live"})
+            self.assertTrue(r_live["ok"])
+            self.assertEqual(seen_params[-1]["without_genres"], "16")
+
+            # Discover movie tecnica='animation' + 2 genres -> parallel 16,18 and 16,35
+            r_anim = tmdb_mod.discover_latest_tmdb_movies("k", filters={"media_type": "movie", "preset": "advanced", "tecnica": "animation", "genres": "18,35"})
+            self.assertTrue(r_anim["ok"])
+            self.assertCountEqual([p.get("with_genres") for p in seen_params[-2:]], ["16,18", "16,35"])
+
+            # search_tmdb with tecnica='animation' vs 'live'
+            s_anim = tmdb_mod.search_tmdb("test", "k", filters={"tecnica": "animation"})
+            self.assertEqual([it["id"] for it in s_anim["groups"][0]["items"]], [129])
+            s_live = tmdb_mod.search_tmdb("test", "k", filters={"tecnica": "live"})
+            self.assertEqual([it["id"] for it in s_live["groups"][0]["items"]], [550])
+
+    def test_post_fetch_genre_16_filtering_and_compensatory_pagination(self) -> None:
+        import app.tmdb as tmdb_mod
+
+        tmdb_mod._GENRES_CACHE.clear()
+        search_pages_called: list[int] = []
+        paths_called: list[str] = []
+
+        def fake_tmdb(path: str, api_key: str, extra_params: dict | None = None) -> dict:
+            paths_called.append(path)
+            pg = int((extra_params or {}).get("page") or 1)
+            if path == "/genre/tv/list":
+                return {"genres": [{"id": 16, "name": "Animazione"}, {"id": 35, "name": "Commedia"}, {"id": 18, "name": "Dramma"}]}
+            if path == "/search/tv":
+                search_pages_called.append(pg)
+                if pg == 1:
+                    return {
+                        "total_pages": 2,
+                        "results": [
+                            {"id": 456, "name": "I Simpson", "original_name": "The Simpsons", "first_air_date": "1989-12-17", "genre_ids": [16, 35], "popularity": 95.0},
+                            {"id": 901, "name": "No Genre Show", "original_name": "No Genre Show", "first_air_date": "2010-01-01", "popularity": 10.0},
+                        ],
+                    }
+                return {
+                    "total_pages": 2,
+                    "results": [
+                        {"id": 777, "name": "Simpson Live Documentary", "original_name": "Simpson Live", "first_air_date": "2016-06-11", "genre_ids": [99], "popularity": 40.0},
+                    ],
+                }
+            if path == "/search/person":
+                return {"results": [{"id": 50, "name": "Matt Groening", "known_for_department": "Creator", "known_for": [{"media_type": "tv", "name": "The Simpsons"}]}]}
+            if path == "/person/50/tv_credits":
+                return {
+                    "crew": [
+                        {"id": 456, "job": "Creator", "name": "I Simpson", "first_air_date": "1989-12-17", "genre_ids": [16, 35], "popularity": 95.0},
+                        {"id": 888, "job": "Creator", "name": "Live Action Sitcom", "first_air_date": "2020-01-01", "genre_ids": [35], "popularity": 50.0},
+                    ],
+                    "cast": [],
+                }
+            if path == "/tv/456/recommendations":
+                return {
+                    "total_pages": 1,
+                    "results": [
+                        {"id": 615, "name": "Futurama", "first_air_date": "1999-03-28", "genre_ids": [16, 35], "vote_average": 8.4, "vote_count": 3000},
+                        {"id": 1396, "name": "Breaking Bad", "first_air_date": "2008-01-20", "genre_ids": [18], "vote_average": 8.9, "vote_count": 10000},
+                        {"id": 999, "name": "Missing Genres Show", "first_air_date": "2015-01-01", "vote_average": 7.0, "vote_count": 50},
+                    ],
+                }
+            if path == "/tv/456/similar":
+                return {"total_pages": 1, "results": []}
+            if path == "/tv/456":
+                return {"id": 456, "name": "I Simpson", "original_name": "The Simpsons", "first_air_date": "1989-12-17", "genres": [{"id": 16, "name": "Animazione"}], "credits": {"cast": [], "crew": []}, "created_by": []}
+            if path == "/tv/777":
+                return {"id": 777, "name": "Simpson Live Documentary", "original_name": "Simpson Live", "first_air_date": "2016-06-11", "genres": [{"id": 99, "name": "Documentario"}], "credits": {"cast": [], "crew": []}, "created_by": []}
+            if path == "/tv/888":
+                return {"id": 888, "name": "Live Action Sitcom", "original_name": "Live Action Sitcom", "first_air_date": "2020-01-01", "genres": [{"id": 35, "name": "Commedia"}], "credits": {"cast": [], "crew": []}, "created_by": []}
+            if path == "/tv/901":
+                return {"id": 901, "name": "No Genre Show", "original_name": "No Genre Show", "first_air_date": "2010-01-01", "genres": [], "credits": {"cast": [], "crew": []}, "created_by": []}
+            return {}
+
+        with patch("app.tmdb._tmdb_get", side_effect=fake_tmdb):
+            # 1) Suggest 'Simpson' in Anime vs Serie TV (with compensatory page 2)
+            sug_an = tmdb_mod.suggest_tmdb_titles("Simpson", "k", media_type="anime", limit=5)
+            self.assertEqual([it["id"] for it in sug_an["items"]], [456])
+            self.assertEqual(sug_an["items"][0]["media_type"], "anime")
+            self.assertIn(2, search_pages_called)  # compensatory pagination triggered
+
+            sug_tv = tmdb_mod.suggest_tmdb_titles("Simpson", "k", media_type="tv", limit=5)
+            self.assertNotIn(456, [it["id"] for it in sug_tv["items"]])
+            self.assertIn(777, [it["id"] for it in sug_tv["items"]])
+
+            # 2) Discover search filters both /search/tv and /person/{id}/tv_credits
+            ds_an = tmdb_mod.search_tmdb_for_discover("Simpson", "k", media_type="anime")
+            self.assertEqual([it["id"] for it in ds_an["items"]], [456])
+            self.assertEqual(ds_an["items"][0]["media_type"], "anime")
+
+            ds_tv = tmdb_mod.search_tmdb_for_discover("Simpson", "k", media_type="tv")
+            ds_tv_ids = [it["id"] for it in ds_tv["items"]]
+            self.assertNotIn(456, ds_tv_ids)
+            self.assertIn(888, ds_tv_ids)
+
+            # 3) Recommendations filter genre 16 & handle missing genre_ids (fail-closed anime, fail-open tv)
+            rec_an = tmdb_mod.get_tmdb_recommendations(456, "k", media_type="anime", limit=6)
+            self.assertEqual([it["id"] for it in rec_an], [615])
+            self.assertEqual(rec_an[0]["media_type"], "anime")
+
+            rec_tv = tmdb_mod.get_tmdb_recommendations_for_discover(456, "k", media_type="tv", limit=20)
+            self.assertEqual([it["id"] for it in rec_tv["items"]], [1396, 999])
+
+            # 4) search_tmdb_tv with media_type='anime' returns label 'Anime' and only genre 16
+            stv_an = tmdb_mod.search_tmdb_tv("Simpson", "k", filters={"media_type": "anime"})
+            self.assertEqual(stv_an["media_type"], "anime")
+            self.assertEqual(stv_an["groups"][0]["label"], "Anime")
+            self.assertEqual([it["id"] for it in stv_an["groups"][0]["items"]], [456])
+
+            # 5) find_tmdb_id_for_title maps 'anime' -> '/search/tv'
+            found_id = tmdb_mod.find_tmdb_id_for_title("I Simpson", year=1989, media_type="anime", api_key="k")
+            self.assertEqual(found_id, 456)
+
+        # 6) get_tmdb_watch_providers_it maps 'anime' -> '/tv/{id}/watch/providers'
+        wp_urls: list[str] = []
+
+        def fake_wp_http(url: str, timeout: float = 6.0) -> dict:
+            wp_urls.append(url)
+            return {"results": {"IT": {"flatrate": [{"provider_id": 8, "provider_name": "Netflix"}]}}}
+
+        with patch("app.tmdb._http_get_json", side_effect=fake_wp_http):
+            wp = tmdb_mod.get_tmdb_watch_providers_it(456, media_type="anime", api_key="k")
+        self.assertTrue(wp["ok"])
+        self.assertEqual(wp["media_type"], "anime")
+        self.assertTrue(any("/tv/456/watch/providers" in u for u in wp_urls))
 
 
 if __name__ == "__main__":

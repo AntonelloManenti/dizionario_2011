@@ -63,6 +63,8 @@ from app.tmdb import (
     get_tmdb_genres,
     get_tmdb_movie_detail,
     get_tmdb_recommendations,
+    is_tv_like,
+    normalize_media_type,
     get_tmdb_recommendations_for_discover,
     get_tmdb_tv_detail,
     get_tmdb_watch_providers_catalog,
@@ -346,11 +348,12 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
             if path == "/api/tmdb/novita":
                 qs = urllib.parse.parse_qs(parsed.query)
                 flat = {k: v[0] for k, v in qs.items() if v}
+                mtype = normalize_media_type(flat.get("media_type"))
                 settings = load_settings(ctx.settings_path)
                 res = discover_latest_tmdb_movies(settings.get("tmdb_api_key", ""), filters=flat)
                 if res.get("items"):
-                    if str(flat.get("media_type") or "movie").strip().lower() == "tv":
-                        res["items"] = [normalize_tv_record(it, source="tmdb") for it in res["items"]]
+                    if is_tv_like(mtype):
+                        res["items"] = [normalize_tv_record(it, source="tmdb", media_type=mtype) for it in res["items"]]
                     res["items"] = enrich_films_with_imdb(res["items"])
                 status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
                 self._send_json(res, status)
@@ -360,13 +363,13 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 qs = urllib.parse.parse_qs(parsed.query)
                 flat = {k: v[0] for k, v in qs.items() if v}
                 q = flat.get("q", "")
-                mtype = str(flat.get("media_type") or "movie").strip().lower()
+                mtype = normalize_media_type(flat.get("media_type"))
                 imdb_min_raw = flat.get("imdb_min", "").strip()
                 imdb_min = float(imdb_min_raw) if imdb_min_raw else None
                 settings = load_settings(ctx.settings_path)
                 fn = (
                     (lambda: search_tv_sources(q, settings.get("tmdb_api_key", ""), filters=flat))
-                    if mtype == "tv"
+                    if is_tv_like(mtype)
                     else (lambda: search_tmdb(q, settings.get("tmdb_api_key", ""), filters=flat))
                 )
                 res, web_items, web_st = _run_with_parallel_web(fn, q, settings)
@@ -480,9 +483,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
             if path == "/api/tmdb/suggest":
                 qs = urllib.parse.parse_qs(parsed.query)
                 q = (qs.get("q") or [""])[0]
-                mtype = str((qs.get("media_type") or ["movie"])[0]).strip().lower()
-                if mtype not in ("movie", "tv"):
-                    mtype = "movie"
+                mtype = normalize_media_type((qs.get("media_type") or ["movie"])[0])
                 include_people = str((qs.get("include_people") or [""])[0]).strip().lower() in ("1", "true", "yes")
                 raw_limit = (qs.get("limit") or ["5" if include_people else "8"])[0]
                 try:
@@ -504,9 +505,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
             if path == "/api/tmdb/discover-search":
                 qs = urllib.parse.parse_qs(parsed.query)
                 q = (qs.get("q") or [""])[0]
-                mtype = str((qs.get("media_type") or ["movie"])[0]).strip().lower()
-                if mtype not in ("movie", "tv"):
-                    mtype = "movie"
+                mtype = normalize_media_type((qs.get("media_type") or ["movie"])[0])
                 raw_pid = (qs.get("person_id") or [""])[0].strip()
                 pid_val = int(raw_pid) if raw_pid.isdigit() else None
                 raw_limit = (qs.get("limit") or ["30"])[0]
@@ -523,8 +522,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     limit=limit_val,
                 )
                 if res.get("items"):
-                    if mtype == "tv":
-                        res["items"] = [normalize_tv_record(it, source="tmdb") for it in res["items"]]
+                    if is_tv_like(mtype):
+                        res["items"] = [normalize_tv_record(it, source="tmdb", media_type=mtype) for it in res["items"]]
                     res["items"] = enrich_films_with_imdb(res["items"])
                 status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
                 self._send_json(res, status)
@@ -533,9 +532,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
             if path == "/api/tmdb/recommendations":
                 qs = urllib.parse.parse_qs(parsed.query)
                 raw_id = (qs.get("id") or [""])[0]
-                mtype = str((qs.get("media_type") or ["movie"])[0]).strip().lower()
-                if mtype not in ("movie", "tv"):
-                    mtype = "movie"
+                mtype = normalize_media_type((qs.get("media_type") or ["movie"])[0])
                 mode = str((qs.get("mode") or [""])[0]).strip().lower()
                 if not raw_id.isdigit():
                     self._send_json({"ok": False, "items": [], "error": "ID TMDB non valido."}, 400)
@@ -555,8 +552,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                             limit=limit_val,
                         )
                         if res.get("items"):
-                            if mtype == "tv":
-                                res["items"] = [normalize_tv_record(it, source="tmdb") for it in res["items"]]
+                            if is_tv_like(mtype):
+                                res["items"] = [normalize_tv_record(it, source="tmdb", media_type=mtype) for it in res["items"]]
                             res["items"] = enrich_films_with_imdb(res["items"])
                         status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
                         self._send_json(res, status)
@@ -635,7 +632,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/dictionary/same-creator":
                 qs = urllib.parse.parse_qs(parsed.query)
-                mtype = str((qs.get("media_type") or ["movie"])[0]).strip().lower()
+                mtype = normalize_media_type((qs.get("media_type") or ["movie"])[0])
                 raw_names = (qs.get("names") or [""])[0]
                 raw_pids = (qs.get("person_ids") or [""])[0]
                 ex_tmdb = (qs.get("exclude_tmdb_id") or [""])[0].strip()

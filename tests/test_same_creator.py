@@ -132,6 +132,50 @@ class TestSameCreatorWorks(unittest.TestCase):
         self.assertEqual([it["titolo_it"] for it in items], ["Better Call Saul"])
         self.assertEqual(items[0]["tmdb_id"], 60059)
 
+    def test_same_creator_anime_uses_tv_branch_and_filters_genre_16(self) -> None:
+        from app.unified_search import get_same_creator_works
+
+        with tmdb_mod._CREATOR_WORKS_CACHE_LOCK:
+            tmdb_mod._CREATOR_WORKS_CACHE.clear()
+
+        def fake_tmdb_get(path: str, api_key: str, extra_params=None):
+            if path == "/person/50/tv_credits":
+                return {
+                    "crew": [
+                        {"id": 456, "job": "Creator", "department": "Creator", "name": "I Simpson", "first_air_date": "1989-12-17", "vote_average": 8.0, "vote_count": 5000, "genre_ids": [16, 35]},
+                        {"id": 615, "job": "Creator", "department": "Creator", "name": "Futurama", "first_air_date": "1999-03-28", "vote_average": 8.4, "vote_count": 3000, "genre_ids": [16, 35]},
+                        {"id": 900, "job": "Creator", "department": "Creator", "name": "Live Action Show", "first_air_date": "2018-01-01", "vote_average": 7.5, "vote_count": 800, "genre_ids": [35]},
+                    ],
+                    "cast": [],
+                }
+            return {}
+
+        with patch.object(tmdb_mod, "_tmdb_get", side_effect=fake_tmdb_get), \
+             patch("app.unified_search.is_network_online", return_value=True), \
+             patch("app.unified_search.find_films_by_directors", side_effect=AssertionError("Must not query Mereghetti DB for anime")):
+            res_an = get_same_creator_works(
+                Path("unused.db"),
+                "anime",
+                "test-key",
+                names=["Matt Groening"],
+                person_ids=[50],
+                exclude_tmdb_id=456,
+            )
+            res_tv = get_same_creator_works(
+                Path("unused.db"),
+                "tv",
+                "test-key",
+                names=["Matt Groening"],
+                person_ids=[50],
+                exclude_tmdb_id=456,
+            )
+
+        self.assertEqual(res_an["media_type"], "anime")
+        self.assertEqual([it["tmdb_id"] for it in res_an["items"]], [615])
+        self.assertEqual(res_an["items"][0]["media_type"], "anime")
+        self.assertEqual(res_tv["media_type"], "tv")
+        self.assertEqual([it["tmdb_id"] for it in res_tv["items"]], [900])
+
 
 if __name__ == "__main__":
     unittest.main()

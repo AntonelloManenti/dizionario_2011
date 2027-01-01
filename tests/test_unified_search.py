@@ -391,6 +391,54 @@ class TestUnifiedSearchMatching(unittest.TestCase):
         finally:
             reset_network_cache_for_tests(online=None)
 
+    def test_search_all_sources_with_tecnica_filters_local_only_items(self) -> None:
+        from pathlib import Path
+        from unittest.mock import patch
+        from app.unified_search import reset_network_cache_for_tests, search_all_sources
+
+        reset_network_cache_for_tests(online=True)
+        try:
+            local_groups = [
+                {
+                    "field": "titolo_it",
+                    "items": [
+                        {"id": 1, "titolo_it": "La città incantata", "titolo_orig": "Sen to Chihiro", "anno": 2001, "regista": "Hayao Miyazaki", "stelle": 4.0},
+                        {"id": 2, "titolo_it": "Solo Mereghetti Live", "titolo_orig": "Solo Mereghetti Live", "anno": 1970, "regista": "Regista X", "stelle": 3.0},
+                    ],
+                }
+            ]
+            tmdb_res = {
+                "groups": [
+                    {
+                        "field": "titolo_it",
+                        "items": [
+                            {"id": 129, "source": "tmdb", "titolo_it": "La città incantata", "titolo_orig": "Sen to Chihiro", "anno": 2001, "regista": "Hayao Miyazaki", "genre_ids": [16, 14]},
+                        ],
+                    }
+                ]
+            }
+            seen_tmdb_filters: list[dict] = []
+
+            def fake_tmdb(q: str, key: str, filters: dict | None = None):
+                seen_tmdb_filters.append(dict(filters or {}))
+                return tmdb_res
+
+            with patch("app.unified_search.search_films", return_value=local_groups), \
+                 patch("app.unified_search.search_tmdb", side_effect=fake_tmdb), \
+                 patch("app.unified_search.search_wikipedia_entries", return_value={"items": []}):
+                res = search_all_sources(
+                    Path("dummy.db"),
+                    "città",
+                    {"tecnica": "animation"},
+                    {"tmdb_api_key": "k1", "omdb_api_key": ""},
+                )
+            self.assertEqual(seen_tmdb_filters[-1].get("tecnica"), "animation")
+            self.assertEqual([it["titolo_it"] for it in res["items"]], ["La città incantata"])
+            self.assertIn("local", res["items"][0]["sources"])
+            self.assertIn("note", res["sources_status"]["local"])
+        finally:
+            reset_network_cache_for_tests(online=None)
+
 
 if __name__ == "__main__":
     unittest.main()

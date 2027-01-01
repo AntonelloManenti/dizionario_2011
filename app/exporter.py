@@ -162,7 +162,7 @@ def _extract_film_record(film: dict[str, Any], categoria: str = "") -> dict[str,
         r_parts = []
         for r in film["ratings"]:
             lbl = str(r.get("label") or r.get("source") or "").strip()
-            disp = str(r.get("display") or "").strip()
+            disp = str(r.get("display") or r.get("value") or "").strip()
             if disp:
                 r_parts.append(f"[{lbl}] {disp}" if lbl else disp)
         if r_parts:

@@ -18,7 +18,14 @@ import urllib.parse
 
 from app.db import find_films_by_directors, parse_director_names, search_films
 from app.omdb import get_omdb_quota_status, is_omdb_rate_limited, search_omdb
-from app.tmdb import get_tmdb_creator_tv_shows, get_tmdb_director_movies, search_tmdb
+from app.tmdb import (
+    get_tmdb_creator_tv_shows,
+    get_tmdb_director_movies,
+    is_tv_like,
+    normalize_media_type,
+    normalize_tecnica,
+    search_tmdb,
+)
 from app.wiki import USER_AGENT, _http_get_json, search_web_for_ai
 
 logger = logging.getLogger(__name__)
@@ -927,6 +934,9 @@ def search_all_sources(
     omdb_key = str(cfg.get("omdb_api_key") or "").strip()
     web_enabled = bool(cfg.get("allow_ai_web_search"))
 
+    tecnica = normalize_tecnica(flt.get("tecnica"))
+    has_tecnica = tecnica != "all"
+
     local_only_filters = any(
         str(flt.get(k) or "").strip()
         for k in ("stars_min", "stars_max", "colore")
@@ -936,7 +946,7 @@ def search_all_sources(
         for k in ("genre", "vote_min", "person")
     )
 
-    if not q and not any(
+    if not q and not has_tecnica and not any(
         str(flt.get(k) or "").strip()
         for k in ("stars_min", "stars_max", "year_min", "year_max", "dur_min", "dur_max", "colore", "paese", "genre", "vote_min", "person", "imdb_min")
     ):
@@ -965,6 +975,8 @@ def search_all_sources(
         v = str(flt.get(k) or "").strip()
         if v:
             tmdb_params[k] = v
+    if has_tecnica:
+        tmdb_params["tecnica"] = tecnica
     if str(flt.get("paese") or "").strip():
         tmdb_params["country"] = str(flt["paese"]).strip()
 
@@ -992,7 +1004,7 @@ def search_all_sources(
             return [], {"active": False, "reason": "offline", "offline": True, "count": 0}
         if local_only_filters and not tmdb_only_filters:
             return [], {"active": False, "reason": "filter_incompatible", "count": 0}
-        if not q and not any(tmdb_params.get(k) for k in ("year_min", "year_max", "dur_min", "dur_max", "genre", "vote_min", "person", "country")):
+        if not q and not has_tecnica and not any(tmdb_params.get(k) for k in ("year_min", "year_max", "dur_min", "dur_max", "genre", "vote_min", "person", "country")):
             return [], {"active": True, "count": 0}
         ckey = ("tmdb", q.lower(), tuple(sorted(tmdb_params.items())))
         hit, cached = _cache_get(ckey)
@@ -1024,7 +1036,7 @@ def search_all_sources(
             }
         if not online:
             return [], {"active": False, "reason": "offline", "offline": True, "count": 0}
-        if local_only_filters or tmdb_only_filters or any(str(flt.get(k) or "").strip() for k in ("dur_min", "dur_max", "paese")):
+        if local_only_filters or tmdb_only_filters or has_tecnica or any(str(flt.get(k) or "").strip() for k in ("dur_min", "dur_max", "paese")):
             return [], {"active": False, "reason": "filter_incompatible", "count": 0, "quota": get_omdb_quota_status()}
         if not q:
             return [], {"active": True, "count": 0, "quota": get_omdb_quota_status()}
@@ -1124,6 +1136,16 @@ def search_all_sources(
         pool.shutdown(wait=False, cancel_futures=True)
 
     unified_items = unify_results(q, local_items, tmdb_items, omdb_items, wiki_items, web_items=web_items)
+    if has_tecnica:
+        # Local Mereghetti DB is read-only and has no TMDB genre 16 metadata:
+        # keep local films only when enriched/matched with TMDB (which already applied tecnica).
+        unified_items = [c for c in unified_items if "tmdb" in (c.get("sources") or [])]
+        if isinstance(local_st, dict) and local_st.get("active"):
+            local_st = {
+                **local_st,
+                "count": sum(1 for c in unified_items if "local" in (c.get("sources") or [])),
+                "note": "Filtrato solo sui titoli con metadati TMDB per tecnica",
+            }
     category_counts: dict[str, int] = {cat: 0 for cat in _MATCH_CATEGORY_ORDER}
     for card in unified_items:
         for cat in (card.get("match_categories") or []):
@@ -1194,8 +1216,8 @@ def get_same_creator_works(
     exclude_title: str = "",
     exclude_year: int | None = None,
 ) -> dict[str, Any]:
-    """Return deduplicated filmography of the same director(s) (movie) or creator(s) (tv)."""
-    mtype = "tv" if str(media_type or "movie").strip().lower() == "tv" else "movie"
+    """Return deduplicated filmography of the same director(s) (movie) or creator(s) (tv/anime)."""
+    mtype = normalize_media_type(media_type)
     clean_names: list[str] = []
     for raw in (names or []):
         for p in parse_director_names(raw):
@@ -1213,10 +1235,10 @@ def get_same_creator_works(
     ex_title_norm = normalize_title(exclude_title)
     ex_year_int = _extract_year_int(exclude_year)
 
-    if mtype == "tv":
+    if is_tv_like(mtype):
         if not clean_pids or not (api_key or "").strip() or not is_network_online():
-            return {"ok": True, "media_type": "tv", "heading_names": clean_names, "total": 0, "items": []}
-        tv_items = get_tmdb_creator_tv_shows(clean_pids, api_key, exclude_tv_id=exclude_tmdb_id)
+            return {"ok": True, "media_type": mtype, "heading_names": clean_names, "total": 0, "items": []}
+        tv_items = get_tmdb_creator_tv_shows(clean_pids, api_key, exclude_tv_id=exclude_tmdb_id, media_type=mtype)
         filtered = [
             it for it in tv_items
             if not _is_same_work(
@@ -1237,7 +1259,7 @@ def get_same_creator_works(
         )
         return {
             "ok": True,
-            "media_type": "tv",
+            "media_type": mtype,
             "heading_names": clean_names,
             "total": len(filtered),
             "items": filtered,

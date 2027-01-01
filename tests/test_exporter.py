@@ -70,6 +70,39 @@ class TestExporter(unittest.TestCase):
             self.assertTrue(fname.endswith(f".{fmt}"))
             self.assertTrue(raw.startswith(magic))
 
+    def test_export_anime_list_and_single_preserves_tmdb_rating(self) -> None:
+        from app.exporter import _extract_film_record
+
+        anime_card = {
+            "id": 31910,
+            "media_type": "anime",
+            "source": "unified",
+            "sources": ["tmdb"],
+            "source_labels": ["TMDB"],
+            "titolo_it": "Cowboy Bebop",
+            "titolo_orig": "カウボーイビバップ",
+            "anno": 1998,
+            "paese": "JP",
+            "regista": "Shinichiro Watanabe",
+            "cast": "Koichi Yamadera",
+            "recensione": "Cacciatori di taglie nello spazio.",
+            "ratings": [{"source": "tmdb", "label": "TMDB", "value": "8.6/10", "votes": 2000}],
+            "reviews": [{"source": "tmdb", "label": "Sinossi TMDB", "text": "Cacciatori di taglie nello spazio."}],
+        }
+        rec = _extract_film_record(anime_card, categoria="Anime")
+        self.assertIn("8.6/10", rec["voto"])
+        for fmt, magic in (("xlsx", b"PK"), ("pdf", b"%PDF"), ("docx", b"PK")):
+            raw_s, _, _ = generate_export_bytes(fmt, "single", film=anime_card)
+            self.assertTrue(raw_s.startswith(magic))
+            raw_l, _, _ = generate_export_bytes(
+                fmt,
+                "list",
+                query="Cowboy",
+                groups=[{"label": "Anime", "color": "#1d4ed8", "total_count": 1, "items": [anime_card]}],
+                source="tmdb",
+            )
+            self.assertTrue(raw_l.startswith(magic))
+
 
 if __name__ == "__main__":
     unittest.main()

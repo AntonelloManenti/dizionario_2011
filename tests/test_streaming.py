@@ -997,6 +997,46 @@ class TestStreaming(unittest.TestCase):
         self.assertEqual([p["provider_id"] for p in cat["it_providers"]], [8, 109])
         self.assertEqual([p["provider_id"] for p in cat["foreign_providers"]], [15])
 
+    def test_streaming_preserves_anime_media_type_and_maps_tmdb_to_tv(self) -> None:
+        from app.streaming import check_enabled_services_for_title
+
+        seen_tmdb_urls: list[str] = []
+
+        def fake_http_json(url: str, timeout: float = 6.0):
+            seen_tmdb_urls.append(url)
+            if "/tv/456/watch/providers" in url:
+                return {"results": {"IT": {"flatrate": [{"provider_id": 283, "provider_name": "Crunchyroll"}]}}}
+            return {"results": []}
+
+        with patch("app.tmdb._http_get_json", side_effect=fake_http_json):
+            res = check_enabled_services_for_title(
+                "I Simpson",
+                media_type="anime",
+                tmdb_id=456,
+                raiplay_enabled=False,
+                paid_subscriptions={"crunchyroll": True},
+                archive_enabled=False,
+                arte_enabled=False,
+                api_key="fake-key",
+            )
+        self.assertTrue(res["ok"])
+        self.assertTrue(any("/tv/456/watch/providers" in u for u in seen_tmdb_urls))
+        self.assertEqual([b["key"] for b in res["available"]], ["crunchyroll"])
+
+        # resolve_live_streaming_search accepts media_type='anime' and uses default free list as provisional fallback
+        channels = {"altadefinizione01": "https://ad01.example/"}
+        with patch("app.streaming._http_get_html_probe", return_value=(True, 200, "https://ad01.example/", "<html><title>Altadefinizione</title><body>Film e serie</body></html>")), \
+             patch("app.streaming._fetch_stream4me_channels_live", return_value=channels):
+            free_res = resolve_live_streaming_search(
+                "Naruto",
+                media_type="anime",
+                domain_order=["altadefinizione01"],
+                enabled_domains={"altadefinizione01": True},
+                raiplay_enabled=False,
+            )
+        self.assertTrue(free_res["ok"])
+        self.assertEqual(free_res["source_id"], "altadefinizione01")
+
 
 if __name__ == "__main__":
     unittest.main()
