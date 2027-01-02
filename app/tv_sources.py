@@ -6,7 +6,8 @@ import re
 import unicodedata
 from typing import Any
 
-from app.tmdb import search_tmdb_tv
+from app.source_registry import get_source_entry, get_source_label, list_sources
+from app.tmdb import is_tv_like, normalize_media_type, search_tmdb_tv
 
 
 def _norm_tv_title(raw: str | None) -> str:
@@ -19,21 +20,32 @@ def _norm_tv_title(raw: str | None) -> str:
     return re.sub(r"\s+", " ", txt).strip()
 
 
-def list_tv_sources() -> list[dict[str, Any]]:
-    """Return registered TV sources (ready for adding a future local TV dictionary)."""
-    return [
-        {
-            "id": "tmdb",
-            "label": "TMDB",
-            "kind": "remote",
-            "enabled": True,
-        }
-    ]
+def list_tv_sources(media_type: str = "tv") -> list[dict[str, Any]]:
+    """Return registered TV/Anime sources backed by the central Source Registry."""
+    mtype = normalize_media_type(media_type, default="tv")
+    resolved = mtype if is_tv_like(mtype) else "tv"
+    out: list[dict[str, Any]] = []
+    for spec in list_sources(media_type=resolved):
+        out.append({
+            "id": spec.id,
+            "label": spec.label,
+            "short_label": spec.short_label,
+            "category": spec.category,
+            "kind": "local" if spec.role == "editorial_local" else "remote",
+            "enabled": spec.enabled_by_default,
+        })
+    return out
 
 
-def normalize_tv_record(raw: dict[str, Any], source: str = "tmdb") -> dict[str, Any]:
-    """Normalize a TV series record into the shared multi-source schema + UI compatibility keys."""
+def normalize_tv_record(
+    raw: dict[str, Any],
+    source: str = "tmdb",
+    media_type: str | None = None,
+) -> dict[str, Any]:
+    """Normalize a TV/Anime series record into the shared multi-source schema + UI compatibility keys."""
     src = str(source or raw.get("fonte") or raw.get("source") or "tmdb").strip().lower()
+    raw_mtype = normalize_media_type(media_type or raw.get("media_type") or "tv", default="tv")
+    resolved_mtype = raw_mtype if is_tv_like(raw_mtype) else "tv"
     titolo_it = str(raw.get("titolo_it") or raw.get("name") or raw.get("titolo_orig") or "(Senza titolo)")
     titolo_orig = str(raw.get("titolo_orig") or raw.get("original_name") or "")
     anno = raw.get("anno")
@@ -51,6 +63,15 @@ def normalize_tv_record(raw: dict[str, Any], source: str = "tmdb") -> dict[str, 
     tmdb_url = str(raw.get("tmdb_url") or "")
 
     sources = list(dict.fromkeys([*(raw.get("sources") or []), src]))
+    source_entries = [get_source_entry(s) for s in sources]
+    source_labels = [get_source_label(s, short=True) for s in sources]
+    external_ids: dict[str, str] = dict(raw.get("external_ids") or {})
+    if src == "tmdb" and ext_id not in (None, "") and str(ext_id).isdigit():
+        external_ids.setdefault("tmdb_id", str(ext_id))
+    elif raw.get("tmdb_id") not in (None, "") and str(raw.get("tmdb_id")).isdigit():
+        external_ids.setdefault("tmdb_id", str(raw.get("tmdb_id")))
+    if raw.get("imdb_id"):
+        external_ids.setdefault("imdb_id", str(raw.get("imdb_id")).strip().lower())
     ratings: list[dict[str, Any]] = list(raw.get("ratings") or [])
     if not ratings and voto is not None:
         if src == "tmdb":
@@ -104,9 +125,12 @@ def normalize_tv_record(raw: dict[str, Any], source: str = "tmdb") -> dict[str, 
         "id_esterno": ext_id,
         # Unified UI compatibility keys
         "id": raw.get("id"),
-        "media_type": "tv",
+        "media_type": resolved_mtype,
         "source": "unified",
         "sources": sources,
+        "source_entries": source_entries,
+        "source_labels": source_labels,
+        "external_ids": external_ids,
         "release_date": str(raw.get("release_date") or ""),
         "regista": creatori,
         "durata_min": None,
@@ -147,9 +171,18 @@ def _safe_year_int(val: Any) -> int | None:
 def match_and_merge_tv_records(
     primary_items: list[dict[str, Any]],
     local_items: list[dict[str, Any]] | None = None,
+    *,
+    media_type: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Merge primary TV records with optional future local dictionary records without duplicates."""
-    normalized_primary = [normalize_tv_record(it, source=str(it.get("fonte") or it.get("source") or "tmdb")) for it in primary_items]
+    """Merge primary TV/Anime records with optional future local dictionary records without duplicates."""
+    normalized_primary = [
+        normalize_tv_record(
+            it,
+            source=str(it.get("fonte") or it.get("source") or "tmdb"),
+            media_type=media_type,
+        )
+        for it in primary_items
+    ]
     if not local_items:
         return normalized_primary
 
@@ -158,7 +191,7 @@ def match_and_merge_tv_records(
     norm_locals: list[dict[str, Any]] = []
     for raw_loc in local_items:
         loc_src = str(raw_loc.get("fonte") or raw_loc.get("source") or "local_tv")
-        nloc = normalize_tv_record(raw_loc, source=loc_src)
+        nloc = normalize_tv_record(raw_loc, source=loc_src, media_type=media_type)
         norm_locals.append(nloc)
         for tk in _tv_title_keys(nloc):
             local_by_title.setdefault(tk, []).append(nloc)
@@ -190,6 +223,8 @@ def match_and_merge_tv_records(
         is_dubious = exact is None
 
         item["sources"] = list(dict.fromkeys([*item["sources"], loc_src]))
+        item["source_entries"] = [get_source_entry(s) for s in item["sources"]]
+        item["source_labels"] = [get_source_label(s, short=True) for s in item["sources"]]
         item["local_tv"] = chosen
         item["local_match_status"] = "dubious" if is_dubious else "exact"
         if is_dubious:
@@ -230,14 +265,21 @@ def search_tv_sources(
     filters: dict[str, Any] | None = None,
     local_items: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Query active TV sources, normalize records, and merge optional local dictionary entries."""
-    res = search_tmdb_tv(query, api_key, filters=filters)
+    """Query active TV/Anime sources, normalize records, and merge optional local dictionary entries."""
+    flt = filters or {}
+    raw_mtype = normalize_media_type(flt.get("media_type") or "tv", default="tv")
+    mtype = raw_mtype if is_tv_like(raw_mtype) else "tv"
+    res = search_tmdb_tv(query, api_key, filters=flt)
     if res.get("missing_key") or res.get("error"):
-        return {**res, "sources_status": {"tmdb": {"active": True, "error": res.get("error") or ""}}}
+        return {**res, "media_type": mtype, "sources_status": {"tmdb": {"active": True, "error": res.get("error") or ""}}}
 
     groups: list[dict[str, Any]] = []
     for g in (res.get("groups") or []):
-        merged_items = match_and_merge_tv_records(g.get("items") or [], local_items=local_items)
+        merged_items = match_and_merge_tv_records(
+            g.get("items") or [],
+            local_items=local_items,
+            media_type=mtype,
+        )
         groups.append({
             **g,
             "items": merged_items,
@@ -246,7 +288,7 @@ def search_tv_sources(
 
     return {
         "groups": groups,
-        "media_type": "tv",
+        "media_type": mtype,
         "sources_status": {
             "tmdb": {"active": True, "count": sum(len(g.get("items") or []) for g in groups)},
         },

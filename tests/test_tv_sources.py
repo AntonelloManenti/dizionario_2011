@@ -85,6 +85,18 @@ class TestTvSources(unittest.TestCase):
         self.assertEqual(item["source"], "unified")
         self.assertEqual(item["fonte"], "tmdb")
 
+    def test_anime_media_type_preserved_in_tv_sources(self) -> None:
+        fake_res = {
+            "groups": [{"field": "titolo_it", "label": "Anime", "color": "#1d4ed8", "items": [{"id": 31910, "media_type": "anime", "titolo_it": "Naruto Shippuden", "anno": 2007, "tmdb_vote": 8.5, "genre_ids": [16, 10759]}]}],
+            "media_type": "anime",
+        }
+        with patch("app.tv_sources.search_tmdb_tv", return_value=fake_res):
+            out = search_tv_sources("Naruto", "fake-key", filters={"media_type": "anime"})
+        self.assertEqual(out["media_type"], "anime")
+        item = out["groups"][0]["items"][0]
+        self.assertEqual(item["media_type"], "anime")
+        self.assertEqual(item["source"], "unified")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 import json
 import os
+import re
 import threading
 import time
 from typing import Any
@@ -260,6 +261,146 @@ _TV_GENRE_IT_OVERRIDES: dict[int, str] = {
 }
 _TV_DISCOVER_EXCLUDED_GENRE_IDS: set[int] = {10763, 10764, 10766, 10767}
 _TV_WITHOUT_GENRES_PARAM = "10763,10764,10766,10767"
+ANIMATION_GENRE_ID = 16
+VALID_MEDIA_TYPES = ("movie", "tv", "anime")
+VALID_TECNICA_VALUES = ("all", "live", "animation")
+
+
+def normalize_media_type(media_type: Any, *, default: str = "movie") -> str:
+    """Normalize app-level media_type to 'movie', 'tv', or 'anime'."""
+    raw = str(media_type or "").strip().lower()
+    if raw in VALID_MEDIA_TYPES:
+        return raw
+    return default if default in VALID_MEDIA_TYPES else "movie"
+
+
+def is_tv_like(media_type: Any) -> bool:
+    """Return True for serial TV-backed modes ('tv' and 'anime')."""
+    return normalize_media_type(media_type) in ("tv", "anime")
+
+
+def to_tmdb_media_type(media_type: Any) -> str:
+    """Map app-level media_type to TMDB v3 endpoint media type ('movie' or 'tv')."""
+    return "tv" if is_tv_like(media_type) else "movie"
+
+
+def normalize_tecnica(raw: Any) -> str:
+    """Normalize optional Film technique filter ('all' | 'live' | 'animation')."""
+    val = str(raw or "").strip().lower()
+    return val if val in VALID_TECNICA_VALUES else "all"
+
+
+def _extract_stub_genre_ids(stub: dict[str, Any]) -> list[int] | None:
+    """Extract numeric genre IDs from a TMDB stub/detail, checking in-memory TV cache without HTTP."""
+    if not isinstance(stub, dict):
+        return None
+    if "genre_ids" in stub and stub.get("genre_ids") is not None:
+        out: list[int] = []
+        for gid in stub.get("genre_ids") or []:
+            try:
+                out.append(int(gid))
+            except (ValueError, TypeError):
+                continue
+        return out
+    if "genres" in stub and isinstance(stub.get("genres"), list):
+        out = []
+        for g in stub["genres"]:
+            if isinstance(g, dict) and g.get("id") is not None:
+                try:
+                    out.append(int(g["id"]))
+                except (ValueError, TypeError):
+                    continue
+        return out
+    sid = stub.get("id")
+    if sid is not None:
+        try:
+            sid_int = int(sid)
+            with _TV_DETAIL_CACHE_LOCK:
+                now = time.monotonic()
+                for (_, cached_id), (ts, payload) in _TV_DETAIL_CACHE.items():
+                    if cached_id == sid_int and (now - ts) < _TV_DETAIL_CACHE_TTL_SEC:
+                        gids = payload.get("genre_ids")
+                        if isinstance(gids, list):
+                            return [int(x) for x in gids if str(x).isdigit()]
+                        break
+        except (ValueError, TypeError):
+            pass
+    return None
+
+
+def _stub_matches_tv_media_type(stub: dict[str, Any], media_type: str) -> bool:
+    """Enforce genre 16 separation between 'tv' (exclude 16) and 'anime' (require 16)."""
+    mtype = normalize_media_type(media_type)
+    if mtype == "movie":
+        return True
+    gids = _extract_stub_genre_ids(stub)
+    if gids is None:
+        # Fail-closed for anime (must confirm genre 16), fail-open for tv (avoid 429 storms / false negatives)
+        return mtype == "tv"
+    has_anim = ANIMATION_GENRE_ID in gids
+    return has_anim if mtype == "anime" else (not has_anim)
+
+
+def _stub_matches_movie_tecnica(stub: dict[str, Any], tecnica: str) -> bool:
+    """Enforce optional 'tecnica' ('all' | 'live' | 'animation') on movie stubs/items."""
+    tech = normalize_tecnica(tecnica)
+    if tech == "all":
+        return True
+    gids = _extract_stub_genre_ids(stub)
+    if gids is None:
+        return tech == "live"
+    has_anim = ANIMATION_GENRE_ID in gids
+    return has_anim if tech == "animation" else (not has_anim)
+
+
+def _fetch_paginated_search_stubs(
+    path: str,
+    key: str,
+    query: str,
+    *,
+    mtype: str,
+    target_count: int,
+    max_pages: int = 3,
+    first_page_data: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Collect /search/{movie|tv} stubs with genre 16 post-filtering and cautious compensatory pagination."""
+    data = (
+        first_page_data
+        if first_page_data is not None
+        else _tmdb_get(path, key, {"query": query, "include_adult": "false", "page": 1})
+    )
+    is_tv = is_tv_like(mtype)
+    total_pages = max(1, int(data.get("total_pages") or 1))
+    filtered: list[dict[str, Any]] = []
+    seen: set[int] = set()
+
+    def _absorb(page_results: list[Any]) -> None:
+        for stub in page_results:
+            if not isinstance(stub, dict):
+                continue
+            try:
+                rid = int(stub.get("id"))
+            except (ValueError, TypeError):
+                continue
+            if rid <= 0 or rid in seen:
+                continue
+            if is_tv and not _stub_matches_tv_media_type(stub, mtype):
+                continue
+            seen.add(rid)
+            filtered.append(stub)
+
+    _absorb(data.get("results") or [])
+    if is_tv and len(filtered) < target_count and total_pages > 1:
+        cap_pages = min(total_pages, max_pages)
+        for pg in range(2, cap_pages + 1):
+            try:
+                more = _tmdb_get(path, key, {"query": query, "include_adult": "false", "page": pg})
+            except Exception:
+                break
+            _absorb(more.get("results") or [])
+            if len(filtered) >= target_count:
+                break
+    return filtered, data
 
 
 def _capitalize_genre_label(raw_name: str) -> str:
@@ -338,9 +479,11 @@ def suggest_tmdb_titles(
     q = str(query or "").strip()
     if len(q) < 2:
         return {"ok": True, "items": [], "people": []}
-    mtype = "tv" if str(media_type or "movie").strip().lower() == "tv" else "movie"
-    is_tv = mtype == "tv"
-    path = "/search/tv" if is_tv else "/search/movie"
+    mtype = normalize_media_type(media_type)
+    is_tv = is_tv_like(mtype)
+    tmdb_mtype = to_tmdb_media_type(mtype)
+    path = f"/search/{tmdb_mtype}"
+    cap = max(1, min(int(limit or (5 if include_people else 8)), 15))
     person_data: dict[str, Any] = {}
     try:
         if include_people:
@@ -354,6 +497,9 @@ def suggest_tmdb_titles(
                     person_data = {}
         else:
             data = _tmdb_get(path, key, {"query": q, "include_adult": "false", "page": 1})
+        raw_results, _ = _fetch_paginated_search_stubs(
+            path, key, q, mtype=mtype, target_count=cap, max_pages=3, first_page_data=data
+        )
     except WikiHttpError as exc:
         if exc.status == 401:
             return {"ok": False, "missing_key": True, "error": "API Key TMDB non valida (401).", "items": [], "people": []}
@@ -361,10 +507,8 @@ def suggest_tmdb_titles(
     except Exception as exc:
         return {"ok": False, "error": f"Errore connessione TMDB: {exc}", "items": [], "people": []}
 
-    raw_results = data.get("results") or []
     seen_ids: set[int] = set()
     items: list[dict[str, Any]] = []
-    cap = max(1, min(int(limit or (5 if include_people else 8)), 15))
     for stub in raw_results:
         if not isinstance(stub, dict):
             continue
@@ -417,7 +561,7 @@ def suggest_tmdb_titles(
                 continue
             seen_pids.add(pid_int)
             kf_all = [k for k in (p.get("known_for") or []) if isinstance(k, dict)]
-            kf_matching = [k for k in kf_all if k.get("media_type") == mtype]
+            kf_matching = [k for k in kf_all if k.get("media_type") == tmdb_mtype]
             kf_src = kf_matching or kf_all
             kf_titles: list[str] = []
             for k in kf_src:
@@ -458,8 +602,9 @@ def search_tmdb_for_discover(
     key = (api_key or "").strip()
     if not key:
         return {"ok": False, "missing_key": True, "error": "API Key TMDB non configurata.", "items": []}
-    mtype = "tv" if str(media_type or "movie").strip().lower() == "tv" else "movie"
-    is_tv = mtype == "tv"
+    mtype = normalize_media_type(media_type)
+    is_tv = is_tv_like(mtype)
+    tmdb_mtype = to_tmdb_media_type(mtype)
     cap = max(1, min(int(limit or 30), 50))
     q = str(query or "").strip()
 
@@ -483,8 +628,10 @@ def search_tmdb_for_discover(
             credits_path = f"/person/{pid}/{'tv_credits' if is_tv else 'movie_credits'}"
             cdata = _tmdb_get(credits_path, key)
             raw_person_stubs = _filter_person_credits_for_discover(cdata, is_tv)
+            if is_tv:
+                raw_person_stubs = [s for s in raw_person_stubs if _stub_matches_tv_media_type(s, mtype)]
         else:
-            search_path = "/search/tv" if is_tv else "/search/movie"
+            search_path = f"/search/{tmdb_mtype}"
             with ThreadPoolExecutor(max_workers=2) as pool:
                 f_titles = pool.submit(_tmdb_get, search_path, key, {"query": q, "include_adult": "false", "page": 1})
                 f_people = pool.submit(_tmdb_get, "/search/person", key, {"query": q, "include_adult": "false", "page": 1})
@@ -494,7 +641,9 @@ def search_tmdb_for_discover(
                 except Exception:
                     person_res = {}
 
-            raw_title_stubs = [s for s in (title_res.get("results") or []) if isinstance(s, dict)]
+            raw_title_stubs, _ = _fetch_paginated_search_stubs(
+                search_path, key, q, mtype=mtype, target_count=cap, max_pages=3, first_page_data=title_res
+            )
             relevant_people = [
                 p for p in (person_res.get("results") or [])
                 if isinstance(p, dict) and p.get("id") and _is_relevant_discover_person(p, is_tv)
@@ -512,7 +661,10 @@ def search_tmdb_for_discover(
                             cdata = fut.result()
                         except Exception:
                             continue
-                        raw_person_stubs.extend(_filter_person_credits_for_discover(cdata, is_tv))
+                        credits_stubs = _filter_person_credits_for_discover(cdata, is_tv)
+                        if is_tv:
+                            credits_stubs = [s for s in credits_stubs if _stub_matches_tv_media_type(s, mtype)]
+                        raw_person_stubs.extend(credits_stubs)
     except WikiHttpError as exc:
         if exc.status == 401:
             return {"ok": False, "missing_key": True, "error": "API Key TMDB non valida (401).", "items": []}
@@ -620,6 +772,80 @@ def search_tmdb_for_discover(
     }
 
 
+def _collect_filtered_recommendations(
+    item_id: int,
+    key: str,
+    mtype: str,
+    *,
+    target_count: int,
+    similar_threshold: int,
+    raise_on_401: bool = False,
+) -> list[dict[str, Any]]:
+    """Collect /recommendations (and /similar fallback) filtered on genre 16 with max 3 compensatory pages."""
+    is_tv = is_tv_like(mtype)
+    tmdb_mtype = to_tmdb_media_type(mtype)
+    rec_path = f"/{tmdb_mtype}/{int(item_id)}/recommendations"
+    sim_path = f"/{tmdb_mtype}/{int(item_id)}/similar"
+    seen_ids: set[int] = {int(item_id)}
+    collected: list[dict[str, Any]] = []
+
+    def _absorb(results: list[Any]) -> None:
+        for stub in results:
+            if not isinstance(stub, dict):
+                continue
+            try:
+                rid_int = int(stub.get("id"))
+            except (ValueError, TypeError):
+                continue
+            if rid_int <= 0 or rid_int in seen_ids:
+                continue
+            if is_tv and not _stub_matches_tv_media_type(stub, mtype):
+                continue
+            seen_ids.add(rid_int)
+            collected.append(stub)
+
+    rec_total_pages = 1
+    try:
+        rec_data = _tmdb_get(rec_path, key, {"page": 1})
+        rec_total_pages = max(1, int(rec_data.get("total_pages") or 1))
+        _absorb(rec_data.get("results") or [])
+    except WikiHttpError as exc:
+        if raise_on_401 and exc.status == 401:
+            raise
+    except Exception:
+        pass
+
+    if is_tv and len(collected) < target_count and rec_total_pages > 1:
+        for pg in range(2, min(rec_total_pages, 3) + 1):
+            try:
+                more = _tmdb_get(rec_path, key, {"page": pg})
+            except Exception:
+                break
+            _absorb(more.get("results") or [])
+            if len(collected) >= target_count:
+                break
+
+    if len(collected) < similar_threshold:
+        sim_total_pages = 1
+        try:
+            sim_data = _tmdb_get(sim_path, key, {"page": 1})
+            sim_total_pages = max(1, int(sim_data.get("total_pages") or 1))
+            _absorb(sim_data.get("results") or [])
+        except Exception:
+            pass
+        if is_tv and len(collected) < target_count and sim_total_pages > 1:
+            for pg in range(2, min(sim_total_pages, 3) + 1):
+                try:
+                    more = _tmdb_get(sim_path, key, {"page": pg})
+                except Exception:
+                    break
+                _absorb(more.get("results") or [])
+                if len(collected) >= target_count:
+                    break
+
+    return collected
+
+
 def get_tmdb_recommendations_for_discover(
     item_id: int,
     api_key: str,
@@ -630,27 +856,18 @@ def get_tmdb_recommendations_for_discover(
     key = (api_key or "").strip()
     if not key:
         return {"ok": False, "missing_key": True, "error": "API Key TMDB non configurata.", "items": []}
-    mtype = "tv" if str(media_type or "movie").strip().lower() == "tv" else "movie"
-    is_tv = mtype == "tv"
-    rec_path = f"/{mtype}/{int(item_id)}/recommendations"
-    sim_path = f"/{mtype}/{int(item_id)}/similar"
+    mtype = normalize_media_type(media_type)
+    is_tv = is_tv_like(mtype)
+    cap = max(1, min(int(limit or 20), 40))
 
-    raw_items: list[dict[str, Any]] = []
     try:
-        rec_data = _tmdb_get(rec_path, key, {"page": 1})
-        raw_items.extend(rec_data.get("results") or [])
+        raw_items = _collect_filtered_recommendations(
+            item_id, key, mtype, target_count=cap, similar_threshold=6, raise_on_401=True
+        )
     except WikiHttpError as exc:
         if exc.status == 401:
             return {"ok": False, "missing_key": True, "error": "API Key TMDB non valida (401).", "items": []}
-    except Exception:
-        pass
-
-    if len(raw_items) < 6:
-        try:
-            sim_data = _tmdb_get(sim_path, key, {"page": 1})
-            raw_items.extend(sim_data.get("results") or [])
-        except Exception:
-            pass
+        raw_items = []
 
     try:
         genres_list = get_tmdb_genres(key, media_type=mtype)
@@ -658,22 +875,11 @@ def get_tmdb_recommendations_for_discover(
         genres_list = []
     genre_map = {int(g["id"]): str(g["name"]) for g in genres_list if g.get("id") and g.get("name")}
 
-    seen_ids: set[int] = {int(item_id)}
     items: list[dict[str, Any]] = []
     missing_summary_ids: list[int] = []
-    cap = max(1, min(int(limit or 20), 40))
 
     for stub in raw_items:
-        if not isinstance(stub, dict):
-            continue
-        rid = stub.get("id")
-        try:
-            rid_int = int(rid)
-        except (ValueError, TypeError):
-            continue
-        if rid_int <= 0 or rid_int in seen_ids:
-            continue
-        seen_ids.add(rid_int)
+        rid_int = int(stub["id"])
         item = _format_discover_movie_as_unified(stub, genre_map, media_type=mtype)
         if is_tv:
             cached_tv = _get_cached_tv_summary(rid_int)
@@ -727,41 +933,15 @@ def get_tmdb_recommendations(
     key = (api_key or "").strip()
     if not key:
         return []
-    mtype = "tv" if str(media_type or "movie").strip().lower() == "tv" else "movie"
-    is_tv = mtype == "tv"
-    rec_path = f"/{mtype}/{int(item_id)}/recommendations"
-    sim_path = f"/{mtype}/{int(item_id)}/similar"
+    mtype = normalize_media_type(media_type)
+    is_tv = is_tv_like(mtype)
+    raw_items = _collect_filtered_recommendations(
+        item_id, key, mtype, target_count=limit, similar_threshold=4, raise_on_401=False
+    )
 
-    raw_items: list[dict[str, Any]] = []
-    try:
-        rec_data = _tmdb_get(rec_path, key, {"page": 1})
-        raw_items.extend(rec_data.get("results") or [])
-    except Exception:
-        pass
-
-    if len(raw_items) < 4:
-        try:
-            sim_data = _tmdb_get(sim_path, key, {"page": 1})
-            raw_items.extend(sim_data.get("results") or [])
-        except Exception:
-            pass
-
-    seen_ids: set[int] = {int(item_id)}
     out: list[dict[str, Any]] = []
     for stub in raw_items:
-        if not isinstance(stub, dict):
-            continue
-        rid = stub.get("id")
-        if rid is None:
-            continue
-        try:
-            rid_int = int(rid)
-        except (ValueError, TypeError):
-            continue
-        if rid_int in seen_ids:
-            continue
-        seen_ids.add(rid_int)
-
+        rid_int = int(stub["id"])
         title_it = str((stub.get("name") if is_tv else stub.get("title")) or (stub.get("original_name") if is_tv else stub.get("original_title")) or "").strip()
         if not title_it:
             continue
@@ -1364,8 +1544,186 @@ def _safe_tv_detail(show_stub: dict[str, Any], api_key: str) -> dict[str, Any]:
         return _normalize_tmdb_tv(show_stub)
 
 
+def _matches_tv_filters(item: dict[str, Any], flt: dict[str, Any], mtype: str) -> bool:
+    """Apply optional TV/Anime filters app-side."""
+    if not _stub_matches_tv_media_type(item, mtype):
+        return False
+    y_min = int(flt["year_min"]) if str(flt.get("year_min") or "").strip().isdigit() else None
+    y_max = int(flt["year_max"]) if str(flt.get("year_max") or "").strip().isdigit() else None
+    genre_id = int(flt["genre"]) if str(flt.get("genre") or "").strip().isdigit() else None
+    country_q = _normalize_country_code(str(flt.get("country") or flt.get("paese") or ""))
+    vote_min_raw = str(flt.get("vote_min") or "").strip()
+    try:
+        vote_min = float(vote_min_raw) if vote_min_raw else None
+    except ValueError:
+        vote_min = None
+    person_q = str(flt.get("person") or "").strip().lower()
+
+    if y_min is not None and (item.get("anno") is None or int(item["anno"]) < y_min):
+        return False
+    if y_max is not None and (item.get("anno") is None or int(item["anno"]) > y_max):
+        return False
+    if genre_id is not None and genre_id not in (item.get("genre_ids") or []):
+        return False
+    if country_q:
+        codes = item.get("origin_country_codes") or []
+        paese_str = str(item.get("paese") or "").upper()
+        if country_q not in codes and country_q not in paese_str:
+            return False
+    if vote_min is not None and (item.get("tmdb_vote") is None or float(item["tmdb_vote"]) < vote_min):
+        return False
+    if person_q:
+        creators = str(item.get("creatori_regia") or item.get("regista") or "")
+        if mtype == "anime":
+            haystack = creators.lower()
+        else:
+            haystack = f"{creators} {item.get('cast') or ''}".lower()
+        if person_q not in haystack:
+            return False
+    return True
+
+
+def _discover_tmdb_tv(api_key: str, filters: dict[str, Any], mtype: str) -> dict[str, Any]:
+    """Filter-only discovery for TV/Anime via /discover/tv (or /person/{id}/tv_credits when person is set)."""
+    person_name = str(filters.get("person") or "").strip()
+    group_label = "Anime (TMDB)" if mtype == "anime" else "Serie TV (TMDB)"
+
+    if person_name:
+        pdata = _tmdb_get("/search/person", api_key, {"query": person_name, "include_adult": "false"})
+        p_results = (pdata.get("results") or [])[:2]
+        if not p_results:
+            return {"groups": [], "media_type": mtype}
+        raw_stubs: list[dict[str, Any]] = []
+        seen_sids: set[int] = set()
+        crew_sids: set[int] = set()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futs = [
+                pool.submit(_tmdb_get, f"/person/{int(p['id'])}/tv_credits", api_key)
+                for p in p_results
+                if p.get("id")
+            ]
+            for fut in futs:
+                try:
+                    cdata = fut.result()
+                except Exception:
+                    continue
+                for s in (cdata.get("crew") or []):
+                    sid = s.get("id")
+                    if sid and _stub_matches_tv_media_type(s, mtype):
+                        crew_sids.add(int(sid))
+                        if sid not in seen_sids:
+                            seen_sids.add(sid)
+                            raw_stubs.append(s)
+                if mtype != "anime":
+                    for s in (cdata.get("cast") or []):
+                        sid = s.get("id")
+                        if sid and sid not in seen_sids and _stub_matches_tv_media_type(s, mtype):
+                            seen_sids.add(sid)
+                            raw_stubs.append(s)
+        raw_stubs = [s for s in raw_stubs if _stub_matches_pre_filters(s, filters, is_tv=True)]
+        raw_stubs.sort(
+            key=lambda s: (
+                1 if (s.get("id") and int(s["id"]) in crew_sids) else 0,
+                float(s.get("popularity") or 0),
+                int(s.get("vote_count") or 0),
+            ),
+            reverse=True,
+        )
+        raw_stubs = raw_stubs[:20]
+        if not raw_stubs:
+            return {"groups": [], "media_type": mtype}
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            enriched_all = [f.result() for f in [pool.submit(_safe_tv_detail, s, api_key) for s in raw_stubs]]
+        flt_no_person = {k: v for k, v in filters.items() if k != "person"}
+        items: list[dict[str, Any]] = []
+        for it in enriched_all:
+            if _matches_tv_filters(it, flt_no_person, mtype):
+                copy_it = dict(it)
+                copy_it["media_type"] = mtype
+                items.append(copy_it)
+        if not items:
+            return {"groups": [], "media_type": mtype}
+        return {
+            "groups": [{
+                "field": "discover",
+                "label": group_label,
+                "color": "#1d4ed8",
+                "items": items,
+                "limit": 20,
+                "total_count": len(items),
+                "truncated": False,
+            }],
+            "media_type": mtype,
+        }
+
+    params: dict[str, Any] = {"include_adult": "false", "sort_by": "popularity.desc"}
+    ymin = str(filters.get("year_min") or "").strip()
+    ymax = str(filters.get("year_max") or "").strip()
+    if ymin and ymax and ymin == ymax and ymin.isdigit():
+        params["first_air_date_year"] = ymin
+    else:
+        if ymin.isdigit():
+            params["first_air_date.gte"] = f"{ymin}-01-01"
+        if ymax.isdigit():
+            params["first_air_date.lte"] = f"{ymax}-12-31"
+
+    genre = str(filters.get("genre") or "").strip()
+    if mtype == "anime":
+        if genre and genre != str(ANIMATION_GENRE_ID):
+            params["with_genres"] = f"{ANIMATION_GENRE_ID},{genre}"
+        else:
+            params["with_genres"] = str(ANIMATION_GENRE_ID)
+    else:
+        if genre == str(ANIMATION_GENRE_ID):
+            return {"groups": [], "media_type": mtype}
+        params["without_genres"] = str(ANIMATION_GENRE_ID)
+        if genre:
+            params["with_genres"] = genre
+
+    country = _normalize_country_code(str(filters.get("country") or filters.get("paese") or ""))
+    if country:
+        params["with_origin_country"] = country
+
+    vote_min = str(filters.get("vote_min") or "").strip()
+    if vote_min:
+        params["vote_average.gte"] = vote_min
+        params["vote_count.gte"] = "20"
+
+    disc_res = _tmdb_get("/discover/tv", api_key, params)
+    raw_shows = list(disc_res.get("results") or [])[:20]
+    if not raw_shows:
+        return {"groups": [], "media_type": mtype}
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        enriched_raw = [f.result() for f in [pool.submit(_safe_tv_detail, s, api_key) for s in raw_shows if s.get("id")]]
+
+    items = []
+    for it in enriched_raw:
+        if _stub_matches_tv_media_type(it, mtype):
+            copy_it = dict(it)
+            copy_it["media_type"] = mtype
+            items.append(copy_it)
+    if not items:
+        return {"groups": [], "media_type": mtype}
+
+    total_api = int(disc_res.get("total_results") or len(items))
+    truncated = total_api > len(items)
+    return {
+        "groups": [{
+            "field": "discover",
+            "label": group_label,
+            "color": "#1d4ed8",
+            "items": items,
+            "limit": 20,
+            "total_count": total_api if truncated else len(items),
+            "truncated": truncated,
+        }],
+        "media_type": mtype,
+    }
+
+
 def search_tmdb_tv(query: str, api_key: str, filters: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Search TMDB TV shows and creators/actors, applying optional filters app-side."""
+    """Search TMDB TV/Anime shows and creators/actors, or run /discover/tv when query is empty with filters."""
     key = (api_key or "").strip()
     if not key:
         return {
@@ -1375,33 +1733,55 @@ def search_tmdb_tv(query: str, api_key: str, filters: dict[str, Any] | None = No
         }
     q = (query or "").strip()
     flt = filters or {}
-    if not q:
-        return {"groups": []}
+    raw_mtype = normalize_media_type(flt.get("media_type") or "tv", default="tv")
+    mtype = raw_mtype if is_tv_like(raw_mtype) else "tv"
+
+    has_filters = any(
+        str(flt.get(k) or "").strip()
+        for k in ("year_min", "year_max", "genre", "country", "paese", "vote_min", "person")
+    )
+    if not q and not has_filters:
+        return {"groups": [], "media_type": mtype}
+
+    allowed_fields = _parse_allowed_fields(flt.get("fields"))
+    if mtype == "anime":
+        allowed_fields = allowed_fields - {"cast"}
+        if not allowed_fields:
+            allowed_fields = VALID_TMDB_SEARCH_FIELDS - {"cast"}
+    fields_restricted = bool(str(flt.get("fields") or "").strip()) and (
+        allowed_fields != (VALID_TMDB_SEARCH_FIELDS - {"cast"} if mtype == "anime" else VALID_TMDB_SEARCH_FIELDS)
+    )
+    need_people = (not fields_restricted) or bool(allowed_fields & {"regista", "cast"})
 
     def _safe_search(path: str) -> dict[str, Any]:
         return _tmdb_get(path, key, {"query": q, "include_adult": "false", "page": 1})
 
     try:
+        if not q and has_filters:
+            return _discover_tmdb_tv(key, flt, mtype)
         with ThreadPoolExecutor(max_workers=2) as pool:
             f_tv = pool.submit(_safe_search, "/search/tv")
-            f_person = pool.submit(_safe_search, "/search/person")
+            f_person = pool.submit(_safe_search, "/search/person") if need_people else None
             tv_res = f_tv.result()
             try:
-                person_res = f_person.result()
+                person_res = f_person.result() if f_person is not None else {}
             except Exception:
                 person_res = {}
     except WikiHttpError as exc:
-        if exc.status == 401:
-            return {"groups": [], "error": "API Key TMDB non valida (401)."}
-        if exc.status == 404:
+        code = getattr(exc, "status_code", None)
+        if code == 401:
+            return {"groups": [], "missing_key": True, "error": "API Key TMDB non valida (401)."}
+        if code == 404:
             return {"groups": [], "error": "Endpoint TMDB non trovato (404)."}
-        if exc.status == 429:
+        if code == 429:
             return {"groups": [], "error": "Limite richieste TMDB superato (429). Riprova tra poco."}
-        return {"groups": [], "error": f"Errore TMDB (HTTP {exc.status})."}
+        return {"groups": [], "error": f"Errore TMDB (HTTP {code})."}
     except Exception:
         return {"groups": [], "error": "Impossibile contattare TMDB. Verifica la connessione internet e riprova."}
 
-    raw_shows_all = list(tv_res.get("results") or [])
+    raw_shows_all, _ = _fetch_paginated_search_stubs(
+        "/search/tv", key, q, mtype=mtype, target_count=15, max_pages=3, first_page_data=tv_res
+    )
     raw_people = (person_res.get("results") or [])[:3]
 
     person_show_stubs: list[dict[str, Any]] = []
@@ -1421,21 +1801,22 @@ def search_tmdb_tv(query: str, api_key: str, filters: dict[str, Any] | None = No
                     continue
                 for s in (cdata.get("crew") or []):
                     sid = s.get("id")
-                    if sid:
+                    if sid and _stub_matches_tv_media_type(s, mtype):
                         crew_sids.add(int(sid))
                         if sid not in seen_person_sids:
                             seen_person_sids.add(sid)
                             person_show_stubs.append(s)
-                for s in (cdata.get("cast") or []):
-                    sid = s.get("id")
-                    if sid and sid not in seen_person_sids:
-                        seen_person_sids.add(sid)
-                        person_show_stubs.append(s)
+                if mtype != "anime":
+                    for s in (cdata.get("cast") or []):
+                        sid = s.get("id")
+                        if sid and sid not in seen_person_sids and _stub_matches_tv_media_type(s, mtype):
+                            seen_person_sids.add(sid)
+                            person_show_stubs.append(s)
 
     has_pre_filters = any(
         str(flt.get(k) or "").strip()
         for k in ("year_min", "year_max", "genre", "vote_min")
-    )
+    ) or (normalize_tecnica(flt.get("tecnica")) != "all")
     if has_pre_filters:
         raw_shows_all = [s for s in raw_shows_all if _stub_matches_pre_filters(s, flt, is_tv=True)]
         person_show_stubs = [s for s in person_show_stubs if _stub_matches_pre_filters(s, flt, is_tv=True)]
@@ -1464,36 +1845,31 @@ def search_tmdb_tv(query: str, api_key: str, filters: dict[str, Any] | None = No
             for sid, fut in futs.items():
                 enriched[sid] = fut.result()
 
-    # Apply optional filters app-side to avoid query conflicts
-    y_min = int(flt["year_min"]) if str(flt.get("year_min") or "").strip().isdigit() else None
-    y_max = int(flt["year_max"]) if str(flt.get("year_max") or "").strip().isdigit() else None
-    genre_id = int(flt["genre"]) if str(flt.get("genre") or "").strip().isdigit() else None
-    country_q = _normalize_country_code(str(flt.get("country") or ""))
-    vote_min_raw = str(flt.get("vote_min") or "").strip()
-    vote_min = float(vote_min_raw) if vote_min_raw else None
+    q_low = q.lower()
 
-    def _matches(item: dict[str, Any]) -> bool:
-        if y_min is not None and (item.get("anno") is None or int(item["anno"]) < y_min):
-            return False
-        if y_max is not None and (item.get("anno") is None or int(item["anno"]) > y_max):
-            return False
-        if genre_id is not None and genre_id not in (item.get("genre_ids") or []):
-            return False
-        if country_q and country_q not in (item.get("origin_country_codes") or []):
-            return False
-        if vote_min is not None and (item.get("tmdb_vote") is None or float(item["tmdb_vote"]) < vote_min):
-            return False
-        return True
-
-    title_items = [enriched[int(s["id"])] for s in raw_shows if s.get("id") and int(s["id"]) in enriched and _matches(enriched[int(s["id"])])]
-    person_items = [enriched[int(s["id"])] for s in person_show_stubs if s.get("id") and int(s["id"]) in enriched and _matches(enriched[int(s["id"])])]
+    title_items = []
+    for s in raw_shows:
+        sid = s.get("id")
+        if sid and int(sid) in enriched and _matches_tv_filters(enriched[int(sid)], flt, mtype):
+            it = dict(enriched[int(sid)])
+            it["media_type"] = mtype
+            if (not fields_restricted) or _item_matches_any_field(it, q_low, allowed_fields):
+                title_items.append(it)
+    person_items = []
+    for s in person_show_stubs:
+        sid = s.get("id")
+        if sid and int(sid) in enriched and _matches_tv_filters(enriched[int(sid)], flt, mtype):
+            it = dict(enriched[int(sid)])
+            it["media_type"] = mtype
+            if (not fields_restricted) or _item_matches_any_field(it, q_low, allowed_fields):
+                person_items.append(it)
 
     groups: list[dict[str, Any]] = []
     if title_items:
-        groups.append({"field": "titolo_it", "label": "Serie TV", "color": "#1d4ed8", "items": title_items, "total_count": len(title_items), "truncated": False})
+        groups.append({"field": "titolo_it", "label": "Anime" if mtype == "anime" else "Serie TV", "color": "#1d4ed8", "items": title_items, "total_count": len(title_items), "truncated": False})
     if person_items:
-        groups.append({"field": "cast", "label": "Creatori / Cast", "color": "#7c3aed", "items": person_items, "total_count": len(person_items), "truncated": False})
-    return {"groups": groups, "media_type": "tv"}
+        groups.append({"field": "cast", "label": "Creatori" if mtype == "anime" else "Creatori / Cast", "color": "#7c3aed", "items": person_items, "total_count": len(person_items), "truncated": False})
+    return {"groups": groups, "media_type": mtype}
 
 
 def _safe_movie_detail(movie_stub: dict[str, Any], api_key: str) -> dict[str, Any]:
@@ -1510,27 +1886,30 @@ _GENRES_CACHE: dict[str, list[dict[str, Any]]] = {}
 
 
 def get_tmdb_genres(api_key: str, media_type: str = "movie") -> list[dict[str, Any]]:
-    """Fetch official TMDB movie or TV genres in Italian."""
+    """Fetch official TMDB movie or TV genres in Italian (excluding technical genre 16 Animation)."""
     key = (api_key or "").strip()
     if not key:
         return []
-    mtype = "tv" if str(media_type or "").strip().lower() == "tv" else "movie"
-    cache_key = f"{key}:{mtype}"
+    tmdb_mtype = to_tmdb_media_type(media_type)
+    cache_key = f"{key}:{tmdb_mtype}"
     if cache_key in _GENRES_CACHE:
         return _GENRES_CACHE[cache_key]
-    endpoint = "/genre/tv/list" if mtype == "tv" else "/genre/movie/list"
+    endpoint = "/genre/tv/list" if tmdb_mtype == "tv" else "/genre/movie/list"
     data = _tmdb_get(endpoint, key)
     raw_genres = data.get("genres") or []
     genres: list[dict[str, Any]] = []
     for g in raw_genres:
         if not isinstance(g, dict) or not g.get("id") or not g.get("name"):
             continue
+        gid = int(g["id"])
+        if gid == ANIMATION_GENRE_ID:
+            continue
         name = str(g["name"]).strip()
-        if mtype == "tv":
-            name = _localize_tv_genre_name(g["id"], name)
+        if tmdb_mtype == "tv":
+            name = _localize_tv_genre_name(gid, name)
         else:
-            name = _localize_movie_genre_name(g["id"], name)
-        genres.append({"id": int(g["id"]), "name": name})
+            name = _localize_movie_genre_name(gid, name)
+        genres.append({"id": gid, "name": name})
     if genres:
         _GENRES_CACHE[cache_key] = genres
     return genres
@@ -1543,7 +1922,8 @@ def _format_discover_movie_as_unified(
 ) -> dict[str, Any]:
     """Normalize a TMDB /discover/movie or /discover/tv stub into the unified card/modal shape."""
     mid = movie.get("id")
-    is_tv = media_type == "tv"
+    mtype = normalize_media_type(media_type)
+    is_tv = is_tv_like(mtype)
     release_date = str((movie.get("first_air_date") if is_tv else movie.get("release_date")) or "").strip()
     anno = _extract_year(release_date)
     genre_ids = [int(gid) for gid in (movie.get("genre_ids") or []) if str(gid).isdigit()]
@@ -1578,7 +1958,7 @@ def _format_discover_movie_as_unified(
 
     return {
         "id": mid,
-        "media_type": "tv" if is_tv else "movie",
+        "media_type": mtype,
         "source": "unified",
         "sources": ["tmdb"],
         "titolo_it": title_it,
@@ -1616,11 +1996,97 @@ _NOVITA_DECADE_RANGES: dict[str, tuple[str | None, str]] = {
 }
 
 
+def _sort_discover_stubs(stubs: list[dict[str, Any]], sort_by: str, date_field: str) -> list[dict[str, Any]]:
+    """Sort merged TMDB /discover stubs consistently with the requested sort_by."""
+    sb = str(sort_by or "").strip().lower()
+    if sb == "vote_average.desc":
+        return sorted(
+            stubs,
+            key=lambda s: (float(s.get("vote_average") or 0.0), int(s.get("vote_count") or 0), float(s.get("popularity") or 0.0)),
+            reverse=True,
+        )
+    if sb.endswith(".asc"):
+        return sorted(
+            stubs,
+            key=lambda s: (str(s.get(date_field) or "9999-99-99"), -float(s.get("popularity") or 0.0)),
+        )
+    if sb in ("first_air_date.desc", "primary_release_date.desc"):
+        return sorted(
+            stubs,
+            key=lambda s: (str(s.get(date_field) or ""), float(s.get("popularity") or 0.0)),
+            reverse=True,
+        )
+    return sorted(
+        stubs,
+        key=lambda s: (float(s.get("popularity") or 0.0), int(s.get("vote_count") or 0)),
+        reverse=True,
+    )
+
+
+def _fetch_discover_page(
+    discover_path: str,
+    key: str,
+    base_params: dict[str, Any],
+    page_num: int,
+    *,
+    parallel_anim_genres: list[str] | None = None,
+    postfilter_or_genre_ints: set[int] | None = None,
+    sort_by: str = "",
+    date_field: str = "release_date",
+) -> dict[str, Any]:
+    """Fetch a single /discover page, safely handling 16 AND (A OR B) without TMDB boolean traps."""
+    if parallel_anim_genres and len(parallel_anim_genres) >= 2:
+        def _fetch_one(gid: str) -> dict[str, Any]:
+            p = {**base_params, "with_genres": f"{ANIMATION_GENRE_ID},{gid}", "page": page_num}
+            return _tmdb_get(discover_path, key, p)
+
+        with ThreadPoolExecutor(max_workers=min(4, len(parallel_anim_genres))) as pool:
+            payloads = list(pool.map(_fetch_one, parallel_anim_genres))
+
+        merged_by_id: dict[int, dict[str, Any]] = {}
+        overlap_count = 0
+        sum_totals = 0
+        max_total_pages = 1
+        for pdata in payloads:
+            sum_totals += int(pdata.get("total_results") or 0)
+            max_total_pages = max(max_total_pages, int(pdata.get("total_pages") or 1))
+            for stub in (pdata.get("results") or []):
+                if not isinstance(stub, dict) or stub.get("id") is None:
+                    continue
+                sid = int(stub["id"])
+                if sid in merged_by_id:
+                    overlap_count += 1
+                    continue
+                merged_by_id[sid] = stub
+
+        merged_list = _sort_discover_stubs(list(merged_by_id.values()), sort_by, date_field)
+        est_total = len(merged_list) if max_total_pages <= 1 else max(len(merged_list), sum_totals - overlap_count)
+        return {
+            "results": merged_list,
+            "total_results": est_total,
+            "total_pages": max_total_pages,
+        }
+
+    data = _tmdb_get(discover_path, key, {**base_params, "page": page_num})
+    if postfilter_or_genre_ints:
+        raw_res = data.get("results") or []
+        kept = [
+            s for s in raw_res
+            if isinstance(s, dict) and any(int(g) in postfilter_or_genre_ints for g in (s.get("genre_ids") or []) if str(g).isdigit())
+        ]
+        return {
+            **data,
+            "results": kept,
+            "total_results": len(kept) if int(data.get("total_pages") or 1) <= 1 else int(data.get("total_results") or len(kept)),
+        }
+    return data
+
+
 def discover_latest_tmdb_movies(
     api_key: str,
     filters: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Fetch latest 60 TMDB releases (unfiltered) or paginated filtered results (movie/tv)."""
+    """Fetch latest 60 TMDB releases (unfiltered) or paginated filtered results (movie/tv/anime)."""
     key = (api_key or "").strip()
     if not key:
         return {
@@ -1632,9 +2098,11 @@ def discover_latest_tmdb_movies(
         }
 
     flt = filters or {}
-    media_type = "tv" if str(flt.get("media_type") or "movie").strip().lower() == "tv" else "movie"
-    is_tv = media_type == "tv"
-    discover_path = "/discover/tv" if is_tv else "/discover/movie"
+    media_type = normalize_media_type(flt.get("media_type"))
+    is_tv = is_tv_like(media_type)
+    tmdb_mtype = to_tmdb_media_type(media_type)
+    tecnica = normalize_tecnica(flt.get("tecnica")) if media_type == "movie" else "all"
+    discover_path = f"/discover/{tmdb_mtype}"
     date_field = "first_air_date" if is_tv else "release_date"
     date_lte_key = "first_air_date.lte" if is_tv else "primary_release_date.lte"
     date_gte_key = "first_air_date.gte" if is_tv else "primary_release_date.gte"
@@ -1684,13 +2152,13 @@ def discover_latest_tmdb_movies(
     country_codes = list(dict.fromkeys(c.strip().upper() for c in raw_countries.split(",") if len(c.strip()) == 2 and c.strip().isalpha()))
 
     has_year_filter = bool(year_from is not None or year_to is not None or decade_bounds is not None or selected_years)
-    has_filters = bool(genre_ids_param or has_year_filter or raw_vmin or raw_vmax or country_codes)
+    has_filters = bool(genre_ids_param or has_year_filter or raw_vmin or raw_vmax or country_codes or (media_type == "movie" and tecnica != "all"))
 
     raw_preset = str(flt.get("preset") or "").strip().lower()
     valid_presets = (
-        {"latest", "top_rated", "hidden_gems", "miniseries", "classics", "catalog"}
+        {"latest", "top_rated", "hidden_gems", "miniseries", "classics", "catalog", "advanced"}
         if is_tv
-        else {"latest", "top_rated", "hidden_gems", "short", "classics", "catalog"}
+        else {"latest", "top_rated", "hidden_gems", "short", "classics", "catalog", "advanced"}
     )
     active_preset = raw_preset if raw_preset in valid_presets else "latest"
 
@@ -1706,7 +2174,11 @@ def discover_latest_tmdb_movies(
     preset_extra: dict[str, Any] = {}
     use_tv_without_genres = is_tv
 
-    if active_preset == "catalog":
+    if active_preset == "advanced":
+        # Standalone catalog search: no editorial constraints from presets
+        preset_default_sort = default_sort
+        preset_date_lte = today_str
+    elif active_preset == "catalog":
         preset_default_sort = "popularity.desc"
         preset_date_lte = None
     elif active_preset == "top_rated":
@@ -1725,7 +2197,7 @@ def discover_latest_tmdb_movies(
     elif active_preset == "miniseries" and is_tv:
         preset_default_sort = "vote_average.desc"
         preset_extra["with_type"] = 2
-        preset_vote_count_min = 50
+        preset_vote_count_min = 20 if media_type == "anime" else 50
     elif active_preset == "classics":
         preset_default_sort = "vote_average.desc"
         preset_date_lte = "1999-12-31" if is_tv else "1989-12-31"
@@ -1735,9 +2207,12 @@ def discover_latest_tmdb_movies(
         preset_default_sort = default_sort
         preset_date_lte = today_str
 
+    oldest_sort = "first_air_date.asc" if is_tv else "primary_release_date.asc"
     if has_custom_sort:
         if requested_sort in ("rating", "vote_average.desc"):
             sort_by = "vote_average.desc"
+        elif requested_sort in ("oldest", "primary_release_date.asc", "first_air_date.asc"):
+            sort_by = oldest_sort
         elif requested_sort in ("latest", "year", "primary_release_date.desc", "first_air_date.desc", "seasons", "episodes"):
             sort_by = default_sort
         elif requested_sort in ("popularity", "popularity.desc"):
@@ -1749,6 +2224,8 @@ def discover_latest_tmdb_movies(
 
     if active_preset == "latest":
         preset_vote_count_min = 20 if ((has_filters or has_custom_sort) and sort_by == "vote_average.desc") else 5
+    elif active_preset == "advanced" and sort_by == "vote_average.desc":
+        preset_vote_count_min = 10
 
     # Compute user date bounds and intersect in AND with preset_date_lte
     user_gte: str | None = None
@@ -1823,6 +2300,8 @@ def discover_latest_tmdb_movies(
         if eff_gte and eff_lte and eff_gte > eff_lte:
             empty_intersection = True
         else:
+            if active_preset == "advanced" and sort_by == oldest_sort and not eff_gte:
+                eff_gte = "1890-01-01"
             if eff_gte:
                 params[date_gte_key] = eff_gte
             if eff_lte:
@@ -1833,14 +2312,35 @@ def discover_latest_tmdb_movies(
         params["air_date.gte"] = thirty_days_ago_str
         params["air_date.lte"] = today_str
 
-    if genre_ids_param:
-        params["with_genres"] = "|".join(genre_ids_param)
+    require_animation = (media_type == "anime") or (media_type == "movie" and tecnica == "animation")
+    narrative_genres = [g for g in genre_ids_param if g != str(ANIMATION_GENRE_ID)]
+    parallel_anim_genres: list[str] | None = None
+    postfilter_or_genre_ints: set[int] | None = None
 
+    if require_animation:
+        if not narrative_genres:
+            params["with_genres"] = str(ANIMATION_GENRE_ID)
+        elif len(narrative_genres) == 1:
+            params["with_genres"] = f"{ANIMATION_GENRE_ID},{narrative_genres[0]}"
+        elif len(narrative_genres) <= 4:
+            parallel_anim_genres = narrative_genres
+        else:
+            params["with_genres"] = str(ANIMATION_GENRE_ID)
+            postfilter_or_genre_ints = {int(g) for g in narrative_genres if g.isdigit()}
+    elif narrative_genres:
+        params["with_genres"] = "|".join(narrative_genres)
+
+    excluded_genres: set[int] = set()
     if use_tv_without_genres:
-        requested_genre_ints = {int(g) for g in genre_ids_param if g.isdigit()}
-        remaining_excluded = sorted(_TV_DISCOVER_EXCLUDED_GENRE_IDS - requested_genre_ints)
-        if remaining_excluded:
-            params["without_genres"] = ",".join(str(g) for g in remaining_excluded)
+        requested_genre_ints = {int(g) for g in narrative_genres if g.isdigit()}
+        excluded_genres.update(_TV_DISCOVER_EXCLUDED_GENRE_IDS - requested_genre_ints)
+        if media_type == "tv":
+            excluded_genres.add(ANIMATION_GENRE_ID)
+    elif media_type == "movie" and tecnica == "live":
+        excluded_genres.add(ANIMATION_GENRE_ID)
+
+    if excluded_genres:
+        params["without_genres"] = ",".join(str(g) for g in sorted(excluded_genres))
 
     user_vmin_f: float | None = None
     user_vmax_f: float | None = None
@@ -1906,7 +2406,16 @@ def discover_latest_tmdb_movies(
 
         if fast_mode:
             try:
-                data = _tmdb_get(discover_path, key, {**tv_latest_params, "page": req_page})
+                data = _fetch_discover_page(
+                    discover_path,
+                    key,
+                    tv_latest_params,
+                    req_page,
+                    parallel_anim_genres=parallel_anim_genres,
+                    postfilter_or_genre_ints=postfilter_or_genre_ints,
+                    sort_by="popularity.desc",
+                    date_field=date_field,
+                )
             except WikiHttpError as exc:
                 if exc.status == 401:
                     return {"ok": False, "error": "API Key TMDB non valida (401).", "items": [], "genres": genres_list}
@@ -1934,7 +2443,7 @@ def discover_latest_tmdb_movies(
                     y_val = _extract_year(stub.get(date_field))
                     if y_val not in selected_years_set:
                         continue
-                base_item = _format_discover_movie_as_unified(stub, genre_map, media_type="tv")
+                base_item = _format_discover_movie_as_unified(stub, genre_map, media_type=media_type)
                 cached = _get_cached_tv_summary(sid_int)
                 if cached is not None:
                     last_air = str(cached.get("last_episode_air_date") or "").strip()
@@ -1984,11 +2493,29 @@ def discover_latest_tmdb_movies(
             }
 
         def _fetch_tv_latest_page(page_num: int) -> list[dict[str, Any]]:
-            pdata = _tmdb_get(discover_path, key, {**tv_latest_params, "page": page_num})
+            pdata = _fetch_discover_page(
+                discover_path,
+                key,
+                tv_latest_params,
+                page_num,
+                parallel_anim_genres=parallel_anim_genres,
+                postfilter_or_genre_ints=postfilter_or_genre_ints,
+                sort_by="popularity.desc",
+                date_field=date_field,
+            )
             return pdata.get("results") or []
 
         try:
-            page1_data = _tmdb_get(discover_path, key, {**tv_latest_params, "page": 1})
+            page1_data = _fetch_discover_page(
+                discover_path,
+                key,
+                tv_latest_params,
+                1,
+                parallel_anim_genres=parallel_anim_genres,
+                postfilter_or_genre_ints=postfilter_or_genre_ints,
+                sort_by="popularity.desc",
+                date_field=date_field,
+            )
             page1_results = page1_data.get("results") or []
             raw_total_results = int(page1_data.get("total_results") or len(page1_results))
             raw_total_pages = max(1, int(page1_data.get("total_pages") or 1))
@@ -2043,7 +2570,7 @@ def discover_latest_tmdb_movies(
             last_air = str(det.get("last_episode_air_date") or "").strip()
             if not last_air or last_air > today_str:
                 return None
-            base_item = _format_discover_movie_as_unified(stub, genre_map, media_type="tv")
+            base_item = _format_discover_movie_as_unified(stub, genre_map, media_type=media_type)
             base_item["stagioni"] = det.get("stagioni")
             base_item["episodi"] = det.get("episodi")
             base_item["seasons"] = det.get("seasons") or []
@@ -2153,7 +2680,16 @@ def discover_latest_tmdb_movies(
 
     # Filtered view -> remove 60 limit, return requested page with total_results & total_pages
     try:
-        data = _tmdb_get(discover_path, key, {**params, "page": req_page})
+        data = _fetch_discover_page(
+            discover_path,
+            key,
+            params,
+            req_page,
+            parallel_anim_genres=parallel_anim_genres,
+            postfilter_or_genre_ints=postfilter_or_genre_ints,
+            sort_by=sort_by,
+            date_field=date_field,
+        )
     except WikiHttpError as exc:
         if exc.status == 401:
             return {"ok": False, "error": "API Key TMDB non valida (401).", "items": [], "genres": genres_list}
@@ -2253,7 +2789,19 @@ def _discover_tmdb(query: str, api_key: str, filters: dict[str, Any]) -> dict[st
             params["primary_release_date.lte"] = f"{ymax}-12-31"
 
     genre = str(filters.get("genre") or "").strip()
-    if genre:
+    tecnica = normalize_tecnica(filters.get("tecnica"))
+    if tecnica == "live":
+        if genre == str(ANIMATION_GENRE_ID):
+            return {"groups": []}
+        params["without_genres"] = str(ANIMATION_GENRE_ID)
+        if genre:
+            params["with_genres"] = genre
+    elif tecnica == "animation":
+        if genre and genre != str(ANIMATION_GENRE_ID):
+            params["with_genres"] = f"{ANIMATION_GENRE_ID},{genre}"
+        else:
+            params["with_genres"] = str(ANIMATION_GENRE_ID)
+    elif genre:
         params["with_genres"] = genre
 
     country = _normalize_country_code(str(filters.get("country") or ""))
@@ -2359,6 +2907,11 @@ def _stub_matches_pre_filters(stub: dict[str, Any], filters: dict[str, Any], *, 
         if int(genre) not in (stub.get("genre_ids") or []):
             return False
 
+    if not is_tv:
+        tecnica = normalize_tecnica(filters.get("tecnica"))
+        if tecnica != "all" and ("genre_ids" in stub) and not _stub_matches_movie_tecnica(stub, tecnica):
+            return False
+
     vote_min = str(filters.get("vote_min") or "").strip()
     if vote_min and ("vote_average" in stub) and stub.get("vote_average") is not None:
         try:
@@ -2385,6 +2938,10 @@ def _matches_tmdb_filters(item: dict[str, Any], filters: dict[str, Any]) -> bool
     if genre.isdigit():
         if int(genre) not in (item.get("genre_ids") or []):
             return False
+
+    tecnica = normalize_tecnica(filters.get("tecnica"))
+    if tecnica != "all" and not _stub_matches_movie_tecnica(item, tecnica):
+        return False
 
     country = _normalize_country_code(str(filters.get("country") or ""))
     if country:
@@ -2438,7 +2995,7 @@ def search_tmdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
     has_filters = any(
         str(flt.get(k) or "").strip()
         for k in ("year_min", "year_max", "genre", "country", "vote_min", "person", "dur_min", "dur_max")
-    )
+    ) or (normalize_tecnica(flt.get("tecnica")) != "all")
 
     q = (query or "").strip()
     if not q and not has_filters:
@@ -2485,7 +3042,7 @@ def search_tmdb(query: str, api_key: str, filters: dict[str, Any] | None = None)
     has_pre_filters = any(
         str(flt.get(k) or "").strip()
         for k in ("year_min", "year_max", "genre", "vote_min")
-    )
+    ) or (normalize_tecnica(flt.get("tecnica")) != "all")
     if has_pre_filters:
         all_raw_movies = [m for m in all_raw_movies if _stub_matches_pre_filters(m, flt, is_tv=False)]
     raw_movies = all_raw_movies if export_all else (all_raw_movies[:60] if show_all else all_raw_movies[:15])
@@ -2629,7 +3186,7 @@ def find_tmdb_id_for_title(
     key = (api_key or "").strip()
     if not key:
         return None
-    mtype = "tv" if str(media_type or "movie").strip().lower() == "tv" else "movie"
+    mtype = to_tmdb_media_type(media_type)
     is_tv = mtype == "tv"
     path = "/search/tv" if is_tv else "/search/movie"
 
@@ -2698,24 +3255,74 @@ def find_tmdb_id_for_title(
     return best_id
 
 
+_WATCH_PROVIDERS_CACHE_TTL_SEC: float = 1800.0  # 30 minutes
+_WATCH_PROVIDERS_CACHE_MAX_ENTRIES: int = 512
+_WATCH_PROVIDERS_CACHE: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
+_WATCH_PROVIDERS_CACHE_LOCK = threading.Lock()
+
+
+def clear_tmdb_watch_providers_cache() -> None:
+    """Clear in-memory TMDB watch/providers cache (used by tests)."""
+    with _WATCH_PROVIDERS_CACHE_LOCK:
+        _WATCH_PROVIDERS_CACHE.clear()
+
+
 def get_tmdb_watch_providers_it(
     tmdb_id: int,
     media_type: str = "movie",
     api_key: str = "",
 ) -> dict[str, Any]:
-    """Fetch TMDB watch/providers for Italy (results.IT) plus full results dict for foreign fallback."""
+    """Fetch TMDB watch/providers for Italy (results.IT) plus full results dict for foreign fallback.
+
+    Uses a thread-safe in-memory TTL cache (30 min, capped, keyed without api_key).
+    Errors, timeouts, and HTTP 429 responses are never cached.
+    """
     key = (api_key or "").strip()
     if not key:
         return {"ok": False, "error": "API Key TMDB non configurata.", "it": {}, "results": {}}
-    mtype = "tv" if str(media_type or "movie").strip().lower() == "tv" else "movie"
-    url = f"{TMDB_API_BASE}/{mtype}/{int(tmdb_id)}/watch/providers?{urllib.parse.urlencode({'api_key': key})}"
+    norm_mtype = normalize_media_type(media_type)
+    tmdb_mtype = to_tmdb_media_type(norm_mtype)
+    tid = int(tmdb_id)
+    cache_key = (tmdb_mtype, tid)
+    now = time.monotonic()
+    with _WATCH_PROVIDERS_CACHE_LOCK:
+        cached = _WATCH_PROVIDERS_CACHE.get(cache_key)
+        if cached is not None:
+            ts, payload = cached
+            if (now - ts) < _WATCH_PROVIDERS_CACHE_TTL_SEC:
+                return {
+                    "ok": True,
+                    "tmdb_id": tid,
+                    "media_type": norm_mtype,
+                    "it": dict(payload.get("it") or {}),
+                    "results": dict(payload.get("results") or {}),
+                }
+            _WATCH_PROVIDERS_CACHE.pop(cache_key, None)
+
+    url = f"{TMDB_API_BASE}/{tmdb_mtype}/{tid}/watch/providers?{urllib.parse.urlencode({'api_key': key})}"
     try:
         data = _http_get_json(url, timeout=6.0)
         results = data.get("results") if isinstance(data, dict) and isinstance(data.get("results"), dict) else {}
         it_data = results.get("IT") if isinstance(results.get("IT"), dict) else {}
-        return {"ok": True, "tmdb_id": int(tmdb_id), "media_type": mtype, "it": it_data, "results": results}
+        with _WATCH_PROVIDERS_CACHE_LOCK:
+            if len(_WATCH_PROVIDERS_CACHE) >= _WATCH_PROVIDERS_CACHE_MAX_ENTRIES:
+                # Evict expired entries first, then oldest
+                expired_keys = [
+                    k for k, (ets, _) in _WATCH_PROVIDERS_CACHE.items()
+                    if (now - ets) >= _WATCH_PROVIDERS_CACHE_TTL_SEC
+                ]
+                for ek in expired_keys:
+                    _WATCH_PROVIDERS_CACHE.pop(ek, None)
+                if len(_WATCH_PROVIDERS_CACHE) >= _WATCH_PROVIDERS_CACHE_MAX_ENTRIES:
+                    oldest_k = min(_WATCH_PROVIDERS_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                    _WATCH_PROVIDERS_CACHE.pop(oldest_k, None)
+            _WATCH_PROVIDERS_CACHE[cache_key] = (
+                time.monotonic(),
+                {"it": dict(it_data), "results": dict(results)},
+            )
+        return {"ok": True, "tmdb_id": tid, "media_type": norm_mtype, "it": it_data, "results": results}
     except WikiHttpError as exc:
-        return {"ok": False, "error": f"Errore TMDB (HTTP {exc.status}).", "it": {}, "results": {}}
+        return {"ok": False, "error": f"Errore TMDB (HTTP {exc.status_code}).", "it": {}, "results": {}}
     except Exception as exc:
         return {"ok": False, "error": str(exc), "it": {}, "results": {}}
 
@@ -2953,6 +3560,7 @@ def get_tmdb_creator_tv_shows(
     api_key: str,
     *,
     exclude_tv_id: int | None = None,
+    media_type: str = "tv",
 ) -> list[dict[str, Any]]:
     """Fetch TMDB TV shows genuinely created by `creator_ids` without false positives, with TTL cache.
 
@@ -2963,6 +3571,8 @@ def get_tmdb_creator_tv_shows(
     key = (api_key or "").strip()
     if not key:
         return []
+    raw_mtype = normalize_media_type(media_type, default="tv")
+    target_mtype = raw_mtype if is_tv_like(raw_mtype) else "tv"
 
     resolved_ids: list[int] = []
     for pid in (creator_ids or []):
@@ -2978,15 +3588,24 @@ def get_tmdb_creator_tv_shows(
     if not resolved_ids:
         return []
 
+    def _filter_for_caller(items_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        filtered_out: list[dict[str, Any]] = []
+        for x in items_list:
+            if exclude_tv_id is not None and int(x.get("tmdb_id") or 0) == int(exclude_tv_id):
+                continue
+            if not _stub_matches_tv_media_type(x, target_mtype):
+                continue
+            copied = dict(x)
+            copied["media_type"] = target_mtype
+            filtered_out.append(copied)
+        return filtered_out
+
     cache_key = ("tv", tuple(sorted(resolved_ids)))
     now = time.monotonic()
     with _CREATOR_WORKS_CACHE_LOCK:
         cached = _CREATOR_WORKS_CACHE.get(cache_key)
         if cached and (now - cached[0]) < _CREATOR_WORKS_CACHE_TTL_SEC:
-            return [
-                dict(x) for x in cached[1]
-                if exclude_tv_id is None or int(x.get("tmdb_id") or 0) != int(exclude_tv_id)
-            ]
+            return _filter_for_caller(cached[1])
 
     creator_id_set = set(resolved_ids)
     direct_by_id: dict[int, dict[str, Any]] = {}
@@ -3068,25 +3687,187 @@ def get_tmdb_creator_tv_shows(
         vote_cnt = int(stub.get("vote_count") or 0)
         tmdb_vote = round(float(vote_avg), 1) if (vote_avg and vote_cnt > 0) else None
         poster_path = str(stub.get("poster_path") or "").strip()
-        out.append(
-            {
-                "tmdb_id": sid,
-                "media_type": "tv",
-                "titolo_it": title_it,
-                "titolo_orig": title_orig,
-                "anno": _extract_year(first_air),
-                "release_date": first_air,
-                "tmdb_vote": tmdb_vote,
-                "tmdb_vote_count": vote_cnt,
-                "poster_url": f"https://image.tmdb.org/t/p/w185{poster_path}" if poster_path else "",
-                "sources": ["tmdb"],
-            }
-        )
+        raw_gids = _extract_stub_genre_ids(stub)
+        entry: dict[str, Any] = {
+            "tmdb_id": sid,
+            "media_type": "tv",
+            "titolo_it": title_it,
+            "titolo_orig": title_orig,
+            "anno": _extract_year(first_air),
+            "release_date": first_air,
+            "tmdb_vote": tmdb_vote,
+            "tmdb_vote_count": vote_cnt,
+            "poster_url": f"https://image.tmdb.org/t/p/w185{poster_path}" if poster_path else "",
+            "sources": ["tmdb"],
+        }
+        if raw_gids is not None:
+            entry["genre_ids"] = raw_gids
+        out.append(entry)
 
     with _CREATOR_WORKS_CACHE_LOCK:
         _CREATOR_WORKS_CACHE[cache_key] = (time.monotonic(), [dict(x) for x in out])
 
-    return [
-        x for x in out
-        if exclude_tv_id is None or int(x.get("tmdb_id") or 0) != int(exclude_tv_id)
-    ]
+    return _filter_for_caller(out)
+
+
+_ANIME_LATIN_TITLES_TTL_SEC: float = 12 * 3600.0
+_ANIME_LATIN_TITLES_CACHE: dict[int, tuple[float, list[str]]] = {}
+_ANIME_LATIN_TITLES_LOCK = threading.Lock()
+_ANIME_SEASON_VARIANT_RE = re.compile(
+    r"\b(?:season\s*\d+|\d+(?:st|nd|rd|th)\s+season|part\s*\d+|cour\s*\d+|stagione\s*\d+|parte\s*\d+)\b",
+    re.IGNORECASE,
+)
+
+
+def _norm_latin_dedup_key(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(text or "").strip().lower()).strip()
+
+
+def _is_usable_latin_anime_title(text: str) -> bool:
+    s = str(text or "").strip()
+    if not s or not re.search(r"[A-Za-z]", s):
+        return False
+    # Skip non-Latin-heavy strings (e.g., Kanji/Kana with a stray ASCII token)
+    latin_cnt = len(re.findall(r"[A-Za-z]", s))
+    non_latin_letters = len(re.findall(r"[^\x00-\x7F\u00C0-\u024F]", s))
+    if non_latin_letters > latin_cnt:
+        return False
+    norm = _norm_latin_dedup_key(s)
+    if len(norm.replace(" ", "")) < 3:
+        return False
+    if _ANIME_SEASON_VARIANT_RE.search(s):
+        return False
+    return True
+
+
+def get_tmdb_anime_latin_titles(
+    title_it: str,
+    *,
+    year: int | str | None = None,
+    tmdb_id: int | str | None = None,
+    api_key: str = "",
+    timeout: float = 4.0,
+) -> list[str]:
+    """Fetch on-demand Latin titles (en-US + alternative_titles) for an anime from TMDB with 12h TTL cache."""
+    key = (api_key or "").strip()
+    if not key:
+        return []
+
+    resolved_id: int | None = None
+    if tmdb_id not in (None, ""):
+        try:
+            cand = int(str(tmdb_id).strip())
+            if cand > 0:
+                resolved_id = cand
+        except (ValueError, TypeError):
+            resolved_id = None
+
+    if resolved_id is None:
+        q_title = str(title_it or "").strip()
+        if not q_title:
+            return []
+        try:
+            resolved_id = find_tmdb_id_for_title(q_title, year=year, media_type="tv", api_key=key)
+        except Exception:
+            resolved_id = None
+
+    if resolved_id is None:
+        return []
+
+    now = time.monotonic()
+    with _ANIME_LATIN_TITLES_LOCK:
+        cached = _ANIME_LATIN_TITLES_CACHE.get(resolved_id)
+        if cached and (now - cached[0]) < _ANIME_LATIN_TITLES_TTL_SEC:
+            return list(cached[1])
+
+    params = urllib.parse.urlencode(
+        {
+            "api_key": key,
+            "language": "en-US",
+            "append_to_response": "alternative_titles",
+        }
+    )
+    url = f"{TMDB_API_BASE}/tv/{resolved_id}?{params}"
+    try:
+        data = _http_get_json(url, timeout=timeout)
+    except Exception:
+        return []
+
+    if not isinstance(data, dict):
+        return []
+
+    out: list[str] = []
+    seen_norm: set[str] = set()
+
+    def _add(raw_title: Any) -> None:
+        s = str(raw_title or "").strip()
+        if not _is_usable_latin_anime_title(s):
+            return
+        nk = _norm_latin_dedup_key(s)
+        if not nk or nk in seen_norm:
+            return
+        seen_norm.add(nk)
+        out.append(s)
+
+    # 1. Primary en-US title first
+    _add(data.get("name"))
+
+    # 2. Alternative titles prioritized: JP Romaji -> JP Latin -> US/GB -> IT -> others
+    alt_block = data.get("alternative_titles")
+    alt_results = alt_block.get("results") if isinstance(alt_block, dict) else []
+    if isinstance(alt_results, list):
+        scored: list[tuple[int, int, str]] = []
+        for idx, item in enumerate(alt_results):
+            if not isinstance(item, dict):
+                continue
+            cand_title = str(item.get("title") or "").strip()
+            if not _is_usable_latin_anime_title(cand_title):
+                continue
+            cc = str(item.get("iso_3166_1") or "").strip().upper()
+            ttype = str(item.get("type") or "").strip().lower()
+            if cc == "JP" and "romaji" in ttype:
+                prio = 0
+            elif cc == "JP":
+                prio = 1
+            elif cc in ("US", "GB"):
+                prio = 2
+            elif cc == "IT":
+                prio = 3
+            else:
+                prio = 4
+            scored.append((prio, idx, cand_title))
+        scored.sort(key=lambda x: (x[0], x[1]))
+        for _, _, cand_title in scored:
+            _add(cand_title)
+
+    with _ANIME_LATIN_TITLES_LOCK:
+        _ANIME_LATIN_TITLES_CACHE[resolved_id] = (time.monotonic(), list(out))
+    return out
+
+
+def get_tmdb_wikidata_id(
+    tmdb_id: int,
+    media_type: str = "movie",
+    api_key: str = "",
+    *,
+    timeout: float = 4.0,
+) -> str:
+    """Resolve Wikidata QID on demand via TMDB /{movie|tv}/{id}/external_ids."""
+    key = (api_key or "").strip()
+    if not key:
+        return ""
+    try:
+        tid = int(tmdb_id)
+    except (TypeError, ValueError):
+        return ""
+    if tid <= 0:
+        return ""
+    mtype = normalize_media_type(media_type)
+    kind = "tv" if is_tv_like(mtype) else "movie"
+    url = f"{TMDB_API_BASE}/{kind}/{tid}/external_ids?{urllib.parse.urlencode({'api_key': key})}"
+    try:
+        data = _http_get_json(url, timeout=timeout)
+    except Exception:
+        return ""
+    qid = str((data or {}).get("wikidata_id") or "").strip().upper() if isinstance(data, dict) else ""
+    return qid if re.match(r"^Q\d+$", qid) else ""

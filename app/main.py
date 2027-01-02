@@ -35,6 +35,11 @@ from app.db import (
     update_film,
 )
 from app.exporter import generate_export_bytes
+from app.favorites import (
+    get_favorites_counts,
+    load_favorites,
+    toggle_favorite,
+)
 from app.imdb_datasets import (
     IMDB_ATTRIBUTION,
     ImdbSyncCancelledError,
@@ -45,6 +50,7 @@ from app.imdb_datasets import (
     sync_imdb_datasets,
 )
 from app.omdb import get_omdb_quota_status, search_omdb
+from app.source_registry import serialize_registry_for_ui
 from app.streaming import (
     check_enabled_services_for_title,
     check_paid_provider_availability,
@@ -63,9 +69,12 @@ from app.tmdb import (
     get_tmdb_genres,
     get_tmdb_movie_detail,
     get_tmdb_recommendations,
+    is_tv_like,
+    normalize_media_type,
     get_tmdb_recommendations_for_discover,
     get_tmdb_tv_detail,
     get_tmdb_watch_providers_catalog,
+    get_tmdb_wikidata_id,
     search_tmdb,
     search_tmdb_for_discover,
     suggest_tmdb_titles,
@@ -88,7 +97,7 @@ from app.updater import (
     launch_installer_and_exit,
     uninstall_app,
 )
-from app.wiki import verify_film_wikipedia
+from app.wiki import fetch_wikipedia_criticism, verify_film_wikipedia
 
 UI_DIR = Path(__file__).resolve().parent / "ui"
 
@@ -119,9 +128,15 @@ def _check_free_disk_space(min_gb: float = 1.2) -> tuple[bool, float]:
 class AppContext:
     """Shared runtime state for the local desktop server."""
 
-    def __init__(self, db_path: Path, settings_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        settings_path: Path | None = None,
+        favorites_path: Path | None = None,
+    ) -> None:
         self.db_path = db_path
         self.settings_path = settings_path
+        self.favorites_path = favorites_path
         self.install_jobs: dict[str, dict[str, Any]] = {}
         self.install_cancel_events: dict[str, threading.Event] = {}
         self.pending_exit_installer: Path | None = None
@@ -271,9 +286,17 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         "settings": settings,
                         "omdb_quota": get_omdb_quota_status(),
                         "imdb_status": get_imdb_status(),
+                        "search_sources": serialize_registry_for_ui(settings),
                         "offline": not is_network_online(),
                     }
                 )
+                return
+
+            if path == "/api/search/sources":
+                qs = urllib.parse.parse_qs(parsed.query)
+                mtype = (qs.get("media_type") or [""])[0].strip().lower() or None
+                settings = load_settings(ctx.settings_path)
+                self._send_json({"ok": True, **serialize_registry_for_ui(settings, media_type=mtype)})
                 return
 
             if path == "/api/app-update/check":
@@ -286,6 +309,11 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/settings":
                 self._send_json({"settings": load_settings(ctx.settings_path)})
+                return
+
+            if path == "/api/favorites":
+                favs = load_favorites(ctx.favorites_path)
+                self._send_json({"ok": True, "favorites": favs, "counts": get_favorites_counts(favs)})
                 return
 
             if path == "/api/imdb/status":
@@ -346,11 +374,12 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
             if path == "/api/tmdb/novita":
                 qs = urllib.parse.parse_qs(parsed.query)
                 flat = {k: v[0] for k, v in qs.items() if v}
+                mtype = normalize_media_type(flat.get("media_type"))
                 settings = load_settings(ctx.settings_path)
                 res = discover_latest_tmdb_movies(settings.get("tmdb_api_key", ""), filters=flat)
                 if res.get("items"):
-                    if str(flat.get("media_type") or "movie").strip().lower() == "tv":
-                        res["items"] = [normalize_tv_record(it, source="tmdb") for it in res["items"]]
+                    if is_tv_like(mtype):
+                        res["items"] = [normalize_tv_record(it, source="tmdb", media_type=mtype) for it in res["items"]]
                     res["items"] = enrich_films_with_imdb(res["items"])
                 status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
                 self._send_json(res, status)
@@ -360,13 +389,13 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 qs = urllib.parse.parse_qs(parsed.query)
                 flat = {k: v[0] for k, v in qs.items() if v}
                 q = flat.get("q", "")
-                mtype = str(flat.get("media_type") or "movie").strip().lower()
+                mtype = normalize_media_type(flat.get("media_type"))
                 imdb_min_raw = flat.get("imdb_min", "").strip()
                 imdb_min = float(imdb_min_raw) if imdb_min_raw else None
                 settings = load_settings(ctx.settings_path)
                 fn = (
                     (lambda: search_tv_sources(q, settings.get("tmdb_api_key", ""), filters=flat))
-                    if mtype == "tv"
+                    if is_tv_like(mtype)
                     else (lambda: search_tmdb(q, settings.get("tmdb_api_key", ""), filters=flat))
                 )
                 res, web_items, web_st = _run_with_parallel_web(fn, q, settings)
@@ -420,16 +449,41 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self._send_json(res, 200)
                 return
 
+            if path == "/api/wiki/criticism":
+                qs = urllib.parse.parse_qs(parsed.query)
+                title = (qs.get("title") or [""])[0]
+                orig_title = (qs.get("orig_title") or [""])[0]
+                year = (qs.get("year") or [""])[0]
+                mtype = normalize_media_type((qs.get("media_type") or ["movie"])[0], default="movie")
+                wiki_url = (qs.get("wiki_url") or [""])[0]
+                wikidata_id = (qs.get("wikidata_id") or [""])[0]
+                tmdb_id = (qs.get("tmdb_id") or [""])[0]
+                settings = load_settings(ctx.settings_path)
+                res = fetch_wikipedia_criticism(
+                    title,
+                    orig_title=orig_title,
+                    year=year,
+                    media_type=mtype,
+                    wiki_url=wiki_url,
+                    wikidata_id=wikidata_id,
+                    tmdb_id=tmdb_id,
+                    tmdb_api_key=settings.get("tmdb_api_key", ""),
+                    resolve_tmdb_wikidata_fn=get_tmdb_wikidata_id,
+                )
+                self._send_json(res, 200)
+                return
+
             if path == "/api/unified-search":
                 qs = urllib.parse.parse_qs(parsed.query)
                 flat = {k: v[0] for k, v in qs.items() if v}
                 q = flat.get("q", "")
+                mtype = normalize_media_type(flat.get("media_type") or "movie", default="movie")
                 imdb_min_raw = flat.get("imdb_min", "").strip()
                 imdb_min = float(imdb_min_raw) if imdb_min_raw else None
                 imdb_sort = flat.get("imdb_sort", "").strip()
                 settings = load_settings(ctx.settings_path)
                 try:
-                    res = search_all_sources(ctx.db_path, q, flat, settings)
+                    res = search_all_sources(ctx.db_path, q, flat, settings, media_type=mtype)
                     items = enrich_films_with_imdb(res.get("items") or [])
                     if imdb_min is not None or imdb_sort:
                         items = filter_and_sort_by_imdb(items, imdb_min=imdb_min, sort_by=imdb_sort)
@@ -480,9 +534,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
             if path == "/api/tmdb/suggest":
                 qs = urllib.parse.parse_qs(parsed.query)
                 q = (qs.get("q") or [""])[0]
-                mtype = str((qs.get("media_type") or ["movie"])[0]).strip().lower()
-                if mtype not in ("movie", "tv"):
-                    mtype = "movie"
+                mtype = normalize_media_type((qs.get("media_type") or ["movie"])[0])
                 include_people = str((qs.get("include_people") or [""])[0]).strip().lower() in ("1", "true", "yes")
                 raw_limit = (qs.get("limit") or ["5" if include_people else "8"])[0]
                 try:
@@ -504,9 +556,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
             if path == "/api/tmdb/discover-search":
                 qs = urllib.parse.parse_qs(parsed.query)
                 q = (qs.get("q") or [""])[0]
-                mtype = str((qs.get("media_type") or ["movie"])[0]).strip().lower()
-                if mtype not in ("movie", "tv"):
-                    mtype = "movie"
+                mtype = normalize_media_type((qs.get("media_type") or ["movie"])[0])
                 raw_pid = (qs.get("person_id") or [""])[0].strip()
                 pid_val = int(raw_pid) if raw_pid.isdigit() else None
                 raw_limit = (qs.get("limit") or ["30"])[0]
@@ -523,8 +573,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     limit=limit_val,
                 )
                 if res.get("items"):
-                    if mtype == "tv":
-                        res["items"] = [normalize_tv_record(it, source="tmdb") for it in res["items"]]
+                    if is_tv_like(mtype):
+                        res["items"] = [normalize_tv_record(it, source="tmdb", media_type=mtype) for it in res["items"]]
                     res["items"] = enrich_films_with_imdb(res["items"])
                 status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
                 self._send_json(res, status)
@@ -533,9 +583,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
             if path == "/api/tmdb/recommendations":
                 qs = urllib.parse.parse_qs(parsed.query)
                 raw_id = (qs.get("id") or [""])[0]
-                mtype = str((qs.get("media_type") or ["movie"])[0]).strip().lower()
-                if mtype not in ("movie", "tv"):
-                    mtype = "movie"
+                mtype = normalize_media_type((qs.get("media_type") or ["movie"])[0])
                 mode = str((qs.get("mode") or [""])[0]).strip().lower()
                 if not raw_id.isdigit():
                     self._send_json({"ok": False, "items": [], "error": "ID TMDB non valido."}, 400)
@@ -555,8 +603,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                             limit=limit_val,
                         )
                         if res.get("items"):
-                            if mtype == "tv":
-                                res["items"] = [normalize_tv_record(it, source="tmdb") for it in res["items"]]
+                            if is_tv_like(mtype):
+                                res["items"] = [normalize_tv_record(it, source="tmdb", media_type=mtype) for it in res["items"]]
                             res["items"] = enrich_films_with_imdb(res["items"])
                         status = 400 if res.get("missing_key") else (502 if res.get("error") else 200)
                         self._send_json(res, status)
@@ -635,7 +683,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/dictionary/same-creator":
                 qs = urllib.parse.parse_qs(parsed.query)
-                mtype = str((qs.get("media_type") or ["movie"])[0]).strip().lower()
+                mtype = normalize_media_type((qs.get("media_type") or ["movie"])[0])
                 raw_names = (qs.get("names") or [""])[0]
                 raw_pids = (qs.get("person_ids") or [""])[0]
                 ex_tmdb = (qs.get("exclude_tmdb_id") or [""])[0].strip()
@@ -690,10 +738,20 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     if mode == "list" and export_all and filters is not None:
                         if source == "tmdb":
                             settings = load_settings(ctx.settings_path)
-                            tmdb_res = search_tmdb(
-                                query or str(filters.get("q") or ""),
-                                settings.get("tmdb_api_key", ""),
-                                filters={**filters, "show_all": "1", "export_all": "1"},
+                            export_mtype = normalize_media_type(filters.get("media_type"))
+                            export_filters = {**filters, "show_all": "1", "export_all": "1"}
+                            tmdb_res = (
+                                search_tv_sources(
+                                    query or str(filters.get("q") or ""),
+                                    settings.get("tmdb_api_key", ""),
+                                    filters=export_filters,
+                                )
+                                if is_tv_like(export_mtype)
+                                else search_tmdb(
+                                    query or str(filters.get("q") or ""),
+                                    settings.get("tmdb_api_key", ""),
+                                    filters=export_filters,
+                                )
                             )
                             if tmdb_res.get("groups"):
                                 groups = tmdb_res["groups"]
@@ -830,6 +888,21 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 self._send_json({"ok": True, "settings": saved})
                 return
 
+            if path == "/api/favorites/toggle":
+                try:
+                    res = toggle_favorite(
+                        data.get("media_type"),
+                        data.get("tmdb_id"),
+                        data.get("item") if isinstance(data.get("item"), dict) else None,
+                        favorites_path=ctx.favorites_path,
+                    )
+                    self._send_json(res, 200)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, 400)
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, 500)
+                return
+
             if path == "/api/update":
                 try:
                     updated = update_film(ctx.db_path, data, mark_edited=True)
@@ -920,7 +993,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     youtube_enabled=bool(settings.get("streaming_youtube_enabled", False)),
                     archive_enabled=bool(settings.get("streaming_archive_enabled", True)),
                     arte_enabled=bool(settings.get("streaming_arte_enabled", False)),
-                    include_all_supported=True,
+                    include_all_supported=False,
+                    include_all_tmdb_providers=True,
                     api_key=str(settings.get("tmdb_api_key") or ""),
                 )
                 self._send_json(res)
@@ -969,6 +1043,10 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 fallback_domains = settings.get("streaming_fallback_domains") if isinstance(settings.get("streaming_fallback_domains"), dict) else {}
                 domain_order = settings.get("streaming_domain_order") if isinstance(settings.get("streaming_domain_order"), list) else []
                 enabled_domains = settings.get("streaming_enabled_domains") if isinstance(settings.get("streaming_enabled_domains"), dict) else {}
+                anime_fallback_domains = settings.get("streaming_anime_fallback_domains") if isinstance(settings.get("streaming_anime_fallback_domains"), dict) else {}
+                anime_domain_order = settings.get("streaming_anime_domain_order") if isinstance(settings.get("streaming_anime_domain_order"), list) else []
+                anime_enabled_domains = settings.get("streaming_anime_enabled_domains") if isinstance(settings.get("streaming_anime_enabled_domains"), dict) else {}
+                anime_custom_sources = settings.get("streaming_anime_custom_sources") if isinstance(settings.get("streaming_anime_custom_sources"), list) else []
                 raiplay_enabled = bool(settings.get("streaming_raiplay_enabled", True))
                 tmdb_api_key = str(settings.get("tmdb_api_key") or "").strip()
                 tmdb_id = data.get("tmdb_id")
@@ -981,6 +1059,7 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     refreshed = result.pop("refreshed_domains", None)
                     updated_at = str(result.get("channels_updated_at") or "").strip()
                     if isinstance(refreshed, dict) and refreshed:
+                        # Update only shared streaming_fallback_domains; never overwrite streaming_anime_fallback_domains
                         settings["streaming_fallback_domains"] = refreshed
                     if updated_at:
                         settings["streaming_channels_last_updated"] = updated_at
@@ -1013,6 +1092,10 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         fallback_domains=fallback_domains,
                         domain_order=domain_order,
                         enabled_domains=enabled_domains,
+                        anime_fallback_domains=anime_fallback_domains,
+                        anime_domain_order=anime_domain_order,
+                        anime_enabled_domains=anime_enabled_domains,
+                        anime_custom_sources=anime_custom_sources,
                         raiplay_enabled=raiplay_enabled,
                         tmdb_api_key=tmdb_api_key,
                         tmdb_id=tmdb_id,
@@ -1042,6 +1125,10 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     fallback_domains=fallback_domains,
                     domain_order=domain_order,
                     enabled_domains=enabled_domains,
+                    anime_fallback_domains=anime_fallback_domains,
+                    anime_domain_order=anime_domain_order,
+                    anime_enabled_domains=anime_enabled_domains,
+                    anime_custom_sources=anime_custom_sources,
                     raiplay_enabled=raiplay_enabled,
                     tmdb_api_key=tmdb_api_key,
                     tmdb_id=tmdb_id,

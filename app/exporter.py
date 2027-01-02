@@ -162,7 +162,7 @@ def _extract_film_record(film: dict[str, Any], categoria: str = "") -> dict[str,
         r_parts = []
         for r in film["ratings"]:
             lbl = str(r.get("label") or r.get("source") or "").strip()
-            disp = str(r.get("display") or "").strip()
+            disp = str(r.get("display") or r.get("value") or "").strip()
             if disp:
                 r_parts.append(f"[{lbl}] {disp}" if lbl else disp)
         if r_parts:
@@ -200,6 +200,12 @@ def _extract_film_record(film: dict[str, Any], categoria: str = "") -> dict[str,
     if film.get("source") == "unified" and isinstance(film.get("source_labels"), list) and film["source_labels"]:
         source_label = " · ".join(str(x) for x in film["source_labels"] if x)
 
+    raw_wiki_crit = film.get("wiki_criticism")
+    if isinstance(raw_wiki_crit, dict):
+        wiki_crit_text = str(raw_wiki_crit.get("text") or "").strip()
+    else:
+        wiki_crit_text = str(raw_wiki_crit or "").strip()
+
     return {
         "categoria": categoria,
         "titolo": str(film.get("titolo_it") or "(Senza titolo)").strip(),
@@ -212,6 +218,7 @@ def _extract_film_record(film: dict[str, Any], categoria: str = "") -> dict[str,
         "voto": voto_text,
         "cast": str(film.get("cast") or "").strip(),
         "recensione": rec_text,
+        "critica_wikipedia": wiki_crit_text,
         "sorgente": source_label,
     }
 
@@ -318,7 +325,12 @@ def export_to_xlsx(
         ws.cell(row=3, column=2, value="Valore").font = hdr_font
         ws.cell(row=3, column=2).fill = hdr_fill
         row_idx = 4
-        for key, label in EXPORT_COLUMNS:
+        single_columns = [
+            *EXPORT_COLUMNS[:-1],
+            ("critica_wikipedia", "Critica Wikipedia"),
+            EXPORT_COLUMNS[-1],
+        ]
+        for key, label in single_columns:
             val = rec.get(key, "")
             if not val:
                 continue
@@ -540,7 +552,14 @@ def export_to_pdf(
                 pdf.set_font(font_family, "", 8.6)
                 pdf.multi_cell(inner_w, 4.4, _txt(" · ".join(meta_parts)))
 
-            for key, label in (("regia", "Regia"), ("cast", "Cast"), ("recensione", "Recensione / Trama")):
+            pdf_fields: list[tuple[str, str]] = [
+                ("regia", "Regia"),
+                ("cast", "Cast"),
+                ("recensione", "Recensione / Trama"),
+            ]
+            if mode == "single":
+                pdf_fields.append(("critica_wikipedia", "Critica Wikipedia"))
+            for key, label in pdf_fields:
                 val = rec.get(key, "")
                 if val:
                     pdf.set_x(inner_x)
@@ -795,9 +814,30 @@ def export_to_docx(
                 rm.font.size = Pt(9)
                 rm.font.color.rgb = rgb_muted
 
-            for key, label in (("regia", "Regia"), ("cast", "Cast"), ("recensione", "Recensione / Trama")):
+            docx_fields: list[tuple[str, str]] = [
+                ("regia", "Regia"),
+                ("cast", "Cast"),
+                ("recensione", "Recensione / Trama"),
+            ]
+            if mode == "single":
+                docx_fields.append(("critica_wikipedia", "Critica Wikipedia"))
+            for key, label in docx_fields:
                 val = rec.get(key, "")
                 if not val:
+                    continue
+                if key == "critica_wikipedia":
+                    paras = [p.strip() for p in re.split(r"\n{2,}", val) if p.strip()]
+                    for p_idx, para_txt in enumerate(paras):
+                        fp = fc.add_paragraph()
+                        fp.paragraph_format.space_after = Pt(2)
+                        if p_idx == 0:
+                            rl = fp.add_run(f"{label}: ")
+                            rl.bold = True
+                            rl.font.size = Pt(9.5)
+                            rl.font.color.rgb = rgb_text
+                        rv = fp.add_run(para_txt)
+                        rv.font.size = Pt(9.5)
+                        rv.font.color.rgb = RGBColor(30, 41, 59)
                     continue
                 fp = fc.add_paragraph()
                 fp.paragraph_format.space_after = Pt(2)

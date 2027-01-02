@@ -5,19 +5,19 @@
 
 ## Git & Version State
 <!-- SNAPSHOT_GIT_START -->
-- **Ultimo aggiornamento:** `2027-01-01 02:41 UTC`
+- **Ultimo aggiornamento:** `2027-01-02 02:13 UTC`
 - **Branch attivo:** `dev`
-- **Versione:** `1.0.41 (stable, from app/__init__.py)`
+- **Versione:** `1.1.0 (stable, from app/__init__.py)`
 - **Stato Git (`git status --short`):**
   - `M STATO_PROGETTO.md`
   - ` M app/__init__.py`
 - **Ultimi commit:**
-  - `5d924d7 fix(search): pre-filter TMDB stubs before slicing, improve unified ranking/filters, and release v1.0.41-beta.1`
-  - `dc5f0dd chore(release): bump version to 1.0.40`
-  - `b44dbc6 chore(release): bump version to v1.0.40-beta.6`
-  - `c801051 feat(search): split search selectors into 2 centered rows and fix crimson adv toggle active state`
-  - `c4c3d3c feat(search): restyle 4x3 advanced filter drawer, add TROVATO IN and IMDb sort in results panel`
-- **Ultimi tag:** `v1.0.41-beta.1`, `v1.0.40`, `v1.0.40-beta.6`, `v1.0.40-beta.5`, `v1.0.40-beta.4`
+  - `35ebc0b refactor(ui): remove main search bar source dropdown, keep multi-source in advanced search, and release v1.1.0-beta.2`
+  - `4995386 feat(wiki,modal,export): add on-demand Italian Wikipedia criticism section to dictionary modal and single-card exports`
+  - `7aba81d fix(ui,streaming): single-bottle loading, centered settings loaders, reliable badge observer, strict Archive.org matching, and release v1.1.0-beta.1`
+  - `647a570 fix(ui): elevate search dropdowns above results, restyle search bar pill, and release v1.0.42-beta.4`
+  - `a0cc229 fix(streaming): observe visible card containers for platform badges and harden foreign fallback`
+- **Ultimi tag:** `v1.1.0-beta.2`, `v1.1.0-beta.1`, `v1.0.42-beta.4`, `v1.0.42-beta.3`, `v1.0.42-beta.2`
 <!-- SNAPSHOT_GIT_END -->
 
 ## Governance Files

@@ -96,6 +96,22 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "ilgeniodellostreaming_cam": True,
         "altadefinizione01": True,
     },
+    "streaming_anime_fallback_domains": {},
+    "streaming_anime_domain_order": [
+        "streamingcommunity",
+        "animeunity",
+        "animesaturn",
+        "animeforce",
+        "animeworld",
+    ],
+    "streaming_anime_enabled_domains": {
+        "streamingcommunity": True,
+        "animeunity": True,
+        "animesaturn": True,
+        "animeforce": True,
+        "animeworld": True,
+    },
+    "streaming_anime_custom_sources": [],
     "streaming_paid_subscriptions": {
         "netflix": True,
         "prime_video": True,

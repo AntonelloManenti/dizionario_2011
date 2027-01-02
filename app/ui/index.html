@@ -16,11 +16,11 @@
 
   <div id="hero" class="hero">
     <h1 class="brand">Mestolo 2011 <span id="betaBadge" class="beta-badge" style="display:none;" title="Versione Beta">β BETA</span></h1>
-    <p class="subtitle">Film e serie tv</p>
+    <p class="subtitle">Film, Serie TV e Anime</p>
     <div class="main-mode-row" role="tablist" aria-label="Modalità principale">
       <div class="main-mode-toggle">
         <button type="button" id="modeSearchBtn" class="main-mode-btn is-search active" role="tab" aria-selected="true" onclick="setAppMode('search')">Cerca nel dizionario</button>
-        <button type="button" id="modeDiscoverBtn" class="main-mode-btn is-discover" role="tab" aria-selected="false" onclick="setAppMode('discover')">Sfoglia e scopri</button>
+        <button type="button" id="modeDiscoverBtn" class="main-mode-btn is-discover" role="tab" aria-selected="false" onclick="setAppMode('discover')">Sfoglia e vedi</button>
       </div>
       <button type="button" id="aiSettingsBtn" class="btn-link hero-settings-btn" title="Impostazioni" aria-label="Impostazioni">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -29,261 +29,53 @@
         </svg>
       </button>
     </div>
+    <div class="media-toggle-row">
+      <div class="source-toggle" role="tablist" aria-label="Tipo di contenuto">
+        <button type="button" id="mediaFilmBtn" class="source-btn active" role="tab" aria-selected="true" onclick="setMediaType('movie')">Film</button>
+        <button type="button" id="mediaTvBtn" class="source-btn" role="tab" aria-selected="false" onclick="setMediaType('tv')">Serie TV</button>
+        <button type="button" id="mediaAnimeBtn" class="source-btn" role="tab" aria-selected="false" onclick="setMediaType('anime')">Anime</button>
+      </div>
+    </div>
+
     <div id="searchBarRow" class="search-bar-row">
       <form id="searchForm" class="search-box" autocomplete="off">
+        <span class="search-box-icon" aria-hidden="true">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="7.5"></circle>
+            <line x1="20.5" y1="20.5" x2="16.4" y2="16.4"></line>
+          </svg>
+        </span>
         <input id="q" type="text" placeholder="Scrivi un titolo, un regista, un attore o una parola..." autofocus />
-        <button type="submit" class="btn-primary-gold">Cerca</button>
+        <span class="search-box-divider" aria-hidden="true"></span>
+        <div class="search-box-controls">
+          <button type="button" id="dictAdvOpenBtn" class="search-adv-btn" aria-haspopup="dialog" aria-expanded="false" onclick="openDictAdvModal()">Ricerca avanzata</button>
+          <button type="submit" class="btn-primary-gold">Cerca</button>
+        </div>
       </form>
     </div>
-
-    <div class="adv-toggle-row">
-      <div class="media-toggle-row">
-        <div class="source-toggle" role="tablist" aria-label="Tipo di contenuto">
-          <button type="button" id="mediaFilmBtn" class="source-btn active" role="tab" aria-selected="true" onclick="setMediaType('movie')">Film</button>
-          <button type="button" id="mediaTvBtn" class="source-btn" role="tab" aria-selected="false" onclick="setMediaType('tv')">Serie TV</button>
-        </div>
-      </div>
-      <div id="searchFiltersRow" class="search-filters-row">
-        <div id="searchSourcesToggle" class="source-toggle" role="tablist" aria-label="Fonti di ricerca">
-          <button type="button" id="sourceAllBtn" class="source-btn active" role="tab" aria-selected="true" onclick="setSearchSource('all')">Tutte le fonti</button>
-          <button type="button" id="sourceLocalBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('local')">Mereghetti 2011</button>
-          <button type="button" id="sourceTmdbBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('tmdb')">TMDB</button>
-          <button type="button" id="sourceOmdbBtn" class="source-btn" role="tab" aria-selected="false" onclick="setSearchSource('omdb')">OMDb</button>
-        </div>
-        <button type="button" id="advToggle" class="adv-toggle-btn" aria-expanded="false" aria-controls="advPanel">Filtri avanzati ▾</button>
-      </div>
-    </div>
   </div>
 
-  <div id="advPanel" class="adv-panel" aria-label="Filtri avanzati">
-    <div id="advAllFilters" class="adv-grid">
-      <div class="adv-field" id="fieldAllYearMin">
-        <label for="allYearMin">
-          <span>ANNO DA</span>
-          <span class="adv-label-dots" id="dotsAllYearMin" title="Mereghetti · TMDB · OMDb">
-            <span class="search-src-dot local" aria-hidden="true"></span>
-            <span class="search-src-dot tmdb" aria-hidden="true"></span>
-            <span class="search-src-dot omdb" aria-hidden="true"></span>
-          </span>
-        </label>
-        <input id="allYearMin" type="number" placeholder="es. 1980" min="1895" max="2027" />
-      </div>
-      <div class="adv-field" id="fieldAllYearMax">
-        <label for="allYearMax">
-          <span>ANNO A</span>
-          <span class="adv-label-dots" id="dotsAllYearMax" title="Mereghetti · TMDB · OMDb">
-            <span class="search-src-dot local" aria-hidden="true"></span>
-            <span class="search-src-dot tmdb" aria-hidden="true"></span>
-            <span class="search-src-dot omdb" aria-hidden="true"></span>
-          </span>
-        </label>
-        <input id="allYearMax" type="number" placeholder="es. 2025" min="1895" max="2027" />
-      </div>
-      <div class="adv-field" id="fieldAllDurMin">
-        <label for="allDurMin">
-          <span>DURATA MIN (MIN)</span>
-          <span class="adv-label-dots" id="dotsAllDurMin" title="Mereghetti · TMDB">
-            <span class="search-src-dot local" aria-hidden="true"></span>
-            <span class="search-src-dot tmdb" aria-hidden="true"></span>
-          </span>
-        </label>
-        <input id="allDurMin" type="number" placeholder="es. 60" min="1" max="999" />
-      </div>
-      <div class="adv-field" id="fieldAllDurMax">
-        <label for="allDurMax">
-          <span>DURATA MAX (MIN)</span>
-          <span class="adv-label-dots" id="dotsAllDurMax" title="Mereghetti · TMDB">
-            <span class="search-src-dot local" aria-hidden="true"></span>
-            <span class="search-src-dot tmdb" aria-hidden="true"></span>
-          </span>
-        </label>
-        <input id="allDurMax" type="number" placeholder="es. 150" min="1" max="999" />
-      </div>
-
-      <div class="adv-field" id="fieldAllGenre">
-        <label for="allTmdbGenre">
-          <span>GENERE</span>
-          <span class="adv-label-dots" title="TMDB">
-            <span class="search-src-dot tmdb" aria-hidden="true"></span>
-          </span>
-        </label>
-        <select id="allTmdbGenre">
-          <option value="">Tutti i generi</option>
-          <option value="28">Azione</option>
-          <option value="12">Avventura</option>
-          <option value="16">Animazione</option>
-          <option value="35">Commedia</option>
-          <option value="80">Crime</option>
-          <option value="99">Documentario</option>
-          <option value="18">Dramma</option>
-          <option value="10751">Famiglia</option>
-          <option value="14">Fantasy</option>
-          <option value="36">Storia</option>
-          <option value="27">Horror</option>
-          <option value="10402">Musica</option>
-          <option value="9648">Mistero</option>
-          <option value="10749">Romance</option>
-          <option value="878">Fantascienza</option>
-          <option value="53">Thriller</option>
-          <option value="10752">Guerra</option>
-          <option value="37">Western</option>
-        </select>
-      </div>
-      <div class="adv-field" id="fieldAllPaese">
-        <label for="allPaese">
-          <span>PAESE</span>
-          <span class="adv-label-dots" id="dotsAllPaese" title="Mereghetti · TMDB">
-            <span class="search-src-dot local" aria-hidden="true"></span>
-            <span class="search-src-dot tmdb" aria-hidden="true"></span>
-          </span>
-        </label>
-        <input id="allPaese" type="text" list="tmdbCountryList" placeholder="es. Italia, Usa, IT..." />
-        <datalist id="tmdbCountryList">
-          <option value="IT">Italia</option>
-          <option value="US">Stati Uniti</option>
-          <option value="FR">Francia</option>
-          <option value="GB">Regno Unito</option>
-          <option value="DE">Germania</option>
-          <option value="ES">Spagna</option>
-          <option value="JP">Giappone</option>
-          <option value="KR">Corea del Sud</option>
-          <option value="CA">Canada</option>
-          <option value="BR">Brasile</option>
-        </datalist>
-      </div>
-      <div class="adv-field" id="fieldAllPerson">
-        <label for="allTmdbPerson">
-          <span>REGISTA / ATTORE</span>
-          <span class="adv-label-dots" title="TMDB">
-            <span class="search-src-dot tmdb" aria-hidden="true"></span>
-          </span>
-        </label>
-        <input id="allTmdbPerson" type="text" placeholder="es. Scorsese, De Niro..." />
-      </div>
-      <div class="adv-field" id="fieldAllColore">
-        <label for="allColore">
-          <span>COLORE</span>
-          <span class="adv-label-dots" title="Mereghetti">
-            <span class="search-src-dot local" aria-hidden="true"></span>
-          </span>
-        </label>
-        <select id="allColore">
-          <option value="">Tutti</option>
-          <option value="col">Colori (col)</option>
-          <option value="b/n">Bianco e nero (b/n)</option>
-        </select>
-      </div>
-
-      <div class="adv-field" id="fieldAllStarsMin">
-        <label for="allStarsMin">
-          <span>STELLE MIN</span>
-          <span class="adv-label-dots" title="Mereghetti">
-            <span class="search-src-dot local" aria-hidden="true"></span>
-          </span>
-        </label>
-        <select id="allStarsMin">
-          <option value="">Qualsiasi</option>
-          <option value="0.5">0.5 ★</option>
-          <option value="1">1.0 ★</option>
-          <option value="1.5">1.5 ★</option>
-          <option value="2">2.0 ★</option>
-          <option value="2.5">2.5 ★</option>
-          <option value="3">3.0 ★</option>
-          <option value="3.5">3.5 ★</option>
-          <option value="4">4.0 ★</option>
-        </select>
-      </div>
-      <div class="adv-field" id="fieldAllStarsMax">
-        <label for="allStarsMax">
-          <span>STELLE MAX</span>
-          <span class="adv-label-dots" title="Mereghetti">
-            <span class="search-src-dot local" aria-hidden="true"></span>
-          </span>
-        </label>
-        <select id="allStarsMax">
-          <option value="">Qualsiasi</option>
-          <option value="0.5">0.5 ★</option>
-          <option value="1">1.0 ★</option>
-          <option value="1.5">1.5 ★</option>
-          <option value="2">2.0 ★</option>
-          <option value="2.5">2.5 ★</option>
-          <option value="3">3.0 ★</option>
-          <option value="3.5">3.5 ★</option>
-          <option value="4">4.0 ★</option>
-        </select>
-      </div>
-      <div class="adv-field" id="fieldAllVoteMin">
-        <label for="allTmdbVoteMin">
-          <span>VOTO TMDB MIN</span>
-          <span class="adv-label-dots" title="TMDB">
-            <span class="search-src-dot tmdb" aria-hidden="true"></span>
-          </span>
-        </label>
-        <select id="allTmdbVoteMin">
-          <option value="">Qualsiasi</option>
-          <option value="5">5.0+</option>
-          <option value="6">6.0+</option>
-          <option value="6.5">6.5+</option>
-          <option value="7">7.0+</option>
-          <option value="7.5">7.5+</option>
-          <option value="8">8.0+</option>
-          <option value="8.5">8.5+</option>
-        </select>
-      </div>
-      <div class="adv-field" id="fieldAllImdbMin">
-        <label for="allImdbMin">
-          <span>VOTO IMDB MIN</span>
-          <span class="adv-label-dots" title="IMDb locale · OMDb">
-            <span class="search-src-dot omdb" aria-hidden="true"></span>
-          </span>
-        </label>
-        <select id="allImdbMin">
-          <option value="">Qualsiasi</option>
-          <option value="5">≥ 5.0</option>
-          <option value="6">≥ 6.0</option>
-          <option value="6.5">≥ 6.5</option>
-          <option value="7">≥ 7.0</option>
-          <option value="7.5">≥ 7.5</option>
-          <option value="8">≥ 8.0</option>
-          <option value="8.5">≥ 8.5</option>
-        </select>
-      </div>
-    </div>
-
-    <div class="adv-checks">
-      <div class="adv-checks-title">CAMPI DI RICERCA</div>
-      <div class="adv-checks-row">
-        <div class="adv-field-chips">
-          <label class="adv-field-chip is-checked"><input type="checkbox" name="fields" value="titolo_it" checked /><span class="adv-chip-check" aria-hidden="true">✓</span>Titolo</label>
-          <label class="adv-field-chip is-checked"><input type="checkbox" name="fields" value="titolo_orig" checked /><span class="adv-chip-check" aria-hidden="true">✓</span>Titolo orig.</label>
-          <label class="adv-field-chip is-checked"><input type="checkbox" name="fields" value="regista" checked /><span class="adv-chip-check" aria-hidden="true">✓</span>Regista</label>
-          <label class="adv-field-chip is-checked"><input type="checkbox" name="fields" value="cast" checked /><span class="adv-chip-check" aria-hidden="true">✓</span>Cast</label>
-          <label class="adv-field-chip is-checked"><input type="checkbox" name="fields" value="recensione" checked /><span class="adv-chip-check" aria-hidden="true">✓</span>Recensione</label>
-          <label class="adv-field-chip is-checked"><input type="checkbox" name="fields" value="paese" checked /><span class="adv-chip-check" aria-hidden="true">✓</span>Paese</label>
-          <label class="adv-field-chip is-checked"><input type="checkbox" name="fields" value="anno" checked /><span class="adv-chip-check" aria-hidden="true">✓</span>Anno</label>
-        </div>
-        <div class="adv-dot-legend" aria-label="Legenda fonti">
-          <span class="adv-dot-legend-item"><span class="search-src-dot local" aria-hidden="true"></span>Mereghetti</span>
-          <span class="adv-dot-legend-item"><span class="search-src-dot tmdb" aria-hidden="true"></span>TMDB</span>
-          <span class="adv-dot-legend-item"><span class="search-src-dot omdb" aria-hidden="true"></span>IMDb/OMDb</span>
-        </div>
-      </div>
-    </div>
-
-    <div class="adv-actions">
-      <span id="advFilterHint" class="adv-filter-hint">Modifica i filtri e premi «Applica filtri» per aggiornare i risultati</span>
-      <div class="adv-actions-btns">
-        <button type="button" id="resetBtn" class="adv-reset-pill">↻ Chiudi e azzera filtri</button>
-        <button type="button" id="applyFiltersBtn" class="adv-apply-pill" disabled>Applica filtri</button>
-      </div>
-    </div>
-  </div>
+  <datalist id="tmdbCountryList">
+    <option value="IT">Italia</option>
+    <option value="US">Stati Uniti</option>
+    <option value="FR">Francia</option>
+    <option value="GB">Regno Unito</option>
+    <option value="DE">Germania</option>
+    <option value="ES">Spagna</option>
+    <option value="JP">Giappone</option>
+    <option value="KR">Corea del Sud</option>
+    <option value="CA">Canada</option>
+    <option value="BR">Brasile</option>
+  </datalist>
 
   <div id="results" class="results">
     <div id="resultsSearch" class="results-pane"></div>
     <div id="resultsDiscoverMovie" class="results-pane" style="display:none;"></div>
     <div id="resultsDiscoverTv" class="results-pane" style="display:none;"></div>
+    <div id="resultsDiscoverAnime" class="results-pane" style="display:none;"></div>
   </div>
+
+  <div id="dictAdvModal" class="dict-adv-backdrop" role="dialog" aria-modal="true" aria-labelledby="dictAdvTitle"></div>
 
   <div id="modal" class="modal-backdrop" role="dialog" aria-modal="true">
     <div class="modal-card">

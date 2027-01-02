@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
+import difflib
 import html
+from html.parser import HTMLParser
 import json
 import re
+import threading
+import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -25,7 +31,26 @@ FIELD_LABELS = {
     "regista": "Regia",
     "cast": "Cast",
 }
-FILM_INSTANCE_QIDS = {"Q11424", "Q24862", "Q506240", "Q202866", "Q29168811"}
+FILM_INSTANCE_QIDS = {
+    "Q11424",     # film
+    "Q24869",     # feature film
+    "Q24862",     # short film
+    "Q506240",    # television film
+    "Q202866",    # animated film
+    "Q29168811",  # animated feature film
+    "Q17517379",  # animated short film
+    "Q93204",     # documentary film
+    "Q226730",    # silent film
+    "Q1261214",   # direct-to-video film
+    "Q20650540",  # anime film
+}
+TV_INSTANCE_QIDS = {
+    "Q5398426",    # television series
+    "Q1259759",    # miniseries
+    "Q63952888",   # anime television series
+    "Q581714",     # animated series
+    "Q117467246",  # animated television series
+}
 
 
 class WikiHttpError(RuntimeError):
@@ -636,3 +661,960 @@ def search_web_for_ai(query: str, max_results: int = 4) -> list[dict[str, str]]:
             pass
 
     return results[:max_results]
+
+
+# ======================== WIKIPEDIA IT CRITICISM EXTRACTION ========================
+
+ANIME_INSTANCE_QIDS = TV_INSTANCE_QIDS | {
+    "Q1107",       # anime
+    "Q220898",     # original video animation (OVA)
+}
+
+_WIKI_CRITICISM_CACHE: OrderedDict[tuple[str, ...], tuple[float, float, dict[str, Any]]] = OrderedDict()
+_WIKI_CRITICISM_CACHE_LOCK = threading.Lock()
+_WIKI_CRITICISM_CACHE_MAX_ENTRIES = 256
+_WIKI_CRITICISM_TTL_FOUND_SEC = 21600.0  # 6 hours
+_WIKI_CRITICISM_TTL_MISS_SEC = 1800.0    # 30 minutes
+_WIKI_CRITICISM_MIN_CHARS = 80
+_WIKI_CRITICISM_TIMEOUT = 7.0
+
+_CRITICISM_SECTION_WHITELIST = frozenset({
+    "accoglienza",
+    "critica",
+    "accoglienza critica",
+    "accoglienza della critica",
+    "giudizio della critica",
+    "ricezione",
+    "ricezione critica",
+    "critica cinematografica",
+    "critica televisiva",
+})
+
+_CRITICISM_NOISE_EXACT = frozenset({
+    "incassi",
+    "botteghino",
+    "box office",
+    "incassi e botteghino",
+    "distribuzione",
+    "riconoscimenti",
+    "premi",
+    "premi e riconoscimenti",
+    "home video",
+    "edizioni home video",
+    "edizione home video",
+    "censura",
+    "marketing",
+    "promozione",
+    "pubblico",
+    "ascolti",
+    "audience",
+    "note",
+    "bibliografia",
+    "voci correlate",
+    "collegamenti esterni",
+    "colonna sonora",
+    "sequel",
+    "remake",
+    "spin off",
+    "spinoff",
+    "adattamenti",
+    "curiosita",
+})
+
+_CRITICISM_NOISE_KEYWORDS = (
+    "incass",
+    "botteghin",
+    "box office",
+    "riconosciment",
+    "premi",
+    "home video",
+    "distribuzion",
+    "censura",
+    "marketing",
+    "promozion",
+    "ascolt",
+    "audience",
+    "pubblico",
+    "bibliografia",
+    "voci correlate",
+    "collegamenti esterni",
+)
+
+_WIKI_EXCLUDED_NON_ANIME_TITLE_RE = re.compile(
+    r"\(\s*(?:disambigua|album|singolo|ep|brano musicale|canzone|romanzo|libro|racconto|fumetto|manga|videogioco|comune|frazione|provincia|regione|stato|azienda|personaggio|gruppo musicale|band|musicista|cantante|attore|attrice|regista)\b",
+    re.IGNORECASE,
+)
+_WIKI_EXCLUDED_ANIME_TITLE_RE = re.compile(
+    r"\(\s*(?:disambigua|album|singolo|ep|brano musicale|canzone|romanzo|libro|racconto|videogioco|comune|frazione|provincia|regione|stato|azienda|personaggio|gruppo musicale|band|musicista|cantante|attore|attrice|regista)\b",
+    re.IGNORECASE,
+)
+_WIKI_DISAMBIG_EXTRACT_RE = re.compile(
+    r"(?:pagina di disambiguazione|può riferirsi a\s*:)",
+    re.IGNORECASE,
+)
+_WIKI_TITLE_YEAR_RE = re.compile(
+    r"\(\s*(?:film|cortometraggio|lungometraggio|mediometraggio|documentario|serie\s+televisiva|miniserie(?:\s+televisiva)?|anime)\b[^)]*\b(18\d{2}|19\d{2}|20\d{2})\b",
+    re.IGNORECASE,
+)
+_WIKI_MOVIE_INCIPIT_WORK_RE = re.compile(
+    r"\b(?:è|fu)\s+un\s+(?:film|cortometraggio|lungometraggio|mediometraggio|documentario)\b",
+    re.IGNORECASE,
+)
+_WIKI_TV_INCIPIT_WORK_RE = re.compile(
+    r"\b(?:è|fu)\s+un(?:a)?\s+(?:serie\s+televisiva|miniserie\s+televisiva|serie\s+animata|serie\s+anime|anime)\b",
+    re.IGNORECASE,
+)
+_WIKI_ANIME_SIGNAL_RE = re.compile(
+    r"\b(?:anime|serie\s+televisiva\s+anime|serie\s+animata|adattamento\s+anime|oav|ova)\b",
+    re.IGNORECASE,
+)
+_WIKI_MOVIE_INCIPIT_YEAR_RE = re.compile(
+    r"\b(?:è|fu)\s+un\s+(?:film|cortometraggio|lungometraggio|mediometraggio|documentario)(?:\s+[^.\n]{0,60}?)?\s+del\s+(18\d{2}|19\d{2}|20\d{2})\b",
+    re.IGNORECASE,
+)
+_WIKI_TV_INCIPIT_YEAR_RE = re.compile(
+    r"\b(?:è|fu)\s+un(?:a)?\s+(?:serie\s+televisiva|miniserie\s+televisiva|serie\s+animata|serie\s+anime|anime)(?:\s+[^.\n]{0,60}?)?\s+(?:del|dal)\s+(18\d{2}|19\d{2}|20\d{2})\b",
+    re.IGNORECASE,
+)
+_QID_RE = re.compile(r"^Q\d+$")
+_WIKI_REF_BRACKET_RE = re.compile(
+    r"\[\s*(?:\d+|nota\s*\d*|senza\s+fonte|chiarire|citazione\s+necessaria|modifica(?:\s*\|\s*modifica\s+wikitesto)?)\s*\]",
+    re.IGNORECASE,
+)
+
+
+def reset_criticism_cache_for_tests() -> None:
+    """Clear the in-memory Wikipedia criticism cache (used by unit tests)."""
+    with _WIKI_CRITICISM_CACHE_LOCK:
+        _WIKI_CRITICISM_CACHE.clear()
+
+
+def _normalize_criticism_media_type(media_type: str) -> str:
+    val = str(media_type or "movie").strip().lower()
+    if val in ("tv", "anime"):
+        return val
+    return "movie"
+
+
+def _strip_accents_lower(text: str) -> str:
+    nfkd = unicodedata.normalize("NFKD", str(text or ""))
+    no_marks = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", no_marks).strip().lower()
+
+
+def _normalize_title_for_match(text: str) -> str:
+    cleaned = re.sub(r"\s*\([^)]*\)\s*$", "", str(text or "")).strip()
+    base = _strip_accents_lower(cleaned)
+    base = re.sub(r"[^a-z0-9\s]", " ", base)
+    return re.sub(r"\s+", " ", base).strip()
+
+
+def _normalize_section_heading(raw_heading: str) -> str:
+    plain = html.unescape(re.sub(r"<[^>]+>", "", str(raw_heading or "")))
+    plain = _WIKI_REF_BRACKET_RE.sub("", plain)
+    norm = _strip_accents_lower(plain)
+    norm = re.sub(r"[^a-z0-9\s]", " ", norm)
+    return re.sub(r"\s+", " ", norm).strip()
+
+
+def _is_noise_section_heading(norm_heading: str) -> bool:
+    if not norm_heading:
+        return True
+    if norm_heading in _CRITICISM_NOISE_EXACT:
+        return True
+    return any(kw in norm_heading for kw in _CRITICISM_NOISE_KEYWORDS)
+
+
+def _is_criticism_section_heading(norm_heading: str) -> bool:
+    if not norm_heading or _is_noise_section_heading(norm_heading):
+        return False
+    return norm_heading in _CRITICISM_SECTION_WHITELIST
+
+
+def _extract_itwiki_title_from_url(wiki_url: str) -> str:
+    raw = str(wiki_url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = urllib.parse.urlparse(raw)
+    except ValueError:
+        return ""
+    host = (parsed.netloc or "").lower()
+    if host not in ("it.wikipedia.org", "it.m.wikipedia.org"):
+        return ""
+    path = parsed.path or ""
+    if not path.startswith("/wiki/"):
+        return ""
+    title = urllib.parse.unquote(path[len("/wiki/"):]).replace("_", " ").strip()
+    if not title or ":" in title.split("/", 1)[0]:
+        # Guard against non-article namespaces like Categoria:, File:, Speciale:, Template:
+        prefix = title.split(":", 1)[0].strip().lower() if ":" in title else ""
+        if prefix in ("categoria", "file", "immagine", "speciale", "special", "utente", "aiuto", "wikipedia", "template", "portale", "progetto", "discussione"):
+            return ""
+    return title
+
+
+def _resolve_itwiki_title_from_wikidata(qid: str, timeout: float = _WIKI_CRITICISM_TIMEOUT) -> str:
+    clean_qid = str(qid or "").strip().upper()
+    if not _QID_RE.match(clean_qid):
+        return ""
+    url = "https://www.wikidata.org/w/api.php?" + urllib.parse.urlencode(
+        {
+            "action": "wbgetentities",
+            "ids": clean_qid,
+            "props": "sitelinks",
+            "sitefilter": "itwiki",
+            "format": "json",
+        }
+    )
+    data = _http_get_json(url, timeout=timeout)
+    ent = (data.get("entities") or {}).get(clean_qid)
+    if not isinstance(ent, dict) or ent.get("missing") is not None:
+        return ""
+    sitelink = (ent.get("sitelinks") or {}).get("itwiki")
+    if isinstance(sitelink, dict) and sitelink.get("title"):
+        return str(sitelink["title"]).strip()
+    return ""
+
+
+def _batch_check_wikidata_work(
+    qids: list[str],
+    media_type: str,
+    timeout: float = 4.0,
+) -> dict[str, dict[str, Any]]:
+    unique = [q.upper() for q in dict.fromkeys(str(x or "").strip() for x in qids) if _QID_RE.match(q.upper())]
+    if not unique:
+        return {}
+    mtype = _normalize_criticism_media_type(media_type)
+    allowed_qids = (
+        ANIME_INSTANCE_QIDS
+        if mtype == "anime"
+        else (TV_INSTANCE_QIDS if mtype == "tv" else FILM_INSTANCE_QIDS)
+    )
+    url = "https://www.wikidata.org/w/api.php?" + urllib.parse.urlencode(
+        {
+            "action": "wbgetentities",
+            "ids": "|".join(unique[:25]),
+            "props": "claims",
+            "format": "json",
+        }
+    )
+    try:
+        data = _http_get_json(url, timeout=timeout)
+    except Exception:
+        return {}
+    entities = data.get("entities") if isinstance(data, dict) else None
+    if not isinstance(entities, dict):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for qid, ent in entities.items():
+        if not isinstance(ent, dict) or ent.get("missing") is not None:
+            continue
+        claims = ent.get("claims") or {}
+        p31_qids = set(_extract_claim_qids(claims, "P31", limit=15))
+        is_human = "Q5" in p31_qids
+        is_valid_work = (not is_human) and bool(p31_qids & allowed_qids)
+        year_props = ("P580", "P577") if mtype in ("tv", "anime") else ("P577",)
+        years: list[int] = []
+        for prop in year_props:
+            for cl in claims.get(prop, []):
+                tval = str(cl.get("mainsnak", {}).get("datavalue", {}).get("value", {}).get("time") or "")
+                ym = re.search(r"([+-]?)(\d{4})", tval)
+                if ym and ym.group(1) != "-":
+                    y = int(ym.group(2))
+                    if 1880 <= y <= 2099:
+                        years.append(y)
+            if years:
+                break
+        out[qid] = {
+            "is_human": is_human,
+            "is_valid_work": is_valid_work,
+            "p31": p31_qids,
+            "year": min(years) if years else None,
+        }
+    return out
+
+
+def _titles_match_strict(page_title: str, target_titles: list[str]) -> float:
+    """Return a match score [0..1] if page_title strictly matches one of target_titles, else 0.0."""
+    cand_norm = _normalize_title_for_match(page_title)
+    if not cand_norm:
+        return 0.0
+    best = 0.0
+    for raw_t in target_titles:
+        t_norm = _normalize_title_for_match(raw_t)
+        if not t_norm:
+            continue
+        if cand_norm == t_norm:
+            return 1.0
+        ratio = difflib.SequenceMatcher(None, cand_norm, t_norm).ratio()
+        if ratio >= 0.88:
+            best = max(best, ratio)
+    return best
+
+
+def _extract_candidate_year(raw_title: str, extract: str, media_type: str, wd_info: dict[str, Any] | None) -> int | None:
+    if isinstance(wd_info, dict) and isinstance(wd_info.get("year"), int):
+        return wd_info["year"]
+    mt = _WIKI_TITLE_YEAR_RE.search(raw_title or "")
+    if mt:
+        return int(mt.group(1))
+    pat = _WIKI_TV_INCIPIT_YEAR_RE if media_type in ("tv", "anime") else _WIKI_MOVIE_INCIPIT_YEAR_RE
+    me = pat.search(extract or "")
+    if me:
+        return int(me.group(1))
+    return None
+
+
+def _is_valid_criticism_candidate(
+    page: dict[str, Any],
+    media_type: str,
+    wd_info: dict[str, Any] | None,
+    target_titles: list[str],
+    target_year: int | None,
+) -> tuple[bool, float]:
+    raw_title = str(page.get("title") or "").strip()
+    extract = str(page.get("extract") or "").strip()
+    pageprops = page.get("pageprops") if isinstance(page.get("pageprops"), dict) else {}
+    categories = page.get("categories") if isinstance(page.get("categories"), list) else []
+    templates = page.get("templates") if isinstance(page.get("templates"), list) else []
+
+    if not raw_title:
+        return False, 0.0
+    t_low = raw_title.lower()
+    excl_re = _WIKI_EXCLUDED_ANIME_TITLE_RE if media_type == "anime" else _WIKI_EXCLUDED_NON_ANIME_TITLE_RE
+    if excl_re.search(t_low):
+        return False, 0.0
+    if "disambiguation" in pageprops:
+        return False, 0.0
+    if _WIKI_DISAMBIG_EXTRACT_RE.search(extract):
+        return False, 0.0
+    cat_blob = " ".join(str(c.get("title") or "") for c in categories).lower()
+    if "disambigua" in cat_blob:
+        return False, 0.0
+
+    title_score = _titles_match_strict(raw_title, target_titles)
+    if title_score <= 0.0:
+        return False, 0.0
+
+    tpl_names = {str(t.get("title") or "").strip().lower() for t in templates}
+    is_valid_work = False
+    if wd_info is not None:
+        if wd_info.get("is_human"):
+            return False, 0.0
+        is_valid_work = bool(wd_info.get("is_valid_work"))
+        # Unified Italian Wikipedia manga+anime articles often carry P31=Q21198342 (manga series)
+        # alongside explicit anime adaptation coverage in text/template.
+        if not is_valid_work and media_type == "anime":
+            p31 = wd_info.get("p31") or set()
+            if "Q21198342" in p31 and (
+                _WIKI_ANIME_SIGNAL_RE.search(extract)
+                or "template:fumetto e animazione" in tpl_names
+            ):
+                is_valid_work = True
+    else:
+        if media_type == "movie":
+            is_valid_work = (
+                "template:film" in tpl_names
+                or "(film" in t_low
+                or bool(_WIKI_MOVIE_INCIPIT_WORK_RE.search(extract))
+            )
+        elif media_type == "tv":
+            is_valid_work = (
+                "template:fictiontv" in tpl_names
+                or any(tag in t_low for tag in ("(serie televisiva", "(miniserie"))
+                or bool(_WIKI_TV_INCIPIT_WORK_RE.search(extract))
+            )
+        else:  # anime
+            is_valid_work = (
+                "template:fictiontv" in tpl_names
+                or ("template:fumetto e animazione" in tpl_names and bool(_WIKI_ANIME_SIGNAL_RE.search(extract)))
+                or any(tag in t_low for tag in ("(anime", "(serie animata", "(serie televisiva"))
+                or bool(_WIKI_TV_INCIPIT_WORK_RE.search(extract))
+            )
+
+    if not is_valid_work:
+        return False, 0.0
+
+    cand_year = _extract_candidate_year(raw_title, extract, media_type, wd_info)
+    year_bonus = 0.0
+    if target_year is not None and cand_year is not None:
+        diff = abs(cand_year - target_year)
+        if diff > 1:
+            return False, 0.0
+        year_bonus = 0.2 if diff == 0 else 0.1
+    elif target_year is not None and cand_year is None:
+        # When target_year is known and title is disambiguated with another year, reject
+        any_year = re.search(r"\((?:[^)]*?)(\b18\d{2}\b|\b19\d{2}\b|\b20\d{2}\b)", raw_title)
+        if any_year and abs(int(any_year.group(1)) - target_year) > 1:
+            return False, 0.0
+
+    return True, title_score + year_bonus
+
+
+def _search_itwiki_page_for_criticism(
+    title: str,
+    orig_title: str,
+    year: int | None,
+    media_type: str,
+    timeout: float = _WIKI_CRITICISM_TIMEOUT,
+) -> str:
+    mtype = _normalize_criticism_media_type(media_type)
+    target_titles = [t for t in dict.fromkeys([title.strip(), orig_title.strip()]) if t]
+    if not target_titles:
+        return ""
+
+    suffix = "anime" if mtype == "anime" else ("serie televisiva" if mtype == "tv" else "film")
+    queries: list[str] = []
+    if title.strip():
+        if year:
+            queries.append(f"{title.strip()} {year} {suffix}")
+        queries.append(f"{title.strip()} {suffix}")
+    if orig_title.strip() and orig_title.strip().lower() != title.strip().lower():
+        if year:
+            queries.append(f"{orig_title.strip()} {year} {suffix}")
+        else:
+            queries.append(f"{orig_title.strip()} {suffix}")
+
+    tl_param = (
+        "Template:FictionTV|Template:Fumetto e animazione"
+        if mtype == "anime"
+        else ("Template:FictionTV" if mtype == "tv" else "Template:Film")
+    )
+
+    api_base = "https://it.wikipedia.org/w/api.php"
+    seen_page_titles: set[str] = set()
+    best_title = ""
+    best_score = -1.0
+
+    for q in queries[:3]:
+        search_url = api_base + "?" + urllib.parse.urlencode(
+            {
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": q,
+                "gsrlimit": 6,
+                "prop": "extracts|pageprops|categories|templates",
+                "exintro": 1,
+                "explaintext": 1,
+                "exlimit": "max",
+                "exchars": 600,
+                "ppprop": "wikibase_item|disambiguation",
+                "cllimit": 20,
+                "tltemplates": tl_param,
+                "tllimit": "max",
+                "format": "json",
+                "formatversion": "2",
+            }
+        )
+        data = _http_get_json(search_url, timeout=timeout)
+        raw_pages = (data.get("query") or {}).get("pages") or []
+        pages = list(raw_pages.values()) if isinstance(raw_pages, dict) else list(raw_pages)
+        pages.sort(key=lambda p: int(p.get("index") or 999))
+
+        fresh_pages = []
+        for p in pages:
+            pt = str(p.get("title") or "").strip()
+            if not pt or p.get("missing") or pt in seen_page_titles:
+                continue
+            seen_page_titles.add(pt)
+            fresh_pages.append(p)
+        if not fresh_pages:
+            continue
+
+        qids = [
+            str((p.get("pageprops") or {}).get("wikibase_item") or "").strip().upper()
+            for p in fresh_pages
+        ]
+        wd_map = _batch_check_wikidata_work(qids, mtype)
+
+        for p in fresh_pages:
+            qid = str((p.get("pageprops") or {}).get("wikibase_item") or "").strip().upper()
+            wd_info = wd_map.get(qid) if qid else None
+            ok, score = _is_valid_criticism_candidate(p, mtype, wd_info, target_titles, year)
+            if ok and score > best_score:
+                best_score = score
+                best_title = str(p.get("title") or "").strip()
+        if best_score >= 1.15:
+            break
+
+    return best_title
+
+
+def _select_criticism_sections(sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Select only criticism/reception sections, excluding noise subsections (Incassi, Premi, etc.)."""
+    parsed_secs: list[dict[str, Any]] = []
+    for s in sections or []:
+        if not isinstance(s, dict):
+            continue
+        idx = str(s.get("index") or "").strip()
+        if not idx:
+            continue
+        line_raw = str(s.get("line") or "")
+        line_clean = html.unescape(re.sub(r"<[^>]+>", "", line_raw)).strip()
+        norm = _normalize_section_heading(line_raw)
+        try:
+            level = int(s.get("level") or s.get("toclevel") or 2)
+        except (TypeError, ValueError):
+            level = 2
+        anchor = str(s.get("anchor") or line_clean.replace(" ", "_")).strip()
+        parsed_secs.append(
+            {
+                "index": idx,
+                "line": line_clean,
+                "norm": norm,
+                "level": level,
+                "anchor": anchor,
+            }
+        )
+
+    selected: list[dict[str, Any]] = []
+    n = len(parsed_secs)
+    i = 0
+    while i < n:
+        sec = parsed_secs[i]
+        # Skip entire noise subtrees (e.g. a noise parent with nested subsections)
+        if _is_noise_section_heading(sec["norm"]):
+            lvl = sec["level"]
+            j = i + 1
+            while j < n and parsed_secs[j]["level"] > lvl:
+                j += 1
+            i = j
+            continue
+
+        if not _is_criticism_section_heading(sec["norm"]):
+            i += 1
+            continue
+
+        lvl = sec["level"]
+        j = i + 1
+        while j < n and parsed_secs[j]["level"] > lvl:
+            j += 1
+        children = parsed_secs[i + 1 : j]
+
+        if not children:
+            selected.append(
+                {
+                    "index": sec["index"],
+                    "line": sec["line"],
+                    "anchor": sec["anchor"],
+                    "lead_only": False,
+                }
+            )
+            i = j
+            continue
+
+        # Parent criticism section (e.g. "Accoglienza") has subsections:
+        # prefer explicit criticism child sections (e.g. "Critica"), dropping noise siblings like "Incassi".
+        matched_children: list[dict[str, Any]] = []
+        k = 0
+        while k < len(children):
+            ch = children[k]
+            if _is_noise_section_heading(ch["norm"]):
+                ch_lvl = ch["level"]
+                k += 1
+                while k < len(children) and children[k]["level"] > ch_lvl:
+                    k += 1
+                continue
+            if _is_criticism_section_heading(ch["norm"]):
+                matched_children.append(
+                    {
+                        "index": ch["index"],
+                        "line": ch["line"],
+                        "anchor": ch["anchor"],
+                        "lead_only": False,
+                    }
+                )
+                ch_lvl = ch["level"]
+                k += 1
+                while k < len(children) and children[k]["level"] > ch_lvl:
+                    k += 1
+                continue
+            k += 1
+
+        if matched_children:
+            selected.extend(matched_children)
+        else:
+            # No dedicated "Critica" child; keep only the parent's own intro prose before child headings.
+            selected.append(
+                {
+                    "index": sec["index"],
+                    "line": sec["line"],
+                    "anchor": sec["anchor"],
+                    "lead_only": True,
+                }
+            )
+        i = j
+
+    return selected
+
+
+_SKIP_HTML_TAGS = frozenset({"table", "figure", "style", "script", "noscript", "svg", "audio", "video"})
+_VOID_HTML_TAGS = frozenset({
+    "area", "base", "br", "col", "embed", "hr", "img", "input",
+    "link", "meta", "param", "source", "track", "wbr",
+})
+_SKIP_HTML_CLASSES = frozenset({
+    "mw-editsection",
+    "reference",
+    "references",
+    "thumb",
+    "thumbinner",
+    "thumbcaption",
+    "infobox",
+    "navbox",
+    "vertical-navbox",
+    "hatnote",
+    "metadata",
+    "ambox",
+    "tmbox",
+    "mbox",
+    "sistersitebox",
+    "noprint",
+    "template-fact",
+    "gallery",
+    "toc",
+    "mw-empty-elt",
+    "reflist",
+    "cite-bracket",
+    "mw-cite-backlink",
+})
+
+
+class _WikiCriticismHTMLCleaner(HTMLParser):
+    """Extract clean Italian criticism paragraphs from rendered MediaWiki section HTML."""
+
+    def __init__(self, *, lead_only: bool = False) -> None:
+        super().__init__(convert_charrefs=True)
+        self.lead_only = lead_only
+        self.paragraphs: list[str] = []
+        self._buf: list[str] = []
+        self._block_depth = 0
+        self._skip_stack: list[str] = []
+        self._heading_count = 0
+        self._in_heading_level = 0
+        self._heading_buf: list[str] = []
+        self._skip_subsection_level = 0
+        self._stopped_lead = False
+
+    def _flush_paragraph(self) -> None:
+        if not self._buf:
+            return
+        raw = "".join(self._buf)
+        self._buf = []
+        cleaned = _WIKI_REF_BRACKET_RE.sub("", raw)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        cleaned = re.sub(r"\s+([,.;:!?])", r"\1", cleaned)
+        cleaned = re.sub(r"\(\s+", "(", cleaned)
+        cleaned = re.sub(r"\s+\)", ")", cleaned)
+        if cleaned and len(cleaned) >= 12:
+            self.paragraphs.append(cleaned)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if self._stopped_lead:
+            return
+
+        if t in ("h2", "h3", "h4", "h5", "h6") and not self._skip_stack:
+            self._flush_paragraph()
+            lvl = int(t[1])
+            self._heading_count += 1
+            if self.lead_only and self._heading_count >= 2:
+                self._stopped_lead = True
+                return
+            if self._skip_subsection_level > 0 and lvl <= self._skip_subsection_level:
+                self._skip_subsection_level = 0
+            self._in_heading_level = lvl
+            self._heading_buf = []
+            return
+
+        if self._skip_stack:
+            if t not in _VOID_HTML_TAGS:
+                self._skip_stack.append(t)
+            return
+
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        classes = {c.strip().lower() for c in attr_map.get("class", "").split() if c.strip()}
+        if t in _SKIP_HTML_TAGS or (classes & _SKIP_HTML_CLASSES):
+            if t not in _VOID_HTML_TAGS:
+                self._skip_stack.append(t)
+            return
+
+        if self._in_heading_level > 0 or self._skip_subsection_level > 0:
+            return
+
+        if t in ("p", "blockquote"):
+            if self._block_depth == 0:
+                self._buf = []
+            self._block_depth += 1
+        elif t == "br" and self._block_depth > 0:
+            self._buf.append(" ")
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if self._stopped_lead or self._skip_stack or self._in_heading_level > 0 or self._skip_subsection_level > 0:
+            return
+        if t == "br" and self._block_depth > 0:
+            self._buf.append(" ")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if self._skip_stack:
+            if t in self._skip_stack:
+                while self._skip_stack:
+                    popped = self._skip_stack.pop()
+                    if popped == t:
+                        break
+            return
+        if self._stopped_lead:
+            return
+        if t in ("h2", "h3", "h4", "h5", "h6") and self._in_heading_level > 0:
+            lvl = self._in_heading_level
+            heading_text = "".join(self._heading_buf)
+            self._in_heading_level = 0
+            self._heading_buf = []
+            # Skip any nested noise subsection encountered inside a fetched section
+            if self._heading_count >= 2 and _is_noise_section_heading(_normalize_section_heading(heading_text)):
+                self._skip_subsection_level = lvl
+            return
+        if t in ("p", "blockquote") and self._block_depth > 0:
+            self._block_depth -= 1
+            if self._block_depth == 0:
+                self._flush_paragraph()
+
+    def handle_data(self, data: str) -> None:
+        if self._stopped_lead or self._skip_stack:
+            return
+        if self._in_heading_level > 0:
+            self._heading_buf.append(data)
+            return
+        if self._skip_subsection_level > 0:
+            return
+        if self._block_depth > 0:
+            self._buf.append(data)
+
+
+def _clean_wiki_section_html(raw_html: str, *, lead_only: bool = False) -> str:
+    cleaner = _WikiCriticismHTMLCleaner(lead_only=lead_only)
+    cleaner.feed(str(raw_html or ""))
+    cleaner.close()
+    return "\n\n".join(cleaner.paragraphs).strip()
+
+
+def _criticism_cache_get(cache_key: tuple[str, ...]) -> dict[str, Any] | None:
+    now = time.monotonic()
+    with _WIKI_CRITICISM_CACHE_LOCK:
+        entry = _WIKI_CRITICISM_CACHE.get(cache_key)
+        if not entry:
+            return None
+        ts, ttl, payload = entry
+        if (now - ts) >= ttl:
+            del _WIKI_CRITICISM_CACHE[cache_key]
+            return None
+        _WIKI_CRITICISM_CACHE.move_to_end(cache_key)
+        res = dict(payload)
+        res["cached"] = True
+        return res
+
+
+def _criticism_cache_set(cache_key: tuple[str, ...], payload: dict[str, Any], *, found: bool) -> None:
+    ttl = _WIKI_CRITICISM_TTL_FOUND_SEC if found else _WIKI_CRITICISM_TTL_MISS_SEC
+    stored = dict(payload)
+    stored["cached"] = False
+    with _WIKI_CRITICISM_CACHE_LOCK:
+        _WIKI_CRITICISM_CACHE[cache_key] = (time.monotonic(), ttl, stored)
+        _WIKI_CRITICISM_CACHE.move_to_end(cache_key)
+        while len(_WIKI_CRITICISM_CACHE) > _WIKI_CRITICISM_CACHE_MAX_ENTRIES:
+            _WIKI_CRITICISM_CACHE.popitem(last=False)
+
+
+def fetch_wikipedia_criticism(
+    title: str = "",
+    *,
+    orig_title: str = "",
+    year: Any = None,
+    media_type: str = "movie",
+    wiki_url: str = "",
+    wikidata_id: str = "",
+    tmdb_id: Any = None,
+    tmdb_api_key: str = "",
+    resolve_tmdb_wikidata_fn: Any = None,
+) -> dict[str, Any]:
+    """Fetch clean Italian Wikipedia 'Accoglienza / Critica' section on demand (no lead fallback)."""
+    mtype = _normalize_criticism_media_type(media_type)
+    clean_title = str(title or "").strip()
+    clean_orig = str(orig_title or "").strip()
+    clean_wiki_title = _extract_itwiki_title_from_url(wiki_url)
+    clean_qid = str(wikidata_id or "").strip().upper()
+    if not _QID_RE.match(clean_qid):
+        clean_qid = ""
+
+    parsed_year: int | None = None
+    if year not in (None, ""):
+        ym = re.search(r"\b(18\d{2}|19\d{2}|20\d{2})\b", str(year))
+        if ym:
+            parsed_year = int(ym.group(1))
+
+    parsed_tmdb_id: int | None = None
+    if tmdb_id not in (None, ""):
+        try:
+            tid = int(str(tmdb_id).strip())
+            if tid > 0:
+                parsed_tmdb_id = tid
+        except (TypeError, ValueError):
+            parsed_tmdb_id = None
+
+    if not any((clean_wiki_title, clean_qid, parsed_tmdb_id, clean_title, clean_orig)):
+        return {
+            "ok": True,
+            "found": False,
+            "page_title": "",
+            "section_title": "",
+            "section_url": "",
+            "text": "",
+            "cached": False,
+        }
+
+    # Cache key strictly excludes api_key
+    cache_key = (
+        mtype,
+        clean_wiki_title.lower(),
+        clean_qid,
+        str(parsed_tmdb_id or ""),
+        _normalize_title_for_match(clean_title),
+        _normalize_title_for_match(clean_orig),
+        str(parsed_year or ""),
+    )
+    cached = _criticism_cache_get(cache_key)
+    if cached is not None:
+        return cached
+
+    empty_payload: dict[str, Any] = {
+        "ok": True,
+        "found": False,
+        "page_title": "",
+        "section_title": "",
+        "section_url": "",
+        "text": "",
+        "cached": False,
+    }
+
+    try:
+        # Priority 1: zero-ambiguity page resolution via wiki_url, wikidata_id, or TMDB /external_ids
+        page_title = clean_wiki_title
+        resolved_qid = clean_qid
+
+        if not page_title and not resolved_qid and parsed_tmdb_id and tmdb_api_key and callable(resolve_tmdb_wikidata_fn):
+            try:
+                resolved_qid = str(resolve_tmdb_wikidata_fn(parsed_tmdb_id, mtype, tmdb_api_key) or "").strip().upper()
+                if not _QID_RE.match(resolved_qid):
+                    resolved_qid = ""
+            except Exception:
+                resolved_qid = ""
+
+        if not page_title and resolved_qid:
+            page_title = _resolve_itwiki_title_from_wikidata(resolved_qid)
+
+        # Priority 2: strict search fallback filtered by media_type + Wikidata P31 + title/year guard
+        if not page_title:
+            page_title = _search_itwiki_page_for_criticism(clean_title, clean_orig, parsed_year, mtype)
+
+        if not page_title:
+            _criticism_cache_set(cache_key, empty_payload, found=False)
+            return dict(empty_payload)
+
+        # Step A: read section tree via MediaWiki action=parse
+        sections_url = "https://it.wikipedia.org/w/api.php?" + urllib.parse.urlencode(
+            {
+                "action": "parse",
+                "page": page_title,
+                "prop": "sections",
+                "redirects": 1,
+                "format": "json",
+                "formatversion": "2",
+            }
+        )
+        sec_data = _http_get_json(sections_url, timeout=_WIKI_CRITICISM_TIMEOUT)
+        parse_sec = sec_data.get("parse") if isinstance(sec_data, dict) else None
+        if not isinstance(parse_sec, dict):
+            _criticism_cache_set(cache_key, empty_payload, found=False)
+            return dict(empty_payload)
+
+        canonical_title = str(parse_sec.get("title") or page_title).strip()
+        target_sections = _select_criticism_sections(parse_sec.get("sections") or [])
+        if not target_sections:
+            _criticism_cache_set(cache_key, empty_payload, found=False)
+            return dict(empty_payload)
+
+        # Step B: fetch and clean only the selected criticism section(s)
+        chunks: list[str] = []
+        primary_anchor = ""
+        primary_section_title = ""
+        for sec in target_sections[:3]:
+            text_url = "https://it.wikipedia.org/w/api.php?" + urllib.parse.urlencode(
+                {
+                    "action": "parse",
+                    "page": canonical_title,
+                    "section": sec["index"],
+                    "prop": "text",
+                    "disableeditsection": 1,
+                    "disabletoc": 1,
+                    "format": "json",
+                    "formatversion": "2",
+                }
+            )
+            html_data = _http_get_json(text_url, timeout=_WIKI_CRITICISM_TIMEOUT)
+            parse_html = html_data.get("parse") if isinstance(html_data, dict) else None
+            raw_html = parse_html.get("text") if isinstance(parse_html, dict) else ""
+            if isinstance(raw_html, dict):
+                raw_html = raw_html.get("*") or ""
+            cleaned = _clean_wiki_section_html(str(raw_html or ""), lead_only=bool(sec.get("lead_only")))
+            if cleaned:
+                if not primary_anchor:
+                    primary_anchor = str(sec.get("anchor") or "")
+                    primary_section_title = str(sec.get("line") or "Critica")
+                chunks.append(cleaned)
+
+        final_text = "\n\n".join(chunks).strip()
+        if len(final_text) < _WIKI_CRITICISM_MIN_CHARS:
+            _criticism_cache_set(cache_key, empty_payload, found=False)
+            return dict(empty_payload)
+
+        page_slug = urllib.parse.quote(canonical_title.replace(" ", "_"))
+        anchor_frag = f"#{urllib.parse.quote(primary_anchor, safe='._-:')}" if primary_anchor else ""
+        result_payload = {
+            "ok": True,
+            "found": True,
+            "page_title": canonical_title,
+            "section_title": primary_section_title or "Critica",
+            "section_url": f"https://it.wikipedia.org/wiki/{page_slug}{anchor_frag}",
+            "text": final_text,
+            "cached": False,
+        }
+        _criticism_cache_set(cache_key, result_payload, found=True)
+        return dict(result_payload)
+    except WikiHttpError as exc:
+        # Never cache HTTP 403/429/5xx errors
+        return {
+            "ok": False,
+            "found": False,
+            "page_title": "",
+            "section_title": "",
+            "section_url": "",
+            "text": "",
+            "cached": False,
+            "status_code": exc.status_code,
+            "error": str(exc),
+        }
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
+        # Never cache network/timeout/parse errors
+        return {
+            "ok": False,
+            "found": False,
+            "page_title": "",
+            "section_title": "",
+            "section_url": "",
+            "text": "",
+            "cached": False,
+            "error": str(exc),
+        }
