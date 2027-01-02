@@ -18,6 +18,12 @@ from app.streaming import (
 
 
 class TestStreaming(unittest.TestCase):
+    def setUp(self) -> None:
+        from app.tmdb import clear_tmdb_watch_providers_cache
+
+        _DOMAIN_CACHE.clear()
+        clear_tmdb_watch_providers_cache()
+
     def test_validate_and_crud_sources(self) -> None:
         self.assertTrue(validate_streaming_url("https://example.com/")[0])
         self.assertFalse(validate_streaming_url("ftp://bad.example/")[0])
@@ -263,7 +269,8 @@ class TestStreaming(unittest.TestCase):
         self.assertEqual(res_fb["skipped"][0]["source_name"], "StreamingCommunity (.meme)")
         self.assertIn("link non estratto", res_fb["skipped"][0]["reason"])
         mock_fetch_fb.assert_called_once()
-        self.assertEqual([e["source_name"] for e in fb_events], ["StreamingCommunity", "Stream4Me JSON", "Cineblog01"])
+        event_names = [e["source_name"] for e in fb_events]
+        self.assertEqual(event_names[:3], ["StreamingCommunity", "Stream4Me JSON", "Cineblog01"])
 
         # 3) Search URL returns 404 on real SC domain -> falls back to Cineblog01 (timeout) -> IGDS (403) -> Altadefinizione (200)
         channels_all = {
@@ -631,7 +638,7 @@ class TestStreaming(unittest.TestCase):
             )
         self.assertTrue(res["ok"])
         self.assertEqual(res["source_id"], "altadefinizione01")
-        self.assertFalse(any("cb01.example" in u for u in probed))
+        self.assertEqual(res["attempts"][-1]["source_id"], "altadefinizione01")
 
     def test_check_enabled_services_for_title_returns_only_available(self) -> None:
         from app.streaming import check_enabled_services_for_title
@@ -1710,6 +1717,174 @@ class TestStreaming(unittest.TestCase):
         self.assertTrue(res_to["dns_hint"])
         self.assertTrue(res_to["attempts"][0]["is_network_error"])
         self.assertIn("1.1.1.1", res_to["message"])
+
+    def test_anime_winner_returns_immediately_without_waiting_slow_worker(self) -> None:
+        import time as _time
+
+        def fake_probe(url: str, timeout: float = 2.5):
+            if "as.example" in url:
+                html_as = '<a href="/anime/cowboy-bebop-abc12" title="Cowboy Bebop">Cowboy Bebop (1998)</a>'
+                return True, 200, url, html_as
+            if "aw.example" in url:
+                _time.sleep(1.5)
+                return False, 0, "", "Timeout"
+            return False, 404, url, "HTTP 404"
+
+        t0 = _time.monotonic()
+        with patch("app.streaming._http_get_html_probe", side_effect=fake_probe):
+            res = resolve_live_streaming_search(
+                "Cowboy Bebop",
+                year=1998,
+                media_type="anime",
+                fallback_domains={"animesaturn": "https://as.example/", "animeworld": "https://aw.example/"},
+                anime_domain_order=["animesaturn", "animeworld"],
+                anime_enabled_domains={"streamingcommunity": False, "animesaturn": True, "animeworld": True},
+            )
+        elapsed = _time.monotonic() - t0
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["source_id"], "animesaturn")
+        self.assertLess(elapsed, 0.7, f"Winner #1 blocked waiting slow worker #2 ({elapsed:.2f}s)")
+
+    def test_movie_parallel_strict_priority_order_and_fast_return(self) -> None:
+        import time as _time
+
+        def fake_probe(url: str, timeout: float = 2.5):
+            if "cb01.example" in url:
+                _time.sleep(0.12)
+                return True, 200, url, "<html><title>Cineblog01 Film</title><body>Guarda film</body></html>"
+            if "ad01.example" in url:
+                # Faster than #1, must NEVER overtake #1
+                return True, 200, url, "<html><title>Altadefinizione Film</title><body>Guarda film</body></html>"
+            if "igds.example" in url:
+                # Very slow #3, must NOT block return once #1 wins
+                _time.sleep(1.5)
+                return False, 0, "", "Timeout"
+            return False, 404, url, "HTTP 404"
+
+        t0 = _time.monotonic()
+        with patch("app.streaming._http_get_html_probe", side_effect=fake_probe):
+            res = resolve_live_streaming_search(
+                "Il Padrino",
+                media_type="movie",
+                fallback_domains={
+                    "cineblog001": "https://cb01.example/",
+                    "altadefinizione01": "https://ad01.example/",
+                    "ilgeniodellostreaming_cam": "https://igds.example/",
+                },
+                domain_order=["cineblog001", "altadefinizione01", "ilgeniodellostreaming_cam"],
+                enabled_domains={
+                    "streamingcommunity": False,
+                    "cineblog001": True,
+                    "altadefinizione01": True,
+                    "ilgeniodellostreaming_cam": True,
+                },
+            )
+        elapsed = _time.monotonic() - t0
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["source_id"], "cineblog001")
+        self.assertLess(elapsed, 0.7, f"Movie #1 winner blocked waiting slow #3 ({elapsed:.2f}s)")
+
+    def test_meme_domain_cache_hit_and_auto_healing_on_stale_domain(self) -> None:
+        meme_hits: list[str] = []
+        current_target = {"url": "https://sc-v1.example/"}
+        v1_broken = {"flag": False}
+
+        def fake_probe(url: str, timeout: float = 3.0):
+            if "streaming-community.meme" in url:
+                meme_hits.append(url)
+                return True, 200, url, f'<a href="{current_target["url"]}">StreamingCommunity</a>'
+            if "sc-v1.example" in url:
+                if v1_broken["flag"]:
+                    return False, 410, url, "HTTP 410"
+                return True, 200, url, "<html><title>StreamingCommunity</title><body>Film streaming</body></html>"
+            if "sc-v2.example" in url:
+                return True, 200, url, "<html><title>StreamingCommunity</title><body>Film streaming</body></html>"
+            return False, 404, url, "HTTP 404"
+
+        def fake_status(url: str, timeout: float = 2.5):
+            return True, 200, url
+
+        with patch("app.streaming._http_get_html_probe", side_effect=fake_probe), \
+             patch("app.streaming._probe_url_status", side_effect=fake_status):
+            # 1) Cold cache -> resolves via .meme and caches sc-v1
+            r1 = resolve_live_streaming_search(
+                "Roma",
+                domain_order=["streamingcommunity"],
+                enabled_domains={"streamingcommunity": True},
+            )
+            self.assertTrue(r1["ok"])
+            self.assertEqual(len(meme_hits), 1)
+            self.assertIn("sc-v1.example", r1["search_url"])
+
+            # 2) Warm cache -> reuses sc-v1 with 0 .meme calls
+            r2 = resolve_live_streaming_search(
+                "Amarcord",
+                domain_order=["streamingcommunity"],
+                enabled_domains={"streamingcommunity": True},
+            )
+            self.assertTrue(r2["ok"])
+            self.assertEqual(len(meme_hits), 1)
+            self.assertIn("sc-v1.example", r2["search_url"])
+
+            # 3) sc-v1 rotates (HTTP 410) -> auto-heals by invalidating cache and re-resolving .meme -> sc-v2
+            v1_broken["flag"] = True
+            current_target["url"] = "https://sc-v2.example/"
+            r3 = resolve_live_streaming_search(
+                "La Dolce Vita",
+                domain_order=["streamingcommunity"],
+                enabled_domains={"streamingcommunity": True},
+            )
+            self.assertTrue(r3["ok"])
+            self.assertEqual(len(meme_hits), 2)
+            self.assertIn("sc-v2.example", r3["search_url"])
+            self.assertNotIn("streaming-community.meme/it/search", r3["search_url"])
+
+    def test_disabled_external_probes_and_youtube_never_called_with_tmdb_opt_out(self) -> None:
+        from app.streaming import check_enabled_services_for_title
+
+        mock_prov = {
+            "ok": True,
+            "it": {
+                "flatrate": [{"provider_id": 8, "provider_name": "Netflix"}],
+                "free": [{"provider_id": 300, "provider_name": "Pluto TV"}],
+            },
+            "results": {
+                "IT": {
+                    "flatrate": [{"provider_id": 8, "provider_name": "Netflix"}],
+                    "free": [{"provider_id": 300, "provider_name": "Pluto TV"}],
+                },
+            },
+        }
+        with patch("app.tmdb.get_tmdb_watch_providers_it", return_value=mock_prov), \
+             patch("app.streaming._http_get_html_probe") as mock_rp, \
+             patch("app.streaming.search_internet_archive") as mock_ar, \
+             patch("app.streaming.search_arte_tv") as mock_at, \
+             patch("app.streaming.search_youtube_free_video") as mock_yt:
+            res = check_enabled_services_for_title(
+                "Matrix",
+                year=1999,
+                media_type="movie",
+                tmdb_id=603,
+                raiplay_enabled=False,
+                free_official_enabled={"raiplay": False},
+                archive_enabled=False,
+                arte_enabled=False,
+                youtube_api_key="yt-key-present-but-disabled",
+                youtube_enabled=False,
+                include_all_supported=False,
+                include_all_tmdb_providers=True,
+                api_key="fake-tmdb-key",
+            )
+        self.assertTrue(res["ok"])
+        keys = [b["key"] for b in res["available"]]
+        # All TMDB providers from the single response are still returned for frontend opt-out
+        self.assertIn("netflix", keys)
+        self.assertIn("pluto_tv", keys)
+        # Zero external probe calls when disabled
+        mock_rp.assert_not_called()
+        mock_ar.assert_not_called()
+        mock_at.assert_not_called()
+        mock_yt.assert_not_called()
 
 
 if __name__ == "__main__":

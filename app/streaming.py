@@ -7,6 +7,7 @@ import html
 import json
 import re
 import socket
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -598,7 +599,35 @@ def build_paid_service_target(service_key: str, title: str) -> dict[str, Any]:
         "label": svc["label"],
     }
 _DOMAIN_CACHE: dict[str, tuple[float, str]] = {}
-_DOMAIN_CACHE_TTL_SEC = 2700.0  # 45 minutes
+_DOMAIN_CACHE_TTL_SEC = 900.0  # 15 minutes
+_DOMAIN_CACHE_LOCK = threading.Lock()
+
+
+def _get_cached_domain(cache_key: str) -> str | None:
+    now = time.monotonic()
+    with _DOMAIN_CACHE_LOCK:
+        entry = _DOMAIN_CACHE.get(cache_key)
+        if entry is None:
+            return None
+        ts, cached_url = entry
+        if (now - ts) < _DOMAIN_CACHE_TTL_SEC and cached_url:
+            return cached_url
+        _DOMAIN_CACHE.pop(cache_key, None)
+        return None
+
+
+def _set_cached_domain(cache_key: str, base_url: str) -> None:
+    if not cache_key or not base_url:
+        return
+    with _DOMAIN_CACHE_LOCK:
+        _DOMAIN_CACHE[cache_key] = (time.monotonic(), base_url)
+
+
+def _invalidate_cached_domain(cache_key: str) -> None:
+    with _DOMAIN_CACHE_LOCK:
+        _DOMAIN_CACHE.pop(cache_key, None)
+
+
 _BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
@@ -901,10 +930,9 @@ def resolve_streaming_domain(
         return False, "", cleaned_or_err
 
     cache_key = f"{source.get('id') or cleaned_or_err}|{cleaned_or_err}"
-    now = time.monotonic()
-    if not force_refresh and cache_key in _DOMAIN_CACHE:
-        ts, cached_url = _DOMAIN_CACHE[cache_key]
-        if (now - ts) < _DOMAIN_CACHE_TTL_SEC and cached_url:
+    if not force_refresh:
+        cached_url = _get_cached_domain(cache_key)
+        if cached_url:
             return True, cached_url, ""
 
     is_hub = bool(source.get("is_hub", False))
@@ -920,7 +948,7 @@ def resolve_streaming_domain(
                 resolved = extracted
         parsed = urllib.parse.urlparse(resolved)
         base_domain = f"{parsed.scheme}://{parsed.netloc}/" if parsed.netloc else resolved
-        _DOMAIN_CACHE[cache_key] = (now, base_domain)
+        _set_cached_domain(cache_key, base_domain)
         return True, base_domain, ""
     except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
         return False, "", _classify_net_error(exc)
@@ -1899,15 +1927,23 @@ def check_enabled_services_for_title(
     archive_enabled: bool = True,
     arte_enabled: bool = False,
     include_all_supported: bool = False,
+    include_all_tmdb_providers: bool = False,
     api_key: str = "",
 ) -> dict[str, Any]:
-    """Check whitelisted official free platforms, paid services (IT + dynamic TMDB IT/non-IT), dedicated APIs, and foreign TMDB fallback."""
+    """Check whitelisted official free platforms, paid services (IT + dynamic TMDB IT/non-IT), dedicated APIs, and foreign TMDB fallback.
+
+    TMDB /watch/providers returns all providers in a single call, so `include_all_tmdb_providers=True`
+    (or legacy `include_all_supported=True`) keeps every supported TMDB provider for instant frontend opt-out.
+    Separate external probes (RaiPlay direct slug, Archive.org, ARTE.tv, YouTube) strictly obey their
+    enabled flags so disabled services never trigger outbound HTTP calls.
+    """
     subs = paid_subscriptions if isinstance(paid_subscriptions, dict) else {}
     free_map = free_official_enabled if isinstance(free_official_enabled, dict) else {}
     extra_it = [p for p in (extra_it_providers or []) if isinstance(p, dict) and isinstance(p.get("provider_id"), int)]
     custom_foreign = [p for p in (foreign_providers or []) if isinstance(p, dict) and isinstance(p.get("provider_id"), int)]
 
-    if include_all_supported:
+    collect_all_tmdb = bool(include_all_tmdb_providers) or bool(include_all_supported)
+    if collect_all_tmdb:
         target_paid = list(PAID_STREAMING_SERVICES)
         target_free_official = list(OFFICIAL_FREE_PLATFORMS)
     else:
@@ -1915,13 +1951,19 @@ def check_enabled_services_for_title(
         target_free_official = [
             svc
             for svc in OFFICIAL_FREE_PLATFORMS
-            if (raiplay_enabled if svc["key"] == "raiplay" else bool(free_map.get(svc["key"], False)))
+            if (
+                (bool(raiplay_enabled) and bool(free_map.get("raiplay", True)))
+                if svc["key"] == "raiplay"
+                else bool(free_map.get(svc["key"], False))
+            )
         ]
 
+    # Separate external probes strictly respect user settings (never forced by include_all_*).
+    run_raiplay_direct = bool(raiplay_enabled) and bool(free_map.get("raiplay", True))
     yt_key = str(youtube_api_key or "").strip()
-    check_archive = bool(archive_enabled) or include_all_supported
-    check_arte = bool(arte_enabled) or include_all_supported
-    check_yt = bool(yt_key) and (bool(youtube_enabled) or include_all_supported)
+    check_archive = bool(archive_enabled)
+    check_arte = bool(arte_enabled)
+    check_yt = bool(yt_key) and bool(youtube_enabled)
 
     if not target_paid and not target_free_official and not extra_it and not custom_foreign and not check_archive and not check_arte and not check_yt:
         return {"ok": True, "available": [], "foreign_availability": [], "tmdb_id": None}
@@ -1962,7 +2004,7 @@ def check_enabled_services_for_title(
                 it_data = {}
                 all_results = {}
 
-    # 1. Category B: Official free platforms in Italy (TMDB free/ads + RaiPlay direct slug check)
+    # 1. Category B: Official free platforms in Italy (TMDB free/ads + optional RaiPlay direct slug check)
     if target_free_official and q:
         for svc in target_free_official:
             skey = svc["key"]
@@ -1970,12 +2012,13 @@ def check_enabled_services_for_title(
                 rp_url = ""
                 rp_copy = False
                 rp_notice = ""
-                slug = _raiplay_slug(q)
-                if slug:
-                    direct_url = f"https://www.raiplay.it/programmi/{slug}"
-                    ok_rp, rp_code, rp_final, rp_body = _http_get_html_probe(direct_url, timeout=2.5)
-                    if ok_rp and rp_code == 200 and not _is_parked_or_expired_html(rp_body, direct_url, rp_final):
-                        rp_url = rp_final or direct_url
+                if run_raiplay_direct:
+                    slug = _raiplay_slug(q)
+                    if slug:
+                        direct_url = f"https://www.raiplay.it/programmi/{slug}"
+                        ok_rp, rp_code, rp_final, rp_body = _http_get_html_probe(direct_url, timeout=2.5)
+                        if ok_rp and rp_code == 200 and not _is_parked_or_expired_html(rp_body, direct_url, rp_final):
+                            rp_url = rp_final or direct_url
                 if not rp_url and it_data and _match_tmdb_provider_entry(it_data, (222,), ("rai play", "raiplay"), buckets=("free", "ads", "flatrate")):
                     rp_url = f"https://www.raiplay.it/ricerca.html?q={encoded}"
                     rp_copy = True
@@ -2398,91 +2441,99 @@ def resolve_live_streaming_search(
         fallback_enabled=fallback_enabled,
     )
 
-    def _try_streamingcommunity(
-        attempts: list[dict[str, Any]],
-        failed_origins: set[str],
-    ) -> dict[str, Any] | None:
-        # NEVER append /it/search?q=... directly to the .meme domain.
+    meme_cache_key = f"meme|{primary_url}"
+
+    def _resolve_sc_base_live() -> tuple[bool, str, int, str, str, set[str]]:
+        """Resolve real StreamingCommunity base domain via .meme (never append /it/search?q= to .meme)."""
         primary_key = _canonical_origin_key(primary_url)
-        _emit(
-            {
-                "event": "trying",
-                "source_id": "streamingcommunity",
-                "source_name": "StreamingCommunity",
-                "message": "Controllo StreamingCommunity...",
-            }
-        )
+        origins_failed: set[str] = set()
         ok_hub, hub_code, hub_final, hub_body = _http_get_html_probe(primary_url, timeout=hub_timeout)
         if not ok_hub:
-            reason = _format_attempt_reason(hub_code, hub_body, hub_timeout)
-            attempts.append(
-                {
-                    "source_id": "streamingcommunity",
-                    "source_name": "StreamingCommunity (.meme)",
-                    "ok": False,
-                    "status_code": hub_code,
-                    "reason": reason,
-                    "url": primary_url,
-                }
-            )
             if primary_key:
-                failed_origins.add(primary_key)
-            return None
+                origins_failed.add(primary_key)
+            return False, "", hub_code, _format_attempt_reason(hub_code, hub_body, hub_timeout), primary_url, origins_failed
 
         extracted = extract_hub_target_url(hub_body, hub_final or primary_url, target_name="StreamingCommunity")
         if not extracted or _is_meme_hub_url(extracted):
-            attempts.append(
-                {
-                    "source_id": "streamingcommunity",
-                    "source_name": "StreamingCommunity (.meme)",
-                    "ok": False,
-                    "status_code": 0,
-                    "reason": _format_attempt_reason(0, "link non estratto", hub_timeout),
-                    "url": primary_url,
-                }
-            )
             if primary_key:
-                failed_origins.add(primary_key)
-            return None
+                origins_failed.add(primary_key)
+            return False, "", 0, _format_attempt_reason(0, "link non estratto", hub_timeout), primary_url, origins_failed
 
         extracted_origin = _canonical_origin_key(extracted)
         ok_target, t_code, t_res = _probe_url_status(extracted, timeout=timeout)
         if not ok_target:
-            reason = _format_attempt_reason(t_code, t_res, timeout)
-            attempts.append(
-                {
-                    "source_id": "streamingcommunity",
-                    "source_name": "StreamingCommunity (.meme)",
-                    "ok": False,
-                    "status_code": t_code,
-                    "reason": reason,
-                    "url": extracted,
-                }
-            )
             if primary_key:
-                failed_origins.add(primary_key)
+                origins_failed.add(primary_key)
             if extracted_origin:
-                failed_origins.add(extracted_origin)
-            return None
+                origins_failed.add(extracted_origin)
+            return False, "", t_code, _format_attempt_reason(t_code, t_res, timeout), extracted, origins_failed
 
         real_base = _normalize_base_url(t_res) or _normalize_base_url(extracted)
         if not real_base or _is_meme_hub_url(real_base):
-            attempts.append(
-                {
+            if primary_key:
+                origins_failed.add(primary_key)
+            return False, "", 0, _format_attempt_reason(0, "link non estratto", timeout), extracted, origins_failed
+
+        _set_cached_domain(meme_cache_key, real_base)
+        return True, real_base, t_code, "", extracted, origins_failed
+
+    def _probe_streamingcommunity_isolated() -> dict[str, Any]:
+        """Isolated worker for StreamingCommunity (never mutates shared state or emits NDJSON)."""
+        primary_key = _canonical_origin_key(primary_url)
+        cached_base = _get_cached_domain(meme_cache_key)
+        used_cache = bool(cached_base and not _is_meme_hub_url(cached_base))
+
+        if used_cache:
+            real_base = str(cached_base)
+            origins_failed: set[str] = set()
+        else:
+            ok_live, real_base, fail_code, fail_reason, fail_url, origins_failed = _resolve_sc_base_live()
+            if not ok_live:
+                return {
+                    "ok": False,
                     "source_id": "streamingcommunity",
                     "source_name": "StreamingCommunity (.meme)",
-                    "ok": False,
-                    "status_code": 0,
-                    "reason": _format_attempt_reason(0, "link non estratto", timeout),
-                    "url": extracted,
+                    "attempt": {
+                        "source_id": "streamingcommunity",
+                        "source_name": "StreamingCommunity (.meme)",
+                        "ok": False,
+                        "status_code": fail_code,
+                        "reason": fail_reason,
+                        "url": fail_url,
+                    },
+                    "failed_origins": origins_failed,
                 }
-            )
-            if primary_key:
-                failed_origins.add(primary_key)
-            return None
 
-        search_url = _build_streaming_search_url(real_base, query_title, "it/search?q={q}")
-        ok_search, s_code, s_res, s_body = _http_get_html_probe(search_url, timeout=timeout)
+        def _search_on_base(base_url: str) -> tuple[bool, int, str, str, str]:
+            s_url = _build_streaming_search_url(base_url, query_title, "it/search?q={q}")
+            ok_s, sc, sr, sb = _http_get_html_probe(s_url, timeout=timeout)
+            if ok_s and _is_parked_or_expired_html(sb, s_url, sr):
+                return False, sc, sr, "dominio scaduto o parcheggiato", s_url
+            return ok_s, sc, sr, sb, s_url
+
+        ok_search, s_code, s_res, s_body, search_url = _search_on_base(real_base)
+        if not ok_search and used_cache:
+            # Auto-heal: cached SC domain failed/blocked/parked -> invalidate and retry live via .meme once.
+            _invalidate_cached_domain(meme_cache_key)
+            ok_live, new_base, fail_code, fail_reason, fail_url, live_failed = _resolve_sc_base_live()
+            if not ok_live:
+                return {
+                    "ok": False,
+                    "source_id": "streamingcommunity",
+                    "source_name": "StreamingCommunity (.meme)",
+                    "attempt": {
+                        "source_id": "streamingcommunity",
+                        "source_name": "StreamingCommunity (.meme)",
+                        "ok": False,
+                        "status_code": fail_code,
+                        "reason": fail_reason,
+                        "url": fail_url,
+                    },
+                    "failed_origins": live_failed,
+                }
+            real_base = new_base
+            ok_search, s_code, s_res, s_body, search_url = _search_on_base(real_base)
+
         if ok_search:
             final_search_url = (
                 s_res
@@ -2501,11 +2552,8 @@ def resolve_live_streaming_search(
                 if direct_url
                 else "Ricerca aperta su StreamingCommunity"
             )
-            skipped = [a for a in attempts if not a.get("ok")]
             return {
                 "ok": True,
-                "status": "fallback" if skipped else "ok",
-                "fallback": bool(skipped),
                 "source_id": "streamingcommunity",
                 "source_name": "StreamingCommunity",
                 "base_url": _normalize_base_url(final_search_url) or real_base,
@@ -2514,100 +2562,80 @@ def resolve_live_streaming_search(
                 "open_url": open_url,
                 "match_mode": match_mode,
                 "ambiguity_notice": ambiguity_notice,
-                "query_used": query_title,
-                "warning": warning,
                 "message": msg,
-                "raiplay_available": False,
-                "raiplay_url": "",
-                "skipped": skipped,
-                "attempts": [
-                    *attempts,
-                    {
-                        "source_id": "streamingcommunity",
-                        "source_name": "StreamingCommunity",
-                        "ok": True,
-                        "status_code": s_code,
-                        "reason": "",
-                        "url": open_url,
-                    },
-                ],
+                "attempt": {
+                    "source_id": "streamingcommunity",
+                    "source_name": "StreamingCommunity",
+                    "ok": True,
+                    "status_code": s_code,
+                    "reason": "",
+                    "url": open_url,
+                },
+                "failed_origins": set(),
             }
 
         reason = _format_attempt_reason(s_code, s_body, timeout)
-        attempts.append(
-            {
+        if primary_key:
+            origins_failed.add(primary_key)
+        real_origin = _canonical_origin_key(real_base)
+        if real_origin:
+            origins_failed.add(real_origin)
+        return {
+            "ok": False,
+            "source_id": "streamingcommunity",
+            "source_name": "StreamingCommunity (.meme)",
+            "attempt": {
                 "source_id": "streamingcommunity",
                 "source_name": "StreamingCommunity (.meme)",
                 "ok": False,
                 "status_code": s_code,
                 "reason": reason,
                 "url": search_url,
-            }
-        )
-        if primary_key:
-            failed_origins.add(primary_key)
-        if extracted_origin:
-            failed_origins.add(extracted_origin)
-        real_origin = _canonical_origin_key(real_base)
-        if real_origin:
-            failed_origins.add(real_origin)
-        return None
+            },
+            "failed_origins": origins_failed,
+        }
 
-    def _try_json_source(
+    def _probe_json_source_isolated(
         key: str,
-        domains_map: dict[str, str],
-        attempts: list[dict[str, Any]],
-        failed_origins: set[str],
-    ) -> dict[str, Any] | None:
-        candidate_raw = str(domains_map.get(key) or "").strip()
-        if not candidate_raw:
-            return None
-        candidate_base = _normalize_base_url(candidate_raw)
-        if not candidate_base or _is_meme_hub_url(candidate_base):
-            return None
-        cand_origin = _canonical_origin_key(candidate_base)
-        if not cand_origin or cand_origin in failed_origins:
-            return None
-
+        candidate_base: str,
+        cand_origin: str,
+    ) -> dict[str, Any]:
+        """Isolated worker for a JSON streaming source (never mutates shared state or emits NDJSON)."""
         label = _human_source_label(key)
         path_tmpl = KNOWN_SEARCH_PATHS.get(key.lower(), "")
         probe_url = _build_streaming_search_url(candidate_base, query_title, path_tmpl) if path_tmpl else candidate_base
-        _emit(
-            {
-                "event": "trying",
-                "source_id": key,
-                "source_name": label,
-                "message": f"Controllo {label}...",
-            }
-        )
         ok_cand, c_code, cand_res, cand_body = _http_get_html_probe(probe_url, timeout=timeout)
         if ok_cand and _is_parked_or_expired_html(cand_body, probe_url, cand_res):
-            attempts.append(
-                {
+            return {
+                "ok": False,
+                "source_id": key,
+                "source_name": label,
+                "attempt": {
                     "source_id": key,
                     "source_name": label,
                     "ok": False,
                     "status_code": c_code,
                     "reason": "dominio scaduto o parcheggiato",
                     "url": probe_url,
-                }
-            )
-            failed_origins.add(cand_origin)
-            return None
+                },
+                "failed_origins": {cand_origin},
+            }
         if not ok_cand:
             reason = _format_attempt_reason(c_code, cand_body, timeout)
-            attempts.append(
-                {
+            return {
+                "ok": False,
+                "source_id": key,
+                "source_name": label,
+                "attempt": {
                     "source_id": key,
                     "source_name": label,
                     "ok": False,
                     "status_code": c_code,
                     "reason": reason,
                     "url": probe_url,
-                }
-            )
-            failed_origins.add(cand_origin)
-            return None
+                },
+                "failed_origins": {cand_origin},
+            }
 
         final_url = (
             cand_res
@@ -2630,11 +2658,8 @@ def resolve_live_streaming_search(
             open_url = active_base
             match_mode = "homepage"
             msg = f"Aperto su {label} (homepage)"
-        skipped = [a for a in attempts if not a.get("ok")]
         return {
             "ok": True,
-            "status": "fallback",
-            "fallback": True,
             "source_id": key,
             "source_name": label,
             "base_url": active_base,
@@ -2643,23 +2668,16 @@ def resolve_live_streaming_search(
             "open_url": open_url,
             "match_mode": match_mode,
             "ambiguity_notice": ambiguity_notice,
-            "query_used": query_title,
-            "warning": warning,
             "message": msg,
-            "raiplay_available": False,
-            "raiplay_url": "",
-            "skipped": skipped,
-            "attempts": [
-                *attempts,
-                {
-                    "source_id": key,
-                    "source_name": label,
-                    "ok": True,
-                    "status_code": c_code,
-                    "reason": "",
-                    "url": open_url,
-                },
-            ],
+            "attempt": {
+                "source_id": key,
+                "source_name": label,
+                "ok": True,
+                "status_code": c_code,
+                "reason": "",
+                "url": open_url,
+            },
+            "failed_origins": set(),
         }
 
     def _run_cascade(
@@ -2668,15 +2686,102 @@ def resolve_live_streaming_search(
         seed_attempts: list[dict[str, Any]] | None = None,
         seed_failed_origins: set[str] | None = None,
     ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], set[str]]:
+        """Run active Film/TV sources in controlled parallel, selecting strictly in user priority order."""
         attempts: list[dict[str, Any]] = list(seed_attempts or [])
         failed_origins: set[str] = set(seed_failed_origins or set())
+
+        # Pre-resolve tasks in exact user order, deduplicating origins within the pass.
+        tasks: list[tuple[str, str, str, str]] = []  # (key, label, candidate_base, cand_origin)
+        planned_origins: set[str] = set(failed_origins)
         for key in keys_to_try:
             if key == "streamingcommunity":
-                res = _try_streamingcommunity(attempts, failed_origins)
+                tasks.append((key, "StreamingCommunity", "", ""))
             else:
-                res = _try_json_source(key, domains_map, attempts, failed_origins)
-            if res is not None:
-                return res, attempts, failed_origins
+                candidate_raw = str(domains_map.get(key) or "").strip()
+                if not candidate_raw:
+                    continue
+                candidate_base = _normalize_base_url(candidate_raw)
+                if not candidate_base or _is_meme_hub_url(candidate_base):
+                    continue
+                cand_origin = _canonical_origin_key(candidate_base)
+                if not cand_origin or cand_origin in planned_origins:
+                    continue
+                planned_origins.add(cand_origin)
+                tasks.append((key, _human_source_label(key), candidate_base, cand_origin))
+
+        if not tasks:
+            return None, attempts, failed_origins
+
+        for key, label, _, _ in tasks:
+            _emit(
+                {
+                    "event": "trying",
+                    "source_id": key,
+                    "source_name": label,
+                    "message": f"Controllo {label}...",
+                }
+            )
+
+        max_workers = min(max(1, int(batch_size or 4)), len(tasks))
+        pool = ThreadPoolExecutor(max_workers=max_workers)
+        try:
+            futures = [
+                (
+                    pool.submit(_probe_streamingcommunity_isolated)
+                    if key == "streamingcommunity"
+                    else pool.submit(_probe_json_source_isolated, key, cand_base, cand_origin)
+                )
+                for key, _, cand_base, cand_origin in tasks
+            ]
+            # Strict user priority order: never let a lower-priority source win before higher ones finish.
+            for idx, fut in enumerate(futures):
+                key, label, cand_base, cand_origin = tasks[idx]
+                try:
+                    item = fut.result()
+                except Exception as exc:
+                    item = {
+                        "ok": False,
+                        "source_id": key,
+                        "source_name": "StreamingCommunity (.meme)" if key == "streamingcommunity" else label,
+                        "attempt": {
+                            "source_id": key,
+                            "source_name": "StreamingCommunity (.meme)" if key == "streamingcommunity" else label,
+                            "ok": False,
+                            "status_code": 0,
+                            "reason": _format_attempt_reason(0, _classify_net_error(exc), timeout),
+                            "url": primary_url if key == "streamingcommunity" else cand_base,
+                        },
+                        "failed_origins": {cand_origin} if cand_origin else set(),
+                    }
+                if item.get("ok"):
+                    skipped = [a for a in attempts if not a.get("ok")]
+                    is_sc = item["source_id"] == "streamingcommunity"
+                    res_payload = {
+                        "ok": True,
+                        "status": ("fallback" if skipped else "ok") if is_sc else "fallback",
+                        "fallback": bool(skipped) if is_sc else True,
+                        "source_id": item["source_id"],
+                        "source_name": item["source_name"],
+                        "base_url": item["base_url"],
+                        "search_url": item["search_url"],
+                        "direct_url": item["direct_url"],
+                        "open_url": item["open_url"],
+                        "match_mode": item["match_mode"],
+                        "ambiguity_notice": item["ambiguity_notice"],
+                        "query_used": query_title,
+                        "warning": warning,
+                        "message": item["message"],
+                        "raiplay_available": False,
+                        "raiplay_url": "",
+                        "skipped": skipped,
+                        "attempts": [*attempts, item["attempt"]],
+                    }
+                    return res_payload, attempts, failed_origins
+                attempts.append(item["attempt"])
+                failed_origins.update(item.get("failed_origins") or set())
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
         return None, attempts, failed_origins
 
     initial_domains: dict[str, str] = {}
@@ -3362,105 +3467,119 @@ def resolve_live_anime_streaming_search(
     ) -> dict[str, Any]:
         label = _source_label(key)
 
-        # --- Case 1: StreamingCommunity via .meme bridge (never append /it/search?q= to .meme) ---
+        # --- Case 1: StreamingCommunity via .meme bridge (cached 15 min with auto-healing, never /it/search?q= on .meme) ---
         if key == "streamingcommunity":
-            ok_hub, hub_code, hub_final, hub_body = _http_get_html_probe(primary_url, timeout=hub_timeout)
-            if not ok_hub:
-                if hub_code in (403, 429):
-                    return {
+            meme_cache_key = f"meme|{primary_url}"
+
+            def _resolve_anime_sc_base_live() -> tuple[str, dict[str, Any] | None]:
+                ok_hub, hub_code, hub_final, hub_body = _http_get_html_probe(primary_url, timeout=hub_timeout)
+                if not ok_hub:
+                    if hub_code in (403, 429):
+                        return "", {
+                            "index": idx,
+                            "source_id": key,
+                            "source_name": "StreamingCommunity (.meme)",
+                            "ok": False,
+                            "outcome": "unverifiable",
+                            "status_code": hub_code,
+                            "reason": f"online, ricerca non verificabile (Cloudflare {hub_code})",
+                            "is_network_error": False,
+                            "url": primary_url,
+                            "open_url": "",
+                            "search_url": "",
+                            "base_url": "",
+                        }
+                    return "", {
                         "index": idx,
                         "source_id": key,
                         "source_name": "StreamingCommunity (.meme)",
                         "ok": False,
-                        "outcome": "unverifiable",
+                        "outcome": "offline",
                         "status_code": hub_code,
-                        "reason": f"online, ricerca non verificabile (Cloudflare {hub_code})",
+                        "reason": _format_attempt_reason(hub_code, hub_body, hub_timeout),
+                        "is_network_error": _is_network_dns_error(hub_code, hub_body),
+                        "url": primary_url,
+                        "open_url": "",
+                        "search_url": "",
+                        "base_url": "",
+                    }
+
+                extracted = extract_hub_target_url(hub_body, hub_final or primary_url, target_name="StreamingCommunity")
+                if not extracted or _is_meme_hub_url(extracted):
+                    return "", {
+                        "index": idx,
+                        "source_id": key,
+                        "source_name": "StreamingCommunity (.meme)",
+                        "ok": False,
+                        "outcome": "offline",
+                        "status_code": 0,
+                        "reason": "link non estratto da .meme",
                         "is_network_error": False,
                         "url": primary_url,
                         "open_url": "",
                         "search_url": "",
                         "base_url": "",
                     }
-                return {
-                    "index": idx,
-                    "source_id": key,
-                    "source_name": "StreamingCommunity (.meme)",
-                    "ok": False,
-                    "outcome": "offline",
-                    "status_code": hub_code,
-                    "reason": _format_attempt_reason(hub_code, hub_body, hub_timeout),
-                    "is_network_error": _is_network_dns_error(hub_code, hub_body),
-                    "url": primary_url,
-                    "open_url": "",
-                    "search_url": "",
-                    "base_url": "",
-                }
 
-            extracted = extract_hub_target_url(hub_body, hub_final or primary_url, target_name="StreamingCommunity")
-            if not extracted or _is_meme_hub_url(extracted):
-                return {
-                    "index": idx,
-                    "source_id": key,
-                    "source_name": "StreamingCommunity (.meme)",
-                    "ok": False,
-                    "outcome": "offline",
-                    "status_code": 0,
-                    "reason": "link non estratto da .meme",
-                    "is_network_error": False,
-                    "url": primary_url,
-                    "open_url": "",
-                    "search_url": "",
-                    "base_url": "",
-                }
-
-            ok_target, t_code, t_res = _probe_url_status(extracted, timeout=timeout)
-            if not ok_target:
-                if t_code in (403, 429):
-                    return {
+                ok_target, t_code, t_res = _probe_url_status(extracted, timeout=timeout)
+                if not ok_target:
+                    if t_code in (403, 429):
+                        return "", {
+                            "index": idx,
+                            "source_id": key,
+                            "source_name": label,
+                            "ok": False,
+                            "outcome": "unverifiable",
+                            "status_code": t_code,
+                            "reason": f"online, ricerca non verificabile (Cloudflare {t_code})",
+                            "is_network_error": False,
+                            "url": extracted,
+                            "open_url": "",
+                            "search_url": "",
+                            "base_url": "",
+                        }
+                    return "", {
                         "index": idx,
                         "source_id": key,
                         "source_name": label,
                         "ok": False,
-                        "outcome": "unverifiable",
+                        "outcome": "offline",
                         "status_code": t_code,
-                        "reason": f"online, ricerca non verificabile (Cloudflare {t_code})",
+                        "reason": _format_attempt_reason(t_code, t_res, timeout),
+                        "is_network_error": _is_network_dns_error(t_code, t_res),
+                        "url": extracted,
+                        "open_url": "",
+                        "search_url": "",
+                        "base_url": "",
+                    }
+
+                resolved_base = _normalize_base_url(t_res) or _normalize_base_url(extracted)
+                if not resolved_base or _is_meme_hub_url(resolved_base):
+                    return "", {
+                        "index": idx,
+                        "source_id": key,
+                        "source_name": "StreamingCommunity (.meme)",
+                        "ok": False,
+                        "outcome": "offline",
+                        "status_code": 0,
+                        "reason": "link non estratto da .meme",
                         "is_network_error": False,
                         "url": extracted,
                         "open_url": "",
                         "search_url": "",
                         "base_url": "",
                     }
-                return {
-                    "index": idx,
-                    "source_id": key,
-                    "source_name": label,
-                    "ok": False,
-                    "outcome": "offline",
-                    "status_code": t_code,
-                    "reason": _format_attempt_reason(t_code, t_res, timeout),
-                    "is_network_error": _is_network_dns_error(t_code, t_res),
-                    "url": extracted,
-                    "open_url": "",
-                    "search_url": "",
-                    "base_url": "",
-                }
+                _set_cached_domain(meme_cache_key, resolved_base)
+                return resolved_base, None
 
-            real_base = _normalize_base_url(t_res) or _normalize_base_url(extracted)
-            if not real_base or _is_meme_hub_url(real_base):
-                return {
-                    "index": idx,
-                    "source_id": key,
-                    "source_name": "StreamingCommunity (.meme)",
-                    "ok": False,
-                    "outcome": "offline",
-                    "status_code": 0,
-                    "reason": "link non estratto da .meme",
-                    "is_network_error": False,
-                    "url": extracted,
-                    "open_url": "",
-                    "search_url": "",
-                    "base_url": "",
-                }
+            cached_sc = _get_cached_domain(meme_cache_key)
+            used_sc_cache = bool(cached_sc and not _is_meme_hub_url(cached_sc))
+            if used_sc_cache:
+                real_base = str(cached_sc)
+            else:
+                real_base, err_payload = _resolve_anime_sc_base_live()
+                if err_payload is not None:
+                    return err_payload
 
             # Verify exact title via Inertia SSR search (NEVER open /it/search?q= blindly in anime mode)
             last_search_url = ""
@@ -3469,6 +3588,19 @@ def resolve_live_anime_streaming_search(
                 search_url = _build_streaming_search_url(real_base, q, "it/search?q={q}")
                 last_search_url = search_url
                 ok_s, s_code, s_final, s_body = _http_get_html_probe(search_url, timeout=timeout)
+                is_parked = ok_s and _is_parked_or_expired_html(s_body, search_url, s_final)
+                if (not ok_s or is_parked) and used_sc_cache:
+                    # Auto-heal: cached SC domain failed/blocked/parked -> invalidate and retry live once
+                    used_sc_cache = False
+                    _invalidate_cached_domain(meme_cache_key)
+                    new_base, err_payload = _resolve_anime_sc_base_live()
+                    if err_payload is not None:
+                        return err_payload
+                    real_base = new_base
+                    search_url = _build_streaming_search_url(real_base, q, "it/search?q={q}")
+                    last_search_url = search_url
+                    ok_s, s_code, s_final, s_body = _http_get_html_probe(search_url, timeout=timeout)
+                    is_parked = ok_s and _is_parked_or_expired_html(s_body, search_url, s_final)
                 if not ok_s:
                     if s_code in (403, 429):
                         return {
@@ -3514,7 +3646,7 @@ def resolve_live_anime_streaming_search(
                         "search_url": "",
                         "base_url": real_base,
                     }
-                if _is_parked_or_expired_html(s_body, search_url, s_final):
+                if is_parked:
                     return {
                         "index": idx,
                         "source_id": key,
@@ -3993,7 +4125,8 @@ def resolve_live_anime_streaming_search(
         max_workers = min(5, max(1, len(keys_to_try)))
         ordered_results: list[dict[str, Any]] = []
         winner: dict[str, Any] | None = None
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        pool = ThreadPoolExecutor(max_workers=max_workers)
+        try:
             futures = [
                 pool.submit(_probe_single_anime_source, idx, k, domains_map)
                 for idx, k in enumerate(keys_to_try)
@@ -4035,6 +4168,8 @@ def resolve_live_anime_streaming_search(
                 if item.get("ok") and winner is None:
                     winner = item
                     break
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
         return winner, ordered_results
 
     def _to_attempt_record(item: dict[str, Any]) -> dict[str, Any]:

@@ -5,18 +5,24 @@
 
 ## Git & Version State
 <!-- SNAPSHOT_GIT_START -->
-- **Ultimo aggiornamento:** `2027-01-02 00:23 UTC`
+- **Ultimo aggiornamento:** `2027-01-02 00:37 UTC`
 - **Branch attivo:** `dev`
-- **Versione:** `1.0.42-beta.2 (beta, from app/__init__.py)`
+- **Versione:** `1.0.42-beta.3 (beta, from app/__init__.py)`
 - **Stato Git (`git status --short`):**
-  - `M app/ui/app.js`
-  - ` M app/ui/styles.css`
+  - `M STATO_PROGETTO.md`
+  - ` M app/__init__.py`
+  - ` M app/main.py`
+  - ` M app/streaming.py`
+  - ` M app/tmdb.py`
+  - ` M app/ui/app.js`
+  - ` M tests/test_streaming.py`
+  - ` M tests/test_tmdb.py`
 - **Ultimi commit:**
+  - `d8221e3 feat(ui): replace app loading indicators with reusable milk bottle loader`
   - `7f823d9 feat(modal): remove source pills, restyle ratings strip, and direct-edit Mereghetti in dictionary modal`
   - `f23ae04 refactor(search): introduce data-driven source registry, ID-first merge, and adaptive multi-source UI`
   - `57f5ab6 feat(search): align list-card Sinossi block and keep only source pills in footer`
   - `b7c0163 feat(ui): unify dictionary search bar, single-row filter strip, and free utility row`
-  - `4434f03 feat(search): replace advanced filters drawer with crimson lightbox in search pill`
 - **Ultimi tag:** `v1.0.42-beta.2`, `v1.0.42-beta.1`, `v1.0.41`, `v1.0.41-beta.1`, `v1.0.40`
 <!-- SNAPSHOT_GIT_END -->
 

@@ -3255,24 +3255,74 @@ def find_tmdb_id_for_title(
     return best_id
 
 
+_WATCH_PROVIDERS_CACHE_TTL_SEC: float = 1800.0  # 30 minutes
+_WATCH_PROVIDERS_CACHE_MAX_ENTRIES: int = 512
+_WATCH_PROVIDERS_CACHE: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
+_WATCH_PROVIDERS_CACHE_LOCK = threading.Lock()
+
+
+def clear_tmdb_watch_providers_cache() -> None:
+    """Clear in-memory TMDB watch/providers cache (used by tests)."""
+    with _WATCH_PROVIDERS_CACHE_LOCK:
+        _WATCH_PROVIDERS_CACHE.clear()
+
+
 def get_tmdb_watch_providers_it(
     tmdb_id: int,
     media_type: str = "movie",
     api_key: str = "",
 ) -> dict[str, Any]:
-    """Fetch TMDB watch/providers for Italy (results.IT) plus full results dict for foreign fallback."""
+    """Fetch TMDB watch/providers for Italy (results.IT) plus full results dict for foreign fallback.
+
+    Uses a thread-safe in-memory TTL cache (30 min, capped, keyed without api_key).
+    Errors, timeouts, and HTTP 429 responses are never cached.
+    """
     key = (api_key or "").strip()
     if not key:
         return {"ok": False, "error": "API Key TMDB non configurata.", "it": {}, "results": {}}
-    tmdb_mtype = to_tmdb_media_type(media_type)
-    url = f"{TMDB_API_BASE}/{tmdb_mtype}/{int(tmdb_id)}/watch/providers?{urllib.parse.urlencode({'api_key': key})}"
+    norm_mtype = normalize_media_type(media_type)
+    tmdb_mtype = to_tmdb_media_type(norm_mtype)
+    tid = int(tmdb_id)
+    cache_key = (tmdb_mtype, tid)
+    now = time.monotonic()
+    with _WATCH_PROVIDERS_CACHE_LOCK:
+        cached = _WATCH_PROVIDERS_CACHE.get(cache_key)
+        if cached is not None:
+            ts, payload = cached
+            if (now - ts) < _WATCH_PROVIDERS_CACHE_TTL_SEC:
+                return {
+                    "ok": True,
+                    "tmdb_id": tid,
+                    "media_type": norm_mtype,
+                    "it": dict(payload.get("it") or {}),
+                    "results": dict(payload.get("results") or {}),
+                }
+            _WATCH_PROVIDERS_CACHE.pop(cache_key, None)
+
+    url = f"{TMDB_API_BASE}/{tmdb_mtype}/{tid}/watch/providers?{urllib.parse.urlencode({'api_key': key})}"
     try:
         data = _http_get_json(url, timeout=6.0)
         results = data.get("results") if isinstance(data, dict) and isinstance(data.get("results"), dict) else {}
         it_data = results.get("IT") if isinstance(results.get("IT"), dict) else {}
-        return {"ok": True, "tmdb_id": int(tmdb_id), "media_type": normalize_media_type(media_type), "it": it_data, "results": results}
+        with _WATCH_PROVIDERS_CACHE_LOCK:
+            if len(_WATCH_PROVIDERS_CACHE) >= _WATCH_PROVIDERS_CACHE_MAX_ENTRIES:
+                # Evict expired entries first, then oldest
+                expired_keys = [
+                    k for k, (ets, _) in _WATCH_PROVIDERS_CACHE.items()
+                    if (now - ets) >= _WATCH_PROVIDERS_CACHE_TTL_SEC
+                ]
+                for ek in expired_keys:
+                    _WATCH_PROVIDERS_CACHE.pop(ek, None)
+                if len(_WATCH_PROVIDERS_CACHE) >= _WATCH_PROVIDERS_CACHE_MAX_ENTRIES:
+                    oldest_k = min(_WATCH_PROVIDERS_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                    _WATCH_PROVIDERS_CACHE.pop(oldest_k, None)
+            _WATCH_PROVIDERS_CACHE[cache_key] = (
+                time.monotonic(),
+                {"it": dict(it_data), "results": dict(results)},
+            )
+        return {"ok": True, "tmdb_id": tid, "media_type": norm_mtype, "it": it_data, "results": results}
     except WikiHttpError as exc:
-        return {"ok": False, "error": f"Errore TMDB (HTTP {exc.status}).", "it": {}, "results": {}}
+        return {"ok": False, "error": f"Errore TMDB (HTTP {exc.status_code}).", "it": {}, "results": {}}
     except Exception as exc:
         return {"ok": False, "error": str(exc), "it": {}, "results": {}}
 

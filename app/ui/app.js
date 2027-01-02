@@ -999,7 +999,12 @@ window.apriRaiPlay = async function(itemKey, ev = null, isCard = false) {
 };
 
 const streamingAutoBadgesCache = new Map();
-const streamingAutoBadgesInflight = new Map(); // primaryKey -> Promise
+const streamingAutoBadgesInflight = new Map(); // cacheKey -> Promise
+const STREAMING_BADGE_MAX_CONCURRENCY = 4;
+const streamingBadgePendingQueue = [];
+const streamingBadgeQueuedByKey = new Map(); // primaryKey -> queueTask
+let streamingBadgeActiveCount = 0;
+let streamingBadgeObserver = null;
 
 function normalizeBadgeTitle(raw) {
   return String(raw || '')
@@ -1013,7 +1018,12 @@ function normalizeBadgeTitle(raw) {
 function getEnabledAutoServicesSignature() {
   const itIds = getExtraItProvidersList().map(p => p.provider_id).sort((a, b) => a - b).join(',');
   const frIds = getForeignProvidersList().map(p => p.provider_id).sort((a, b) => a - b).join(',');
-  return `all-v3|it:${itIds}|fr:${frIds}`;
+  const freeMap = (appSettings && typeof appSettings.streaming_free_official === 'object' && appSettings.streaming_free_official) || {};
+  const rp = (appSettings.streaming_raiplay_enabled !== false && freeMap.raiplay !== false) ? '1' : '0';
+  const ar = (appSettings.streaming_archive_enabled !== false) ? '1' : '0';
+  const at = (appSettings.streaming_arte_enabled === true) ? '1' : '0';
+  const yt = (Boolean(String(appSettings.youtube_api_key || '').trim()) && appSettings.streaming_youtube_enabled === true) ? '1' : '0';
+  return `all-v4|it:${itIds}|fr:${frIds}|probes:${rp}${ar}${at}${yt}`;
 }
 
 function getStreamingBadgeCacheKeys(norm, sig) {
@@ -1075,16 +1085,43 @@ function updateBadgeSlotsForKeys(keys, entry) {
 }
 
 function refreshAllVisibleStreamingBadges() {
+  const sig = getEnabledAutoServicesSignature();
+  let hasPendingReobserve = false;
   document.querySelectorAll('.streaming-auto-badges[data-badge-keys]').forEach(el => {
-    const attr = String(el.getAttribute('data-badge-keys') || '');
-    if (!attr) return;
-    const elKeys = attr.split('||');
-    const hitKey = elKeys.find(k => streamingAutoBadgesCache.has(k));
-    if (!hitKey) return;
     const isCardSlot = el.getAttribute('data-badge-card') === '1';
     const slotItemKey = el.getAttribute('data-badge-item-key') || '';
-    el.innerHTML = renderAutoBadgeLinksHtml(streamingAutoBadgesCache.get(hitKey), isCardSlot, slotItemKey);
+    let attr = String(el.getAttribute('data-badge-keys') || '');
+    let elKeys = attr ? attr.split('||') : [];
+    const f = slotItemKey ? currentItemsMap[slotItemKey] : null;
+    if (sig && f) {
+      const explicitType = normalizeMediaType(f.media_type || (typeof mediaType === 'string' ? mediaType : 'movie'));
+      const norm = normalizzaDatiStreaming(f, explicitType);
+      const freshKeys = getStreamingBadgeCacheKeys(norm, sig);
+      if (freshKeys.length) {
+        const freshAttr = freshKeys.join('||');
+        if (freshAttr !== attr) {
+          el.setAttribute('data-badge-keys', freshAttr);
+          elKeys = freshKeys;
+        }
+      }
+    }
+    const hitKey = elKeys.find(k => streamingAutoBadgesCache.has(k));
+    if (hitKey) {
+      el.removeAttribute('data-badge-pending');
+      el.innerHTML = renderAutoBadgeLinksHtml(streamingAutoBadgesCache.get(hitKey), isCardSlot, slotItemKey);
+    } else if (slotItemKey && f) {
+      el.innerHTML = '';
+      if (isCardSlot) {
+        el.setAttribute('data-badge-pending', '1');
+        hasPendingReobserve = true;
+      } else {
+        scheduleAutoBadgesCheck(slotItemKey, false);
+      }
+    }
   });
+  if (hasPendingReobserve) {
+    observePendingStreamingBadges(document);
+  }
 }
 
 function copyTitleToClipboardSilent(text) {
@@ -1189,6 +1226,173 @@ function syncSearchAvailCheckingNote() {
   }
 }
 
+function pruneStaleSearchBadgeQueue() {
+  for (let i = streamingBadgePendingQueue.length - 1; i >= 0; i--) {
+    const task = streamingBadgePendingQueue[i];
+    if (task.isSearchCard && task.gen !== searchBadgeCheckGeneration) {
+      streamingBadgePendingQueue.splice(i, 1);
+      streamingBadgeQueuedByKey.delete(task.primaryKey);
+      for (const k of task.keys) {
+        if (streamingAutoBadgesInflight.get(k) === task.promise) {
+          streamingAutoBadgesInflight.delete(k);
+        }
+      }
+      task.resolve(null);
+    }
+  }
+}
+
+function pumpStreamingBadgeQueue() {
+  while (streamingBadgeActiveCount < STREAMING_BADGE_MAX_CONCURRENCY && streamingBadgePendingQueue.length > 0) {
+    // Pick highest-priority task (lowest numeric priority: 0=modal, 1=visible card, 2=distribution filter)
+    let bestIdx = 0;
+    for (let i = 1; i < streamingBadgePendingQueue.length; i++) {
+      if (streamingBadgePendingQueue[i].priority < streamingBadgePendingQueue[bestIdx].priority) {
+        bestIdx = i;
+        if (streamingBadgePendingQueue[bestIdx].priority === 0) break;
+      }
+    }
+    const task = streamingBadgePendingQueue.splice(bestIdx, 1)[0];
+    streamingBadgeQueuedByKey.delete(task.primaryKey);
+
+    if (task.isSearchCard && task.gen !== searchBadgeCheckGeneration) {
+      for (const k of task.keys) {
+        if (streamingAutoBadgesInflight.get(k) === task.promise) {
+          streamingAutoBadgesInflight.delete(k);
+        }
+      }
+      task.resolve(null);
+      continue;
+    }
+
+    const cachedNow = getCachedStreamingBadges(task.norm, task.sig);
+    if (cachedNow.hit) {
+      for (const k of task.keys) {
+        if (streamingAutoBadgesInflight.get(k) === task.promise) {
+          streamingAutoBadgesInflight.delete(k);
+        }
+      }
+      updateBadgeSlotsForKeys(task.keys, cachedNow.entry);
+      task.resolve(cachedNow.entry);
+      continue;
+    }
+
+    streamingBadgeActiveCount += 1;
+    (async () => {
+      let resolvedEntry = null;
+      try {
+        const resp = await fetch(API_ENDPOINTS.streamingCheckServicesBatch || '/api/streaming/check-services-batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(task.norm),
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data && data.ok && Array.isArray(data.available)) {
+            const entry = {
+              available: data.available,
+              foreign_availability: Array.isArray(data.foreign_availability) ? data.foreign_availability : [],
+            };
+            const allKeys = setCachedStreamingBadges(task.norm, task.sig, entry, data.tmdb_id || null);
+            updateBadgeSlotsForKeys(allKeys, entry);
+            resolvedEntry = entry;
+          }
+        }
+      } catch {
+        // silent: never wipe already-cached badges, no error text
+      } finally {
+        for (const k of task.keys) {
+          if (streamingAutoBadgesInflight.get(k) === task.promise) {
+            streamingAutoBadgesInflight.delete(k);
+          }
+        }
+        streamingBadgeActiveCount = Math.max(0, streamingBadgeActiveCount - 1);
+        task.resolve(resolvedEntry);
+        pumpStreamingBadgeQueue();
+      }
+    })();
+  }
+}
+
+function enqueueStreamingBadgeFetch(norm, sig, opts = {}) {
+  const priority = typeof opts.priority === 'number' ? opts.priority : 1;
+  const isSearchCard = Boolean(opts.isSearchCard);
+  const gen = typeof opts.gen === 'number' ? opts.gen : searchBadgeCheckGeneration;
+  const keys = getStreamingBadgeCacheKeys(norm, sig);
+  if (!keys.length) return Promise.resolve(null);
+
+  const cached = getCachedStreamingBadges(norm, sig);
+  if (cached.hit) {
+    return Promise.resolve(cached.entry);
+  }
+
+  const inflightKey = keys.find(k => streamingAutoBadgesInflight.has(k));
+  if (inflightKey) {
+    const existingTask = streamingBadgeQueuedByKey.get(inflightKey);
+    if (existingTask && priority < existingTask.priority) {
+      existingTask.priority = priority;
+    }
+    return streamingAutoBadgesInflight.get(inflightKey);
+  }
+
+  let resolveFn = null;
+  const promise = new Promise(resolve => { resolveFn = resolve; });
+  const primaryKey = keys[0];
+  const task = {
+    priority,
+    primaryKey,
+    keys,
+    norm,
+    sig,
+    isSearchCard,
+    gen,
+    promise,
+    resolve: resolveFn,
+  };
+  for (const k of keys) streamingAutoBadgesInflight.set(k, promise);
+  streamingBadgeQueuedByKey.set(primaryKey, task);
+  streamingBadgePendingQueue.push(task);
+  pumpStreamingBadgeQueue();
+  return promise;
+}
+
+function ensureStreamingBadgeObserver() {
+  if (streamingBadgeObserver || typeof IntersectionObserver !== 'function') {
+    return streamingBadgeObserver;
+  }
+  streamingBadgeObserver = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      const el = entry.target;
+      streamingBadgeObserver.unobserve(el);
+      if (el.getAttribute('data-badge-pending') !== '1') continue;
+      el.removeAttribute('data-badge-pending');
+      const itemKey = el.getAttribute('data-badge-item-key') || '';
+      if (itemKey) {
+        scheduleAutoBadgesCheck(itemKey, true);
+      }
+    }
+  }, { root: null, rootMargin: '250px 0px', threshold: 0.01 });
+  return streamingBadgeObserver;
+}
+
+function observePendingStreamingBadges(rootEl) {
+  const scope = rootEl || document;
+  if (!scope || typeof scope.querySelectorAll !== 'function') return;
+  const pendingSlots = scope.querySelectorAll('.streaming-auto-badges[data-badge-pending="1"]');
+  if (!pendingSlots.length) return;
+  const obs = ensureStreamingBadgeObserver();
+  pendingSlots.forEach(el => {
+    if (obs) {
+      obs.observe(el);
+    } else {
+      el.removeAttribute('data-badge-pending');
+      const itemKey = el.getAttribute('data-badge-item-key') || '';
+      if (itemKey) scheduleAutoBadgesCheck(itemKey, true);
+    }
+  });
+}
+
 function scheduleAutoBadgesCheck(itemKey, isCard = false) {
   const sig = getEnabledAutoServicesSignature();
   if (!sig) return;
@@ -1208,60 +1412,25 @@ function scheduleAutoBadgesCheck(itemKey, isCard = false) {
   const isSearchCard = isCard && String(itemKey || '').startsWith('item_');
   const gen = searchBadgeCheckGeneration;
 
-  // If a request for ANY of this title's keys is already in flight, wait and reuse it
-  // instead of silently returning or firing a duplicate request.
-  const inflightKey = keys.find(k => streamingAutoBadgesInflight.has(k));
-  if (inflightKey) {
-    if (isSearchCard) {
-      const existingPromise = streamingAutoBadgesInflight.get(inflightKey);
-      if (existingPromise && typeof existingPromise.finally === 'function') {
-        searchPendingBadgeChecks += 1;
-        searchTotalBadgeChecks += 1;
-        syncSearchAvailCheckingNote();
-        existingPromise.finally(() => {
-          if (gen === searchBadgeCheckGeneration) {
-            searchPendingBadgeChecks = Math.max(0, searchPendingBadgeChecks - 1);
-            syncSearchAvailCheckingNote();
-          }
-        });
-      }
-    }
-    return;
-  }
-
   if (isSearchCard) {
     searchPendingBadgeChecks += 1;
     searchTotalBadgeChecks += 1;
     syncSearchAvailCheckingNote();
   }
 
-  const reqPromise = (async () => {
-    try {
-      const resp = await fetch(API_ENDPOINTS.streamingCheckServicesBatch || '/api/streaming/check-services-batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(norm),
-      });
-      if (!resp.ok) return;
-      const data = await resp.json();
-      if (!data || !data.ok || !Array.isArray(data.available)) return;
-      const entry = {
-        available: data.available,
-        foreign_availability: Array.isArray(data.foreign_availability) ? data.foreign_availability : [],
-      };
-      const allKeys = setCachedStreamingBadges(norm, sig, entry, data.tmdb_id || null);
-      updateBadgeSlotsForKeys(allKeys, entry);
-    } catch {
-      // silent: never wipe already-cached badges, no error text
-    } finally {
-      for (const k of keys) streamingAutoBadgesInflight.delete(k);
-      if (isSearchCard && gen === searchBadgeCheckGeneration) {
+  const reqPromise = enqueueStreamingBadgeFetch(norm, sig, {
+    priority: isCard ? 1 : 0,
+    isSearchCard,
+    gen,
+  });
+  if (isSearchCard && reqPromise && typeof reqPromise.finally === 'function') {
+    reqPromise.finally(() => {
+      if (gen === searchBadgeCheckGeneration) {
         searchPendingBadgeChecks = Math.max(0, searchPendingBadgeChecks - 1);
         syncSearchAvailCheckingNote();
       }
-    }
-  })();
-  for (const k of keys) streamingAutoBadgesInflight.set(k, reqPromise);
+    });
+  }
 }
 
 function renderStreamingFreeButtonHtml(itemKey, isCard = false) {
@@ -1275,6 +1444,7 @@ function renderStreamingBadgesSlotHtml(itemKey, isCard = false) {
   const f = currentItemsMap[itemKey];
   let cachedHtml = '';
   let keysAttr = '';
+  let pendingAttr = '';
   if (sig && f) {
     const explicitType = normalizeMediaType(f.media_type || (typeof mediaType === 'string' ? mediaType : 'movie'));
     const norm = normalizzaDatiStreaming(f, explicitType);
@@ -1283,13 +1453,17 @@ function renderStreamingBadgesSlotHtml(itemKey, isCard = false) {
     const cached = getCachedStreamingBadges(norm, sig);
     if (cached.hit) {
       cachedHtml = renderAutoBadgeLinksHtml(cached.entry, isCard, itemKey);
+    } else if (!isCard) {
+      // Modal slot: immediate highest-priority check
+      scheduleAutoBadgesCheck(itemKey, false);
     } else {
-      scheduleAutoBadgesCheck(itemKey, isCard);
+      // Card slot: deferred to IntersectionObserver (rootMargin 250px) + shared concurrency queue
+      pendingAttr = ' data-badge-pending="1"';
     }
   }
   const tag = isCard ? 'span' : 'div';
   const cls = isCard ? 'streaming-auto-badges' : 'streaming-auto-badges modal-streaming-platforms';
-  return `<${tag} class="${cls}" id="${slotId}" data-badge-keys="${escHtml(keysAttr)}" data-badge-card="${isCard ? '1' : '0'}" data-badge-item-key="${escHtml(itemKey)}">${cachedHtml}</${tag}>`;
+  return `<${tag} class="${cls}" id="${slotId}" data-badge-keys="${escHtml(keysAttr)}" data-badge-card="${isCard ? '1' : '0'}" data-badge-item-key="${escHtml(itemKey)}"${pendingAttr}>${cachedHtml}</${tag}>`;
 }
 
 function renderStreamingActionButtonsHtml(itemKey, isCard = false) {
@@ -4735,6 +4909,7 @@ function renderUnifiedResults(data, q, resetCategory = true) {
   searchBadgeCheckGeneration += 1;
   searchPendingBadgeChecks = 0;
   searchTotalBadgeChecks = 0;
+  pruneStaleSearchBadgeQueue();
 
   const appliedAdv = dictAdvAppliedByMedia[mediaType];
   const advSummaryTxt = appliedAdv ? formatDictAdvSummaryText(appliedAdv, mediaType) : '';
@@ -4833,6 +5008,7 @@ function renderUnifiedResults(data, q, resetCategory = true) {
   html += `<div class="novita-cards-grid">${cardsHtml}</div>`;
   resultsEl.innerHTML = html;
   initSearchFilterStripAdaptive(resultsEl);
+  observePendingStreamingBadges(resultsEl);
   syncSearchAvailCheckingNote();
 }
 
@@ -7056,6 +7232,7 @@ function renderNovitaView(items, options = {}) {
   }
   resultsEl.innerHTML = html;
   hydrateMilkLoaders(resultsEl);
+  observePendingStreamingBadges(resultsEl);
 }
 
 async function fetchTvSummariesBatch(ids) {
@@ -7176,7 +7353,7 @@ async function applyNovitaDistributionOnLoadedItems() {
   };
 
   const queue = missing.slice();
-  const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
+  const workers = Array.from({ length: Math.min(STREAMING_BADGE_MAX_CONCURRENCY, queue.length) }, async () => {
     while (queue.length > 0) {
       if (reqId !== novitaRequestId || searchSource !== 'novita' || novitaDistribution === 'both') return;
       const item = queue.shift();
@@ -7189,19 +7366,8 @@ async function applyNovitaDistributionOnLoadedItems() {
         continue;
       }
       try {
-        const resp = await fetch(API_ENDPOINTS.streamingCheckServicesBatch || '/api/streaming/check-services-batch', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(norm),
-        });
-        if (!resp.ok) continue;
-        const data = await resp.json();
-        if (!data || !data.ok || !Array.isArray(data.available)) continue;
-        const entry = {
-          available: data.available,
-          foreign_availability: Array.isArray(data.foreign_availability) ? data.foreign_availability : [],
-        };
-        setCachedStreamingBadges(norm, sig, entry, data.tmdb_id || null);
+        // Reuse the shared concurrency queue + in-flight map so visible cards & distribution filter never duplicate POSTs
+        await enqueueStreamingBadgeFetch(norm, sig, { priority: 2, isSearchCard: false });
       } catch {
         // silent skip
       } finally {
@@ -10447,10 +10613,9 @@ window.saveStreamingSettings = async function() {
     const nextSig = getEnabledAutoServicesSignature();
     if (nextYtKey !== prevYtKey || nextSig !== prevSig) {
       streamingAutoBadgesCache.clear();
-    } else {
-      // Filter visible badges in place with zero API re-calls
-      refreshAllVisibleStreamingBadges();
     }
+    // Filter cached badges in place or re-observe visible slots when probe signature changed
+    refreshAllVisibleStreamingBadges();
     if (msgEl) { msgEl.style.color = '#166534'; msgEl.textContent = 'Impostazioni streaming salvate.'; }
   } catch (err) {
     if (msgEl) { msgEl.style.color = '#991b1b'; msgEl.textContent = `Errore salvataggio: ${err.message}`; }

@@ -968,7 +968,8 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     youtube_enabled=bool(settings.get("streaming_youtube_enabled", False)),
                     archive_enabled=bool(settings.get("streaming_archive_enabled", True)),
                     arte_enabled=bool(settings.get("streaming_arte_enabled", False)),
-                    include_all_supported=True,
+                    include_all_supported=False,
+                    include_all_tmdb_providers=True,
                     api_key=str(settings.get("tmdb_api_key") or ""),
                 )
                 self._send_json(res)

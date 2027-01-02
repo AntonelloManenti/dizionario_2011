@@ -1556,6 +1556,7 @@ class TestTmdbSearch(unittest.TestCase):
             self.assertEqual(found_id, 456)
 
         # 6) get_tmdb_watch_providers_it maps 'anime' -> '/tv/{id}/watch/providers'
+        tmdb_mod.clear_tmdb_watch_providers_cache()
         wp_urls: list[str] = []
 
         def fake_wp_http(url: str, timeout: float = 6.0) -> dict:
@@ -1641,6 +1642,42 @@ class TestTmdbSearch(unittest.TestCase):
 
             res_txt_miss = tmdb_mod.search_tmdb_tv("Breaking", "k", filters={"media_type": "tv", "fields": "regista"})
             self.assertEqual(res_txt_miss["groups"], [])
+
+    def test_watch_providers_ram_cache_hits_and_never_caches_errors(self) -> None:
+        from app import tmdb as tmdb_mod
+        from app.wiki import WikiHttpError
+
+        tmdb_mod.clear_tmdb_watch_providers_cache()
+        calls = {"n": 0}
+
+        def fake_ok(url: str, timeout: float = 6.0):
+            calls["n"] += 1
+            return {"results": {"IT": {"flatrate": [{"provider_id": 8, "provider_name": "Netflix"}]}}}
+
+        with patch("app.tmdb._http_get_json", side_effect=fake_ok):
+            r1 = tmdb_mod.get_tmdb_watch_providers_it(238, media_type="movie", api_key="secret-key-1")
+            r2 = tmdb_mod.get_tmdb_watch_providers_it(238, media_type="movie", api_key="secret-key-2")
+        self.assertTrue(r1["ok"])
+        self.assertTrue(r2["ok"])
+        self.assertEqual(calls["n"], 1)
+        # Cache key must never contain api_key
+        for k in tmdb_mod._WATCH_PROVIDERS_CACHE.keys():
+            self.assertNotIn("secret-key", str(k))
+
+        # HTTP 429 must never be cached
+        tmdb_mod.clear_tmdb_watch_providers_cache()
+        err_calls = {"n": 0}
+
+        def fake_429(url: str, timeout: float = 6.0):
+            err_calls["n"] += 1
+            raise WikiHttpError(429, "Too Many Requests")
+
+        with patch("app.tmdb._http_get_json", side_effect=fake_429):
+            e1 = tmdb_mod.get_tmdb_watch_providers_it(999, media_type="movie", api_key="k")
+            e2 = tmdb_mod.get_tmdb_watch_providers_it(999, media_type="movie", api_key="k")
+        self.assertFalse(e1["ok"])
+        self.assertFalse(e2["ok"])
+        self.assertEqual(err_calls["n"], 2)
 
 
 if __name__ == "__main__":
