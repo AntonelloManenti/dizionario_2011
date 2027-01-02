@@ -72,6 +72,376 @@ const modal = document.getElementById('modal');
 const modalBody = document.getElementById('modalBody');
 const modalClose = document.getElementById('modalClose');
 
+// ======================== MILK BOTTLE LOADER MODULE ========================
+const MILK_LOADER_BASE_DURATION_MS = 6000;
+const MILK_LOADER_NUM_PULSES = 6;
+const MILK_LOADER_T_FILL_END = 0.56;
+const MILK_LOADER_T_FULL_END = 0.70;
+const MILK_LOADER_T_EMPTY_END = 0.96;
+const MILK_LOADER_INNER_CLIP =
+  'M 41 16 L 63 16 L 63 42 C 63 53 81 60 81 73 L 81 124 C 81 131 73 134 52 134 C 31 134 23 131 23 124 L 23 73 C 23 60 41 53 41 42 Z';
+
+let milkLoaderUidCounter = 0;
+const milkLoaderActiveInstances = new Set();
+const milkLoaderByContainer = new WeakMap();
+let milkLoaderRafId = null;
+let milkLoaderLastTs = 0;
+let milkLoaderTimeSec = 0;
+let milkLoaderPhase = 0.06;
+
+function _milkClamp(v, min, max) {
+  return Math.max(min, Math.min(max, v));
+}
+
+function _milkLerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function _milkEaseInOutCubic(t) {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+function _milkEaseOutCubic(t) {
+  return 1 - Math.pow(1 - t, 3);
+}
+
+function _milkPrefersReducedMotion() {
+  return Boolean(
+    typeof window !== 'undefined'
+    && window.matchMedia
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
+function _ensureMilkLoaderSharedDefs() {
+  if (document.getElementById('milkLoaderSharedDefs')) return;
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('id', 'milkLoaderSharedDefs');
+  svg.setAttribute('width', '0');
+  svg.setAttribute('height', '0');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.style.position = 'absolute';
+  svg.style.width = '0';
+  svg.style.height = '0';
+  svg.style.overflow = 'hidden';
+  svg.style.pointerEvents = 'none';
+  svg.innerHTML = `
+    <defs>
+      <filter id="risograph-ink" x="-8%" y="-8%" width="116%" height="116%">
+        <feTurbulence type="fractalNoise" baseFrequency="0.042" numOctaves="2" seed="9" result="noise"></feTurbulence>
+        <feDisplacementMap in="SourceGraphic" in2="noise" scale="0.95" xChannelSelector="R" yChannelSelector="G"></feDisplacementMap>
+      </filter>
+      <linearGradient id="milk-white-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#f2ebdc"></stop>
+        <stop offset="22%" stop-color="#fffef9"></stop>
+        <stop offset="62%" stop-color="#ffffff"></stop>
+        <stop offset="86%" stop-color="#f6f0e3"></stop>
+        <stop offset="100%" stop-color="#ece3cf"></stop>
+      </linearGradient>
+      <linearGradient id="milk-film-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+        <stop offset="0%" stop-color="rgba(255,254,249,0)"></stop>
+        <stop offset="42%" stop-color="rgba(255,254,249,0.34)"></stop>
+        <stop offset="100%" stop-color="rgba(255,254,249,0.52)"></stop>
+      </linearGradient>
+    </defs>
+  `;
+  if (document.body) {
+    document.body.insertBefore(svg, document.body.firstChild);
+  }
+}
+
+function _computeMilkBottlePhysics(p) {
+  let level = 0;
+  let rippleBoost = 0;
+  let foamOpacity = 0;
+  let filmOpacity = 0;
+
+  if (p < MILK_LOADER_T_FILL_END) {
+    const mp = p / MILK_LOADER_T_FILL_END;
+    const seg = mp * MILK_LOADER_NUM_PULSES;
+    const idx = Math.min(MILK_LOADER_NUM_PULSES - 1, Math.floor(seg));
+    const local = seg - idx;
+    const segProgress = local < 0.72
+      ? _milkEaseOutCubic(local / 0.72) * 0.92
+      : 0.92 + ((local - 0.72) / 0.28) * 0.08;
+    level = (idx + segProgress) / MILK_LOADER_NUM_PULSES;
+    rippleBoost = Math.sin(_milkClamp(local, 0, 1) * Math.PI) * 0.85;
+    foamOpacity = _milkClamp(level * 1.15, 0.12, 1);
+  } else if (p < MILK_LOADER_T_FULL_END) {
+    const ft = (p - MILK_LOADER_T_FILL_END) / (MILK_LOADER_T_FULL_END - MILK_LOADER_T_FILL_END);
+    level = 1.0;
+    foamOpacity = 1.0;
+    rippleBoost = Math.max(0, (1 - ft * 2.1) * 0.35);
+  } else if (p < MILK_LOADER_T_EMPTY_END) {
+    const et = (p - MILK_LOADER_T_FULL_END) / (MILK_LOADER_T_EMPTY_END - MILK_LOADER_T_FULL_END);
+    level = 1.0 - _milkEaseInOutCubic(et);
+    foamOpacity = _milkClamp(level * 1.2, 0, 1);
+    filmOpacity = Math.sin(_milkClamp(et, 0, 1) * Math.PI) * 0.56;
+    rippleBoost = Math.sin(et * Math.PI) * 0.18;
+  }
+
+  return { level, rippleBoost, foamOpacity, filmOpacity };
+}
+
+function _milkLoaderTick(now) {
+  const dt = Math.min(Math.max(0, now - milkLoaderLastTs), 100);
+  milkLoaderLastTs = now;
+  milkLoaderTimeSec += dt / 1000;
+  milkLoaderPhase = (milkLoaderPhase + (dt / MILK_LOADER_BASE_DURATION_MS)) % 1;
+
+  const phys = _computeMilkBottlePhysics(milkLoaderPhase);
+  for (const inst of Array.from(milkLoaderActiveInstances)) {
+    if (!inst.root || !inst.root.isConnected) {
+      milkLoaderActiveInstances.delete(inst);
+      continue;
+    }
+    inst._renderPhysics(phys, milkLoaderTimeSec);
+  }
+
+  if (milkLoaderActiveInstances.size > 0) {
+    milkLoaderRafId = requestAnimationFrame(_milkLoaderTick);
+  } else {
+    milkLoaderRafId = null;
+  }
+}
+
+function _ensureMilkLoaderLoop() {
+  if (_milkPrefersReducedMotion()) return;
+  if (milkLoaderRafId !== null || milkLoaderActiveInstances.size === 0) return;
+  milkLoaderLastTs = performance.now();
+  milkLoaderRafId = requestAnimationFrame(_milkLoaderTick);
+}
+
+/**
+ * Reusable Mestolo 2011 milk bottle loader.
+ * Bottle fill/empty loop is strictly decoupled from real `percent` (null hides % row).
+ */
+function createMilkLoader(container, opts = {}) {
+  if (!container) return null;
+  _ensureMilkLoaderSharedDefs();
+
+  const existing = milkLoaderByContainer.get(container);
+  if (existing) {
+    existing.destroy();
+  }
+
+  const sizeKey = (opts.size === 'sm' || opts.size === 'md' || opts.size === 'lg') ? opts.size : 'md';
+  const isInline = opts.layout === 'inline';
+  const isDark = Boolean(opts.dark);
+  const heightMap = { sm: 40, md: 68, lg: 108 };
+  const height = isInline ? 26 : heightMap[sizeKey];
+  const width = Math.round(height * (104 / 142));
+  const uid = `milk-inst-${++milkLoaderUidCounter}`;
+
+  const root = document.createElement('div');
+  root.className = `milk-loader size-${sizeKey}${isInline ? ' is-inline' : ''}${isDark ? ' is-dark' : ''}`;
+  root.setAttribute('role', 'status');
+  root.setAttribute('aria-live', 'polite');
+
+  root.innerHTML = `
+    <svg class="milk-loader-svg" viewBox="0 0 104 142" width="${width}" height="${height}" aria-hidden="true">
+      <defs>
+        <clipPath id="${uid}-clip">
+          <path d="${MILK_LOADER_INNER_CLIP}" />
+        </clipPath>
+        <linearGradient id="${uid}-glassGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="var(--mb-glass-edge)" />
+          <stop offset="28%" stop-color="var(--mb-glass-mid)" />
+          <stop offset="72%" stop-color="var(--mb-glass-mid)" />
+          <stop offset="100%" stop-color="var(--mb-glass-edge)" />
+        </linearGradient>
+      </defs>
+      <ellipse cx="52" cy="136.5" rx="28" ry="3.8" fill="var(--mb-shadow)" />
+      <path d="${MILK_LOADER_INNER_CLIP}" fill="url(#${uid}-glassGrad)" />
+      <g clip-path="url(#${uid}-clip)">
+        <path id="${uid}-filmL" d="M 23 68 L 32 68 L 30 130 L 23 130 Z" fill="url(#milk-film-grad)" opacity="0" />
+        <path id="${uid}-filmR" d="M 72 68 L 81 68 L 81 130 L 74 130 Z" fill="url(#milk-film-grad)" opacity="0" />
+        <path id="${uid}-liquid" d="" fill="url(#milk-white-grad)" />
+        <g id="${uid}-foamGroup" opacity="0">
+          <ellipse id="${uid}-foam1" cx="40" cy="100" rx="8.5" ry="3.1" fill="#ffffff" stroke="var(--mb-meniscus)" stroke-width="0.55" />
+          <ellipse id="${uid}-foam2" cx="52" cy="99" rx="10.5" ry="3.6" fill="#fffef9" stroke="var(--mb-meniscus)" stroke-width="0.55" />
+          <ellipse id="${uid}-foam3" cx="64" cy="100" rx="8.5" ry="3" fill="#ffffff" stroke="var(--mb-meniscus)" stroke-width="0.55" />
+          <circle id="${uid}-fb1" cx="37" cy="99" r="1.6" fill="#ffffff" stroke="var(--mb-meniscus)" stroke-width="0.45" />
+          <circle id="${uid}-fb2" cx="57" cy="98.5" r="1.35" fill="#fffef9" stroke="var(--mb-meniscus)" stroke-width="0.45" />
+          <circle id="${uid}-fb3" cx="46" cy="101" r="1.1" fill="#ffffff" stroke="var(--mb-meniscus)" stroke-width="0.4" />
+        </g>
+        <path id="${uid}-meniscus" d="" fill="none" stroke="var(--mb-meniscus)" stroke-width="1.3" stroke-linecap="round" opacity="0" />
+      </g>
+      <g filter="url(#risograph-ink)" fill="none" stroke="var(--mb-ink)" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M 37.5 13 C 37.5 9.2 66.5 9.2 66.5 13 L 66.5 18.5 C 66.5 20 65 20.6 65 22 L 65 42.5 C 65 53 83 60 83 73.5 L 83 124.5 C 83 132.5 74.2 136 52 136 C 29.8 136 21 132.5 21 124.5 L 21 73.5 C 21 60 39 53 39 42.5 L 39 22 C 39 20.6 37.5 20 37.5 18.5 Z" stroke-width="2.05" />
+        <path d="M 38.6 22.2 L 38.6 43 C 38.6 53.4 22.2 60.4 22.2 73.8 L 22.2 124 C 22.2 131 30.6 134.5 52 134.5 C 73.4 134.5 81.8 131 81.8 124 L 81.8 73.8 C 81.8 60.4 65.4 53.4 65.4 43 L 65.4 22.2" stroke="var(--mb-ink-soft)" stroke-width="0.85" opacity="0.52" />
+        <path d="M 34.5 14 C 34.5 10.8 69.5 10.8 69.5 14 C 69.5 17.4 67.2 19 67.2 19.8 L 36.8 19.8 C 36.8 19 34.5 17.4 34.5 14 Z" stroke-width="1.8" fill="var(--mb-glass-rim)" />
+        <ellipse cx="52" cy="12.6" rx="13.8" ry="2.5" stroke-width="1.3" opacity="0.82" />
+        <g stroke="var(--mb-ink-soft)" stroke-width="0.82" opacity="0.44">
+          <path d="M 73 75 L 73 122" />
+          <path d="M 76.5 72 L 76.5 124" />
+          <path d="M 72.5 82 L 80 77.5" />
+          <path d="M 72 89 L 80.5 84.5" />
+          <path d="M 72 96 L 80.5 91.5" />
+          <path d="M 72 103 L 80.5 98.5" />
+          <path d="M 72 110 L 80.5 105.5" />
+          <path d="M 71 117 L 79.5 112.5" />
+          <path d="M 58.5 25 L 63.5 22.5" />
+          <path d="M 59 31 L 63.8 28.5" />
+          <path d="M 24.5 118 L 30.5 122" />
+        </g>
+      </g>
+      <g fill="none" stroke="var(--mb-glass-gloss)" stroke-linecap="round">
+        <path d="M 29.8 72 C 28.6 81 28.4 93 28.7 107" stroke-width="2.5" opacity="0.88" />
+        <path d="M 29.5 114 L 29.9 120" stroke-width="1.9" opacity="0.78" />
+        <path d="M 43.2 26 L 43.2 38" stroke-width="1.5" opacity="0.7" />
+      </g>
+    </svg>
+    <div class="milk-loader-meta">
+      <div class="milk-loader-pct" id="${uid}-pct"></div>
+      <div class="milk-loader-label" id="${uid}-label"></div>
+    </div>
+  `;
+
+  container.innerHTML = '';
+  container.appendChild(root);
+
+  const elLiquid = root.querySelector(`#${uid}-liquid`);
+  const elMeniscus = root.querySelector(`#${uid}-meniscus`);
+  const elFilmL = root.querySelector(`#${uid}-filmL`);
+  const elFilmR = root.querySelector(`#${uid}-filmR`);
+  const elFoamGroup = root.querySelector(`#${uid}-foamGroup`);
+  const elFoam1 = root.querySelector(`#${uid}-foam1`);
+  const elFoam2 = root.querySelector(`#${uid}-foam2`);
+  const elFoam3 = root.querySelector(`#${uid}-foam3`);
+  const elFb1 = root.querySelector(`#${uid}-fb1`);
+  const elFb2 = root.querySelector(`#${uid}-fb2`);
+  const elFb3 = root.querySelector(`#${uid}-fb3`);
+  const elPct = root.querySelector(`#${uid}-pct`);
+  const elLabel = root.querySelector(`#${uid}-label`);
+
+  function _renderPhysics(phys, timeSec) {
+    const yEmpty = 134;
+    const yMax = 45; // ~90% capacity, safely below neck
+    const surfaceY = _milkLerp(yEmpty, yMax, phys.level);
+
+    if (phys.level > 0.008) {
+      const waveAmp = 0.9 + phys.rippleBoost * 2.1;
+      const phase = timeSec * 5.8;
+      const steps = 16;
+      const xStart = 18;
+      const xEnd = 86;
+      let waveD = '';
+      let menD = '';
+
+      for (let i = 0; i <= steps; i++) {
+        const u = i / steps;
+        const x = _milkLerp(xStart, xEnd, u);
+        const wave = Math.sin(u * Math.PI * 2.2 + phase) * waveAmp;
+        const y = surfaceY + wave;
+        waveD += (i === 0 ? 'M ' : ' L ') + x.toFixed(1) + ' ' + y.toFixed(1);
+        menD += (i === 0 ? 'M ' : ' L ') + x.toFixed(1) + ' ' + (y + 0.35).toFixed(1);
+      }
+
+      waveD += ` L ${xEnd} ${yEmpty + 4} L ${xStart} ${yEmpty + 4} Z`;
+      elLiquid.setAttribute('d', waveD);
+      elMeniscus.setAttribute('d', menD);
+      elMeniscus.setAttribute('opacity', '0.84');
+
+      elFoamGroup.setAttribute('opacity', phys.foamOpacity.toFixed(2));
+      const bob = Math.sin(timeSec * 4.4) * (0.45 + phys.rippleBoost * 0.55);
+      elFoam1.setAttribute('cy', (surfaceY - 0.7 + bob * 0.5).toFixed(1));
+      elFoam2.setAttribute('cy', (surfaceY - 1.6 - bob * 0.45).toFixed(1));
+      elFoam3.setAttribute('cy', (surfaceY - 0.6 + bob * 0.35).toFixed(1));
+      elFb1.setAttribute('cy', (surfaceY - 2.3 + bob).toFixed(1));
+      elFb2.setAttribute('cy', (surfaceY - 2.8 - bob).toFixed(1));
+      elFb3.setAttribute('cy', (surfaceY + 0.6 + bob * 0.4).toFixed(1));
+    } else {
+      elLiquid.setAttribute('d', '');
+      elMeniscus.setAttribute('d', '');
+      elMeniscus.setAttribute('opacity', '0');
+      elFoamGroup.setAttribute('opacity', '0');
+    }
+
+    elFilmL.setAttribute('opacity', phys.filmOpacity.toFixed(2));
+    elFilmR.setAttribute('opacity', (phys.filmOpacity * 0.85).toFixed(2));
+  }
+
+  function _applyPercent(val) {
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      const clamped = Math.round(_milkClamp(val, 0, 100));
+      root.classList.remove('is-indeterminate');
+      elPct.textContent = `${clamped}%`;
+    } else {
+      root.classList.add('is-indeterminate');
+      elPct.textContent = '';
+    }
+  }
+
+  function _applyLabel(text) {
+    elLabel.textContent = typeof text === 'string' ? text.trim() : '';
+  }
+
+  function update(patch = {}) {
+    if (!patch || typeof patch !== 'object') return;
+    if ('percent' in patch) _applyPercent(patch.percent);
+    if ('label' in patch) _applyLabel(patch.label);
+  }
+
+  function destroy() {
+    milkLoaderActiveInstances.delete(instance);
+    if (milkLoaderByContainer.get(container) === instance) {
+      milkLoaderByContainer.delete(container);
+    }
+    if (root.parentNode) {
+      root.parentNode.removeChild(root);
+    }
+  }
+
+  const instance = { root, update, destroy, _renderPhysics };
+  milkLoaderByContainer.set(container, instance);
+
+  _applyPercent('percent' in opts ? opts.percent : null);
+  _applyLabel(opts.label || '');
+
+  if (_milkPrefersReducedMotion()) {
+    _renderPhysics(_computeMilkBottlePhysics(0.38), 0.8);
+  } else {
+    _renderPhysics(_computeMilkBottlePhysics(milkLoaderPhase), milkLoaderTimeSec);
+    milkLoaderActiveInstances.add(instance);
+    _ensureMilkLoaderLoop();
+  }
+
+  return instance;
+}
+
+function getMilkLoaderForContainer(container) {
+  return container ? (milkLoaderByContainer.get(container) || null) : null;
+}
+
+function renderMilkLoaderPlaceholderHtml(opts = {}) {
+  const size = (opts.size === 'sm' || opts.size === 'md' || opts.size === 'lg') ? opts.size : 'md';
+  const layout = opts.layout === 'inline' ? 'inline' : 'stack';
+  const label = typeof opts.label === 'string' ? opts.label : '';
+  const pctAttr = (typeof opts.percent === 'number' && Number.isFinite(opts.percent))
+    ? ` data-milk-percent="${Math.round(_milkClamp(opts.percent, 0, 100))}"`
+    : '';
+  const cls = opts.className || (layout === 'inline' ? 'milk-loader-inline-slot' : 'milk-loader-block');
+  const tag = layout === 'inline' ? 'span' : 'div';
+  const idAttr = opts.id ? ` id="${escHtml(opts.id)}"` : '';
+  return `<${tag}${idAttr} class="${escHtml(cls)}" data-milk-loader="1" data-milk-size="${size}" data-milk-layout="${layout}" data-milk-label="${escHtml(label)}"${pctAttr}></${tag}>`;
+}
+
+function hydrateMilkLoaders(rootEl) {
+  if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return;
+  const hosts = rootEl.querySelectorAll('[data-milk-loader="1"]');
+  hosts.forEach((host) => {
+    const size = host.getAttribute('data-milk-size') || 'md';
+    const layout = host.getAttribute('data-milk-layout') || 'stack';
+    const label = host.getAttribute('data-milk-label') || '';
+    const rawPct = host.getAttribute('data-milk-percent');
+    const percent = rawPct !== null && rawPct !== '' ? Number(rawPct) : null;
+    host.removeAttribute('data-milk-loader');
+    createMilkLoader(host, { size, layout, label, percent });
+  });
+}
+
 
 let currentItemsMap = {};
 
@@ -149,6 +519,7 @@ let appSettings = {
   streaming_foreign_providers: [],
 };
 let lastImdbSyncMessage = '';
+let lastImdbSyncPercent = null;
 let settingsLoadedFromServer = false;
 let startupReadyPromise = null;
 
@@ -573,10 +944,15 @@ window.apriRaiPlay = async function(itemKey, ev = null, isCard = false) {
 
   if (btn) {
     btn.disabled = true;
-    btn.textContent = 'RaiPlay...';
   }
   if (slot && slot.isConnected) {
-    slot.innerHTML = `<div class="streaming-status-box is-loading"${compactStyle}><span>Apertura RaiPlay...</span></div>`;
+    slot.innerHTML = `<div class="streaming-status-box is-loading"${compactStyle}><div class="milk-loader-slot" style="width:100%;display:flex;justify-content:${isCard ? 'flex-start' : 'center'};"></div></div>`;
+    createMilkLoader(slot.querySelector('.milk-loader-slot'), {
+      size: 'sm',
+      layout: isCard ? 'inline' : 'stack',
+      label: 'Verifica RaiPlay',
+      percent: null,
+    });
   }
 
   const fallbackSearchUrl = `https://www.raiplay.it/ricerca?q=${encodeURIComponent(String(f.titolo_it || f.titolo_orig || f.title || f.name || '').trim())}`;
@@ -784,11 +1160,33 @@ function renderAutoBadgeLinksHtml(cacheEntry, isCard = false, itemKey = '') {
 
 let searchBadgeCheckGeneration = 0;
 let searchPendingBadgeChecks = 0;
+let searchTotalBadgeChecks = 0;
 
 function syncSearchAvailCheckingNote() {
   const noteEl = document.getElementById('searchAvailCheckingNote');
   if (!noteEl) return;
-  noteEl.style.display = searchPendingBadgeChecks > 0 ? '' : 'none';
+  if (searchPendingBadgeChecks > 0) {
+    const completed = Math.max(0, searchTotalBadgeChecks - searchPendingBadgeChecks);
+    const pct = searchTotalBadgeChecks > 0
+      ? Math.min(99, Math.round((completed / searchTotalBadgeChecks) * 100))
+      : null;
+    noteEl.style.display = 'inline-flex';
+    const existing = getMilkLoaderForContainer(noteEl);
+    if (existing) {
+      existing.update({ percent: pct, label: 'Verifica piattaforme' });
+    } else {
+      createMilkLoader(noteEl, {
+        size: 'sm',
+        layout: 'inline',
+        label: 'Verifica piattaforme',
+        percent: pct,
+      });
+    }
+  } else {
+    const existing = getMilkLoaderForContainer(noteEl);
+    if (existing) existing.destroy();
+    noteEl.style.display = 'none';
+  }
 }
 
 function scheduleAutoBadgesCheck(itemKey, isCard = false) {
@@ -818,6 +1216,7 @@ function scheduleAutoBadgesCheck(itemKey, isCard = false) {
       const existingPromise = streamingAutoBadgesInflight.get(inflightKey);
       if (existingPromise && typeof existingPromise.finally === 'function') {
         searchPendingBadgeChecks += 1;
+        searchTotalBadgeChecks += 1;
         syncSearchAvailCheckingNote();
         existingPromise.finally(() => {
           if (gen === searchBadgeCheckGeneration) {
@@ -832,6 +1231,7 @@ function scheduleAutoBadgesCheck(itemKey, isCard = false) {
 
   if (isSearchCard) {
     searchPendingBadgeChecks += 1;
+    searchTotalBadgeChecks += 1;
     syncSearchAvailCheckingNote();
   }
 
@@ -944,10 +1344,15 @@ window.verificaEApriAbbonamento = async function(itemKey, serviceKey, ev = null,
 
   if (btn) {
     btn.disabled = true;
-    btn.textContent = `Verifica ${shortLabel}...`;
   }
   if (slot && slot.isConnected) {
-    slot.innerHTML = `<div class="streaming-status-box is-loading"${compactStyle}><span>Verifica disponibilità su ${escHtml(shortLabel)}...</span></div>`;
+    slot.innerHTML = `<div class="streaming-status-box is-loading"${compactStyle}><div class="milk-loader-slot" style="width:100%;display:flex;justify-content:${isCard ? 'flex-start' : 'center'};"></div></div>`;
+    createMilkLoader(slot.querySelector('.milk-loader-slot'), {
+      size: 'sm',
+      layout: isCard ? 'inline' : 'stack',
+      label: `Verifica ${shortLabel}`,
+      percent: null,
+    });
   }
 
   try {
@@ -1415,32 +1820,32 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
   const resolvedMediaType = resolveItemMediaType(f, itemKey);
   const isAnime = resolvedMediaType === 'anime';
   const sharedDomains = getDynamicFallbackDomainsObject();
-  let firstActiveLabel = 'StreamingCommunity';
+  let activeSourcesTotal = 0;
   if (isAnime) {
     const customSources = getAnimeCustomSourcesList();
     const activeAnimeOrder = getStreamingAnimeOrder(sharedDomains, getStreamingAnimeEnabledMap(customSources), customSources);
-    firstActiveLabel = activeAnimeOrder.length
-      ? formatStreamSourceLabel(activeAnimeOrder[0], customSources)
-      : 'StreamingCommunity';
+    activeSourcesTotal = activeAnimeOrder.length;
   } else {
     const activeFreeOrder = getStreamingFreeOrder(sharedDomains, getStreamingFreeEnabledMap());
-    firstActiveLabel = activeFreeOrder.length ? formatStreamSourceLabel(activeFreeOrder[0]) : 'StreamingCommunity';
+    activeSourcesTotal = activeFreeOrder.length;
   }
-  const initialSearchMsg = isAnime
-    ? `Controllo fonti anime (${firstActiveLabel})...`
-    : `Controllo ${firstActiveLabel}...`;
-  const setSearching = (msg) => {
-    const label = msg || initialSearchMsg;
-    if (btn && btn.isConnected) {
-      btn.disabled = true;
-      btn.textContent = label;
-      btn.title = label;
-    }
-    if (slot.isConnected) {
-      slot.innerHTML = `<div class="streaming-status-box is-loading"${compactStyle}><span>${escHtml(label)}</span></div>`;
-    }
-  };
-  setSearching(initialSearchMsg);
+  const baseStreamLabel = isAnime ? 'Verifica fonti anime' : 'Verifica streaming';
+  let streamLoader = null;
+  const triedFreeSources = new Set();
+  const checkedAnimeSources = new Set();
+
+  if (btn && btn.isConnected) {
+    btn.disabled = true;
+  }
+  if (slot.isConnected) {
+    slot.innerHTML = `<div class="streaming-status-box is-loading"${compactStyle}><div class="milk-loader-slot" style="width:100%;display:flex;justify-content:${isCard ? 'flex-start' : 'center'};"></div></div>`;
+    streamLoader = createMilkLoader(slot.querySelector('.milk-loader-slot'), {
+      size: 'sm',
+      layout: isCard ? 'inline' : 'stack',
+      label: baseStreamLabel,
+      percent: activeSourcesTotal > 0 ? 0 : null,
+    });
+  }
 
   try {
     const resp = await fetch(API_ENDPOINTS.streamingOpen || '/api/streaming/open', {
@@ -1469,22 +1874,28 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
             if (!isCard && activeKey !== itemKey) return;
             if (!slot.isConnected) return;
             if (payload.event === 'trying') {
-              if (isAnime) {
-                if (payload.source_id === 'refresh') {
-                  setSearching(String(payload.message || 'Aggiorno elenco domini (JSON)...').trim());
-                } else {
-                  setSearching(initialSearchMsg);
-                }
-              } else {
-                const rawMsg = String(payload.message || '').trim();
-                const checkMsg = rawMsg || `Controllo ${payload.source_name || 'streaming'}...`;
-                setSearching(checkMsg);
+              if (payload.source_id === 'refresh') {
+                if (streamLoader) streamLoader.update({ percent: null, label: 'Aggiornamento fonti' });
+              } else if (!isAnime) {
+                const sid = String(payload.source_id || payload.source_name || '').trim();
+                if (sid) triedFreeSources.add(sid);
+                const completed = Math.max(0, triedFreeSources.size - 1);
+                const pct = activeSourcesTotal > 0
+                  ? Math.min(99, Math.round((completed / activeSourcesTotal) * 100))
+                  : null;
+                if (streamLoader) streamLoader.update({ percent: pct, label: baseStreamLabel });
               }
+            } else if (payload.event === 'checked' && isAnime) {
+              // Track real progress only; never flash a provisional winner before 'done'.
+              const sid = String(payload.source_id || payload.source_name || '').trim();
+              if (sid) checkedAnimeSources.add(sid);
+              const pct = activeSourcesTotal > 0
+                ? Math.min(99, Math.round((checkedAnimeSources.size / activeSourcesTotal) * 100))
+                : null;
+              if (streamLoader) streamLoader.update({ percent: pct, label: baseStreamLabel });
             } else if (payload.event === 'done' && payload.result) {
               res = payload.result;
             }
-            // Note: ignore 'checked' events for winner display so parallel anime checks
-            // never flash a provisional winner before the ordered 'done' result.
           } catch {
             // ignore malformed line
           }
@@ -1610,7 +2021,9 @@ window.apriStreamingFree = async function(itemKey, ev = null, isCard = false) {
 
 window.verifyStreamingSource = async function(id) {
   const st = document.getElementById('streamingStatusMsg');
-  if (st) st.textContent = id ? 'Verifica link in corso...' : 'Verifica di tutti i link in corso...';
+  if (st) {
+    createMilkLoader(st, { size: 'sm', layout: 'inline', label: 'Verifica link', percent: null });
+  }
   try {
     const resp = await fetch('/api/streaming/verify', {
       method: 'POST',
@@ -1700,6 +2113,7 @@ let novitaLoadingMore = false;
 let novitaRequestId = 0;
 let novitaNextKeyIdx = 0;
 let novitaDistChecking = false;
+let novitaDistPercent = null;
 let novitaActivePreset = 'latest';
 let novitaViewKind = 'preset'; // 'preset' | 'similar' | 'search' | 'advanced'
 let novitaSearchModalView = 'text'; // 'text' | 'advanced'
@@ -3543,7 +3957,14 @@ window.showAllCategoryResults = async function(btnEl, fieldName) {
   const section = btnEl && btnEl.closest('.section');
   if (!section) return;
   btnEl.disabled = true;
-  btnEl.textContent = 'Caricamento...';
+  const noteRow = btnEl.closest('.section-limit-note');
+  let inlineSlot = null;
+  if (noteRow) {
+    inlineSlot = document.createElement('span');
+    inlineSlot.className = 'milk-loader-inline-slot';
+    noteRow.appendChild(inlineSlot);
+    createMilkLoader(inlineSlot, { size: 'sm', layout: 'inline', label: 'Caricamento risultati', percent: null });
+  }
   try {
     const p = new URLSearchParams(lastSearchParamsStr);
     p.set('show_all', '1');
@@ -3554,8 +3975,8 @@ window.showAllCategoryResults = async function(btnEl, fieldName) {
     const data = await resp.json();
     const matched = (data.groups || []).find(g => g.field === fieldName) || (data.groups || [])[0];
     if (!matched) {
+      if (inlineSlot && inlineSlot.parentNode) inlineSlot.remove();
       btnEl.disabled = false;
-      btnEl.textContent = 'Mostra tutti';
       return;
     }
     const gIdx = lastSearchGroups.findIndex(g => g.field === fieldName);
@@ -3571,14 +3992,29 @@ window.showAllCategoryResults = async function(btnEl, fieldName) {
       bodyEl.innerHTML = buildSectionInnerHtml(matched, counterObj);
     }
   } catch (err) {
+    if (inlineSlot && inlineSlot.parentNode) inlineSlot.remove();
     btnEl.disabled = false;
-    btnEl.textContent = 'Mostra tutti';
   }
 };
 
+function getExportLoaderLabel(fmt) {
+  const key = String(fmt || '').toLowerCase();
+  if (key === 'xlsx') return 'Esportazione Excel';
+  if (key === 'pdf') return 'Esportazione PDF';
+  if (key === 'docx') return 'Esportazione Word';
+  return 'Esportazione file';
+}
+
 async function performExportRequest(payload, statusElId) {
   const st = statusElId ? document.getElementById(statusElId) : null;
-  if (st) st.textContent = 'Generazione file...';
+  if (st) {
+    createMilkLoader(st, {
+      size: 'sm',
+      layout: 'inline',
+      label: getExportLoaderLabel(payload && payload.format),
+      percent: null,
+    });
+  }
   try {
     const resp = await fetch('/api/export', {
       method: 'POST',
@@ -3623,8 +4059,6 @@ async function performExportRequest(payload, statusElId) {
 
 window.exportResults = async function(fmt) {
   if (!lastSearchGroups || lastSearchGroups.length === 0) return;
-  const st = document.getElementById('exportListStatus');
-  if (st) st.textContent = 'Preparazione esportazione completa...';
   const filters = {};
   new URLSearchParams(lastSearchParamsStr).forEach((v, k) => { filters[k] = v; });
   await performExportRequest(
@@ -4300,6 +4734,7 @@ function renderUnifiedResults(data, q, resetCategory = true) {
 
   searchBadgeCheckGeneration += 1;
   searchPendingBadgeChecks = 0;
+  searchTotalBadgeChecks = 0;
 
   const appliedAdv = dictAdvAppliedByMedia[mediaType];
   const advSummaryTxt = appliedAdv ? formatDictAdvSummaryText(appliedAdv, mediaType) : '';
@@ -4310,7 +4745,7 @@ function renderUnifiedResults(data, q, resetCategory = true) {
   const advSummaryHtml = appliedAdv && advSummaryTxt
     ? `<span class="search-results-adv-summary">· Ricerca avanzata: <strong>${escHtml(advSummaryTxt)}</strong></span>`
     : '';
-  const availNoteHtml = `<span id="searchAvailCheckingNote" class="search-results-avail-note" style="display:none;">· Verifica disponibilità in corso...</span>`;
+  const availNoteHtml = `<span id="searchAvailCheckingNote" class="search-results-avail-note" style="display:none;"></span>`;
   const clearAdvBtnHtml = appliedAdv
     ? `<button type="button" class="search-results-clear-btn" onclick="clearActiveDictAdvSearch()" title="Azzera criteri di ricerca avanzata">× Azzera</button>`
     : '';
@@ -4770,9 +5205,10 @@ async function runSearch(keepScroll = false, opts = {}) {
   clearItemsMapByScope('search');
 
   const loadingLabel = selectedIds && selectedIds.length === 1
-    ? `Ricerca su ${getSourceEntry(selectedIds[0]).label} in corso...`
-    : 'Ricerca in parallelo su tutte le fonti attive...';
-  resultsEl.innerHTML = `<div class="empty-msg">${escHtml(loadingLabel)}</div>`;
+    ? `Ricerca su ${getSourceEntry(selectedIds[0]).label}`
+    : 'Ricerca nel dizionario';
+  resultsEl.innerHTML = renderMilkLoaderPlaceholderHtml({ size: 'lg', label: loadingLabel, percent: null });
+  hydrateMilkLoaders(resultsEl);
 
   try {
     const endpoint = `${API_ENDPOINTS.unifiedSearch}?`;
@@ -5224,7 +5660,10 @@ window.toggleNovitaSearchPopover = function(ev) {
   if (pop) {
     pop.classList.add('open');
     const card = pop.querySelector('.novita-modal-card');
-    if (card) card.outerHTML = buildNovitaSearchModalCardHtml();
+    if (card) {
+      card.outerHTML = buildNovitaSearchModalCardHtml();
+      hydrateMilkLoaders(pop);
+    }
   }
   if (btn) btn.setAttribute('aria-expanded', 'true');
   syncNovitaModalScrollLock();
@@ -5289,7 +5728,8 @@ window.onNovitaSearchInput = function(rawVal) {
     return;
   }
   if (listEl) {
-    listEl.innerHTML = '<div class="novita-similar-status">Ricerca suggerimenti…</div>';
+    listEl.innerHTML = `<div class="novita-similar-status">${renderMilkLoaderPlaceholderHtml({ size: 'sm', layout: 'inline', label: 'Ricerca suggerimenti', percent: null })}</div>`;
+    hydrateMilkLoaders(listEl);
   }
   const reqType = novitaMediaType;
   novitaSearchSuggestTimer = setTimeout(async () => {
@@ -5415,7 +5855,8 @@ async function loadNovitaDiscoverSearch(searchSpec) {
   const displayLabel = searchSpec.personName || searchSpec.query || '';
   reqResultsEl.innerHTML = renderNovitaFilterBoxHtml({ loading: true })
     + renderNovitaViewHeaderHtml({ loading: true })
-    + `<div class="empty-msg">Ricerca «${escHtml(displayLabel)}» su TMDB…</div>`;
+    + renderMilkLoaderPlaceholderHtml({ size: 'lg', label: 'Ricerca nel catalogo', percent: null });
+  hydrateMilkLoaders(reqResultsEl);
 
   try {
     const params = new URLSearchParams({
@@ -5478,7 +5919,8 @@ window.onNovitaSimilarInput = function(rawVal) {
     return;
   }
   if (listEl) {
-    listEl.innerHTML = '<div class="novita-similar-status">Ricerca suggerimenti…</div>';
+    listEl.innerHTML = `<div class="novita-similar-status">${renderMilkLoaderPlaceholderHtml({ size: 'sm', layout: 'inline', label: 'Ricerca suggerimenti', percent: null })}</div>`;
+    hydrateMilkLoaders(listEl);
   }
   const reqType = novitaMediaType;
   novitaSimilarSuggestTimer = setTimeout(async () => {
@@ -5601,7 +6043,8 @@ async function loadNovitaSimilar(itemId, title, year) {
 
   reqResultsEl.innerHTML = renderNovitaFilterBoxHtml()
     + renderNovitaViewHeaderHtml({ loading: true })
-    + `<div class="empty-msg">Ricerca titoli simili a «${escHtml(title)}» su TMDB…</div>`;
+    + renderMilkLoaderPlaceholderHtml({ size: 'lg', label: 'Ricerca titoli simili', percent: null });
+  hydrateMilkLoaders(reqResultsEl);
 
   try {
     const params = new URLSearchParams({
@@ -5763,7 +6206,9 @@ function renderNovitaViewHeaderHtml(options = {}) {
   } else if (isAdvanced) {
     const summaryTxt = formatNovitaAdvancedSummary(novitaAdvancedApplied, novitaMediaType);
     const distNote = novitaDistribution !== 'both'
-      ? ` <span class="novita-local-filter-note">${novitaDistChecking ? '· Verifica disponibilità in corso…' : '· Filtro applicato sui risultati caricati'}</span>`
+      ? ` <span class="novita-local-filter-note">${novitaDistChecking
+        ? renderMilkLoaderPlaceholderHtml({ id: 'novitaDistHeaderLoader', size: 'sm', layout: 'inline', label: 'Verifica piattaforme', percent: novitaDistPercent })
+        : '· Filtro applicato sui risultati caricati'}</span>`
       : '';
     refHtml = `<span class="novita-view-similar-ref">· Ricerca avanzata: <strong>${escHtml(summaryTxt)}</strong>${distNote}</span>`;
     const advOpts = getNovitaAdvancedSortOptions(novitaMediaType)
@@ -5796,7 +6241,10 @@ function syncNovitaSearchModalContent() {
   const modal = resultsEl.querySelector('.novita-search-modal');
   if (!modal) return;
   const card = modal.querySelector('.novita-modal-card');
-  if (card) card.outerHTML = buildNovitaSearchModalCardHtml();
+  if (card) {
+    card.outerHTML = buildNovitaSearchModalCardHtml();
+    hydrateMilkLoaders(modal);
+  }
 }
 
 window.openNovitaAdvancedView = function() {
@@ -5945,10 +6393,12 @@ async function loadNovitaAdvanced(keepScroll = false, append = false) {
 
   if (append) {
     novitaLoadingMore = true;
+    const moreWrap = reqResultsEl.querySelector('#novitaLoadMoreWrap');
     const moreBtn = reqResultsEl.querySelector('#novitaLoadMoreBtn');
-    if (moreBtn) {
+    if (moreWrap) {
+      createMilkLoader(moreWrap, { size: 'sm', label: 'Caricamento altri titoli', percent: null });
+    } else if (moreBtn) {
       moreBtn.disabled = true;
-      moreBtn.textContent = 'Caricamento...';
     }
   } else {
     novitaPage = 1;
@@ -5956,9 +6406,11 @@ async function loadNovitaAdvanced(keepScroll = false, append = false) {
     novitaTmdbTotalResults = 0;
     novitaCapped = false;
     novitaDistChecking = false;
+    novitaDistPercent = null;
     reqResultsEl.innerHTML = renderNovitaFilterBoxHtml({ loading: true })
       + renderNovitaViewHeaderHtml({ loading: true })
-      + '<div class="empty-msg">Ricerca avanzata sul catalogo TMDB…</div>';
+      + renderMilkLoaderPlaceholderHtml({ size: 'lg', label: 'Ricerca nel catalogo', percent: null });
+    hydrateMilkLoaders(reqResultsEl);
   }
 
   try {
@@ -6072,7 +6524,7 @@ function buildNovitaSearchModalCardHtml() {
     ? novitaGenresList.filter(g => String(g && g.id) !== '16')
     : [];
   if (filteredGenresList.length === 0) {
-    genreRowsHtml = '<div class="novita-chip-row"><span class="novita-loading-note">Caricamento generi…</span></div>';
+    genreRowsHtml = `<div class="novita-chip-row">${renderMilkLoaderPlaceholderHtml({ size: 'sm', layout: 'inline', label: 'Caricamento generi', percent: null })}</div>`;
   } else if (isTvLikeMediaType(novitaMediaType)) {
     const mainGenres = filteredGenresList.filter(g => !NOVITA_TV_FORMAT_GENRE_SET.has(String(g.id)));
     const formatById = new Map(
@@ -6472,7 +6924,18 @@ function updateNovitaFilterCountText() {
   }
   const noteEl = resultsEl ? resultsEl.querySelector('.novita-local-filter-note') : null;
   if (noteEl && novitaDistribution !== 'both') {
-    noteEl.textContent = novitaDistChecking ? 'Verifica disponibilità in corso…' : 'Filtro applicato sui risultati caricati';
+    if (novitaDistChecking) {
+      const existing = getMilkLoaderForContainer(noteEl.querySelector('#novitaDistHeaderLoader') || noteEl);
+      if (existing) {
+        existing.update({ percent: novitaDistPercent, label: 'Verifica piattaforme' });
+      } else {
+        createMilkLoader(noteEl, { size: 'sm', layout: 'inline', label: 'Verifica piattaforme', percent: novitaDistPercent });
+      }
+    } else {
+      const existing = getMilkLoaderForContainer(noteEl.querySelector('#novitaDistHeaderLoader') || noteEl);
+      if (existing) existing.destroy();
+      noteEl.textContent = '· Filtro applicato sui risultati caricati';
+    }
   }
 }
 
@@ -6553,14 +7016,23 @@ function renderNovitaView(items, options = {}) {
 
   const visibleItems = getNovitaVisibleItems();
   if (visibleItems.length === 0) {
-    const emptyMsg = novitaDistribution !== 'both' && novitaDistChecking
-      ? 'Verifica disponibilità piattaforme in corso...'
-      : (novitaSimilarTo
-        ? 'Nessun titolo simile trovato su TMDB per questa selezione.'
-        : (novitaDiscoverSearch
-          ? 'Nessun titolo trovato su TMDB per questa ricerca.'
-          : 'Nessun titolo trovato con i filtri selezionati.'));
+    if (novitaDistribution !== 'both' && novitaDistChecking) {
+      resultsEl.innerHTML = html + renderMilkLoaderPlaceholderHtml({
+        id: 'novitaDistEmptyLoader',
+        size: 'md',
+        label: 'Verifica piattaforme',
+        percent: novitaDistPercent,
+      });
+      hydrateMilkLoaders(resultsEl);
+      return;
+    }
+    const emptyMsg = novitaSimilarTo
+      ? 'Nessun titolo simile trovato su TMDB per questa selezione.'
+      : (novitaDiscoverSearch
+        ? 'Nessun titolo trovato su TMDB per questa ricerca.'
+        : 'Nessun titolo trovato con i filtri selezionati.');
     resultsEl.innerHTML = html + `<div class="empty-msg">${emptyMsg}</div>`;
+    hydrateMilkLoaders(resultsEl);
     return;
   }
 
@@ -6575,12 +7047,15 @@ function renderNovitaView(items, options = {}) {
     const shown = novitaLastItems.length.toLocaleString('it-IT');
     const tot = Number(novitaTotalResults || 0).toLocaleString('it-IT');
     html += `
-      <div style="text-align:center;margin:18px 0 8px;">
-        <button type="button" class="btn-std" id="novitaLoadMoreBtn" onclick="loadMoreNovita()">${novitaLoadingMore ? 'Caricamento...' : `Carica altri risultati (${shown} / ${tot})`}</button>
+      <div id="novitaLoadMoreWrap" style="text-align:center;margin:18px 0 8px;">
+        ${novitaLoadingMore
+          ? renderMilkLoaderPlaceholderHtml({ size: 'sm', label: 'Caricamento altri titoli', percent: null })
+          : `<button type="button" class="btn-std" id="novitaLoadMoreBtn" onclick="loadMoreNovita()">Carica altri risultati (${shown} / ${tot})</button>`}
       </div>
     `;
   }
   resultsEl.innerHTML = html;
+  hydrateMilkLoaders(resultsEl);
 }
 
 async function fetchTvSummariesBatch(ids) {
@@ -6677,13 +7152,29 @@ async function applyNovitaDistributionOnLoadedItems() {
   const missing = novitaLastItems.filter(it => evaluateNovitaDistributionForItem(it) === null);
   if (!missing.length) {
     novitaDistChecking = false;
+    novitaDistPercent = null;
     renderNovitaView(novitaLastItems, { skipAutoHydrate: true });
     return;
   }
   novitaDistChecking = true;
+  novitaDistPercent = 0;
   renderNovitaView(novitaLastItems, { skipAutoHydrate: true });
 
   // Controlled concurrency (max 4 requests in flight) to avoid TMDB 429
+  const totalMissing = missing.length;
+  let completedMissing = 0;
+  const syncDistProgress = () => {
+    novitaDistPercent = totalMissing > 0
+      ? Math.min(99, Math.round((completedMissing / totalMissing) * 100))
+      : null;
+    const hdr = resultsEl ? resultsEl.querySelector('#novitaDistHeaderLoader') : null;
+    const hdrLoader = getMilkLoaderForContainer(hdr);
+    if (hdrLoader) hdrLoader.update({ percent: novitaDistPercent, label: 'Verifica piattaforme' });
+    const emp = resultsEl ? resultsEl.querySelector('#novitaDistEmptyLoader') : null;
+    const empLoader = getMilkLoaderForContainer(emp);
+    if (empLoader) empLoader.update({ percent: novitaDistPercent, label: 'Verifica piattaforme' });
+  };
+
   const queue = missing.slice();
   const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
     while (queue.length > 0) {
@@ -6692,7 +7183,11 @@ async function applyNovitaDistributionOnLoadedItems() {
       const explicitType = normalizeMediaType(item.media_type || novitaMediaType || 'movie');
       const norm = normalizzaDatiStreaming(item, explicitType);
       const cached = getCachedStreamingBadges(norm, sig);
-      if (cached.hit) continue;
+      if (cached.hit) {
+        completedMissing += 1;
+        syncDistProgress();
+        continue;
+      }
       try {
         const resp = await fetch(API_ENDPOINTS.streamingCheckServicesBatch || '/api/streaming/check-services-batch', {
           method: 'POST',
@@ -6709,12 +7204,16 @@ async function applyNovitaDistributionOnLoadedItems() {
         setCachedStreamingBadges(norm, sig, entry, data.tmdb_id || null);
       } catch {
         // silent skip
+      } finally {
+        completedMissing += 1;
+        syncDistProgress();
       }
     }
   });
   await Promise.all(workers);
   if (reqId !== novitaRequestId || searchSource !== 'novita') return;
   novitaDistChecking = false;
+  novitaDistPercent = null;
   renderNovitaView(novitaLastItems, { skipAutoHydrate: true });
 }
 
@@ -6865,10 +7364,12 @@ async function loadNovita(keepScroll = false, append = false) {
 
   if (append) {
     novitaLoadingMore = true;
+    const moreWrap = reqResultsEl.querySelector('#novitaLoadMoreWrap');
     const moreBtn = reqResultsEl.querySelector('#novitaLoadMoreBtn');
-    if (moreBtn) {
+    if (moreWrap) {
+      createMilkLoader(moreWrap, { size: 'sm', label: 'Caricamento altri titoli', percent: null });
+    } else if (moreBtn) {
       moreBtn.disabled = true;
-      moreBtn.textContent = 'Caricamento...';
     }
   } else {
     novitaPage = 1;
@@ -6876,15 +7377,13 @@ async function loadNovita(keepScroll = false, append = false) {
     novitaTmdbTotalResults = 0;
     novitaCapped = false;
     novitaDistChecking = false;
+    novitaDistPercent = null;
     const boxHtml = renderNovitaFilterBoxHtml({ loading: true }) + renderNovitaViewHeaderHtml({ loading: true });
-    const loadingMsg = hasFilters
-      ? 'Ricerca titoli filtrati su TMDB...'
-      : ((effectivePreset && effectivePreset !== 'latest')
-        ? `Caricamento «${getNovitaPresetLabel(effectivePreset, reqMediaType)}» da TMDB...`
-        : (isTvLatestFast
-          ? (reqMediaType === 'anime' ? 'Caricamento primi Anime da TMDB...' : 'Caricamento prime Serie TV da TMDB...')
-          : 'Caricamento delle ultime 60 novità da TMDB...'));
-    reqResultsEl.innerHTML = boxHtml + `<div class="empty-msg">${loadingMsg}</div>`;
+    const loadingMsg = reqMediaType === 'anime'
+      ? 'Caricamento anime'
+      : (reqMediaType === 'tv' ? 'Caricamento serie TV' : 'Caricamento film');
+    reqResultsEl.innerHTML = boxHtml + renderMilkLoaderPlaceholderHtml({ size: 'lg', label: loadingMsg, percent: null });
+    hydrateMilkLoaders(reqResultsEl);
   }
 
   try {
@@ -7204,7 +7703,8 @@ window.openRecommendedItem = async function(newId, mtype) {
     modalHistory.push({ key: activeKey, item: prevItem });
   }
   const newKey = `rec_${normType}_${newId}`;
-  modalBody.innerHTML = `<div class="empty-msg">Caricamento scheda in corso...</div>`;
+  modalBody.innerHTML = renderMilkLoaderPlaceholderHtml({ size: 'md', label: 'Caricamento dettagli', percent: null });
+  hydrateMilkLoaders(modalBody);
   modal.classList.add('open');
   modal.scrollTop = 0;
 
@@ -7472,7 +7972,8 @@ window.openSameCreatorItem = async function(idx, cacheKey) {
   const normType = normalizeMediaType(entry.media_type);
   const isTvLike = isTvLikeMediaType(normType);
   const newKey = `creator_${normType}_${entry.tmdb_id || entry.local_id || idx}`;
-  modalBody.innerHTML = `<div class="empty-msg">Caricamento scheda in corso...</div>`;
+  modalBody.innerHTML = renderMilkLoaderPlaceholderHtml({ size: 'md', label: 'Caricamento dettagli', percent: null });
+  hydrateMilkLoaders(modalBody);
   modal.classList.add('open');
   modal.scrollTop = 0;
 
@@ -8255,7 +8756,8 @@ window.verifyWikipedia = async function(itemKey) {
   const localTarget = f.local_film || f;
   const panel = document.getElementById('wikiPanel');
   if (!panel) return;
-  panel.innerHTML = `<div class="sub-panel">Controllo su Wikipedia/Wikidata in corso (senza AI)...</div>`;
+  panel.innerHTML = `<div class="sub-panel">${renderMilkLoaderPlaceholderHtml({ size: 'md', label: 'Verifica Wikipedia', percent: null })}</div>`;
+  hydrateMilkLoaders(panel);
 
   try {
     const resp = await fetch('/api/verify-wiki', {
@@ -8682,8 +9184,11 @@ window.startImdbSync = async function() {
   const btn = document.getElementById('imdbSyncBtn');
   const stEl = document.getElementById('imdbSyncStatus');
   if (btn) btn.disabled = true;
-  lastImdbSyncMessage = 'Controllo versione remota IMDb...';
-  if (stEl) stEl.textContent = lastImdbSyncMessage;
+  lastImdbSyncMessage = '';
+  lastImdbSyncPercent = null;
+  if (stEl) {
+    createMilkLoader(stEl, { size: 'md', label: 'Sincronizzazione IMDb', percent: null });
+  }
   const jobId = 'imdb-' + Date.now();
   imdbSyncJob = { jobId, done: false };
   try {
@@ -8695,7 +9200,12 @@ window.startImdbSync = async function() {
     const res = await resp.json();
     if (!resp.ok || !res.ok) {
       lastImdbSyncMessage = res.error || 'Errore avvio sync IMDb.';
-      if (stEl) stEl.textContent = lastImdbSyncMessage;
+      lastImdbSyncPercent = null;
+      if (stEl) {
+        const prev = getMilkLoaderForContainer(stEl);
+        if (prev) prev.destroy();
+        stEl.textContent = lastImdbSyncMessage;
+      }
       if (btn) btn.disabled = false;
       imdbSyncJob = null;
       return;
@@ -8704,12 +9214,19 @@ window.startImdbSync = async function() {
       try {
         const pr = await fetch('/api/imdb/sync-progress?job_id=' + encodeURIComponent(jobId));
         const pd = await pr.json();
-        lastImdbSyncMessage = pd.message || 'Aggiornamento in corso...';
+        const rawPct = pd && pd.percent !== undefined && pd.percent !== null ? Number(pd.percent) : null;
+        lastImdbSyncPercent = (typeof rawPct === 'number' && Number.isFinite(rawPct)) ? rawPct : null;
+        lastImdbSyncMessage = pd.message || '';
         const curEl = document.getElementById('imdbSyncStatus');
-        if (curEl) curEl.textContent = lastImdbSyncMessage;
         if (pd.done) {
           clearInterval(timer);
           imdbSyncJob = null;
+          lastImdbSyncPercent = null;
+          if (curEl) {
+            const prev = getMilkLoaderForContainer(curEl);
+            if (prev) prev.destroy();
+            curEl.textContent = lastImdbSyncMessage;
+          }
           const sr = await fetch('/api/imdb/status');
           const sd = await sr.json();
           if (sd && sd.ok) {
@@ -8717,12 +9234,24 @@ window.startImdbSync = async function() {
             syncSourceButtonsAndFilters();
           }
           if (activeSettingsTab === 'databases') window.openAiSettings('databases');
+        } else if (curEl) {
+          const existing = getMilkLoaderForContainer(curEl);
+          if (existing) {
+            existing.update({ percent: lastImdbSyncPercent, label: 'Sincronizzazione IMDb' });
+          } else {
+            createMilkLoader(curEl, { size: 'md', label: 'Sincronizzazione IMDb', percent: lastImdbSyncPercent });
+          }
         }
       } catch { /* retry on next tick */ }
     }, 1000);
   } catch (err) {
     lastImdbSyncMessage = 'Errore: ' + err.message;
-    if (stEl) stEl.textContent = lastImdbSyncMessage;
+    lastImdbSyncPercent = null;
+    if (stEl) {
+      const prev = getMilkLoaderForContainer(stEl);
+      if (prev) prev.destroy();
+      stEl.textContent = lastImdbSyncMessage;
+    }
     if (btn) btn.disabled = false;
     imdbSyncJob = null;
   }
@@ -9468,7 +9997,7 @@ function renderExtraItProvidersGridHtml() {
   }
   if (!merged.size) {
     if (tmdbProvidersCatalogLoading) {
-      return `<div style="font-size:0.78rem;color:#64748b;">Caricamento elenco provider TMDB IT...</div>`;
+      return renderMilkLoaderPlaceholderHtml({ size: 'sm', layout: 'inline', label: 'Caricamento piattaforme', percent: null });
     }
     if (!String(appSettings.tmdb_api_key || '').trim()) {
       return '';
@@ -9516,7 +10045,7 @@ function renderForeignProvidersSectionHtml() {
   if (!String(appSettings.tmdb_api_key || '').trim()) {
     adderHtml = '';
   } else if (tmdbProvidersCatalogLoading && !catalogForeign.length) {
-    adderHtml = `<div style="font-size:0.78rem;color:#64748b;margin-top:8px;">Caricamento catalogo piattaforme estere TMDB...</div>`;
+    adderHtml = `<div style="margin-top:8px;">${renderMilkLoaderPlaceholderHtml({ size: 'sm', layout: 'inline', label: 'Caricamento piattaforme', percent: null })}</div>`;
   } else if (availableOptions.length) {
     adderHtml = `
       <div class="streaming-foreign-adder">
@@ -9969,7 +10498,10 @@ window.refreshStreamingJsonNow = async function() {
     : getStreamingAnimeEnabledMap(uiAnimeCustomSources);
 
   if (btn) btn.disabled = true;
-  if (msgEl) { msgEl.style.color = '#475569'; msgEl.textContent = 'Download live del JSON in corso (no-cache)...'; }
+  if (msgEl) {
+    msgEl.style.color = '';
+    createMilkLoader(msgEl, { size: 'sm', layout: 'inline', label: 'Aggiornamento fonti', percent: null });
+  }
   try {
     const resp = await fetch(API_ENDPOINTS.streamingRefreshJson, {
       method: 'POST',
@@ -10103,7 +10635,9 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
             </div>
             ${formattedImdbDate ? `<div style="font-size:0.79rem;color:#0f5f5a;font-weight:600;margin-top:2px;">Ultimo aggiornamento: ${escHtml(formattedImdbDate)}</div>` : ''}
             ${imdbSummaryText ? `<div style="font-size:0.77rem;color:#475569;margin-top:2px;">${escHtml(imdbSummaryText)}</div>` : ''}
-            <div id="imdbSyncStatus" style="font-size:0.78rem;color:#0f5f5a;margin-top:3px;font-weight:600;">${escHtml(lastImdbSyncMessage)}</div>
+            <div id="imdbSyncStatus" style="font-size:0.78rem;color:#0f5f5a;margin-top:6px;font-weight:600;">${imdbSyncJob
+              ? renderMilkLoaderPlaceholderHtml({ size: 'md', label: 'Sincronizzazione IMDb', percent: lastImdbSyncPercent })
+              : escHtml(lastImdbSyncMessage)}</div>
             <div style="font-size:0.74rem;color:#64748b;margin-top:3px;">Information courtesy of IMDb (<a href="https://www.imdb.com" target="_blank" rel="noopener">https://www.imdb.com</a>). Used with permission.</div>
           </div>
           <button type="button" id="imdbSyncBtn" class="btn-outline-cream" ${imdbSyncJob ? 'disabled' : ''} onclick="startImdbSync()">Aggiorna IMDb Datasets</button>
@@ -10190,6 +10724,7 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
     ${tabBody}
   `;
   modal.classList.add('open');
+  hydrateMilkLoaders(modalBody);
   if (activeSettingsTab === 'streaming' && !Object.keys(getDynamicFallbackDomainsObject()).length) {
     window.refreshStreamingJsonNow();
   }
@@ -10217,7 +10752,7 @@ window.promptUninstallConfirm = function() {
 
 window.executeUninstall = async function(keepDb) {
   const box = document.getElementById('uninstallConfirmBox');
-  box.innerHTML = '<p style="font-size:0.9rem;">Avvio disinstallazione in corso...</p>';
+  createMilkLoader(box, { size: 'sm', layout: 'inline', label: 'Avvio disinstallazione', percent: null });
   try {
     const resp = await fetch('/api/app/uninstall', {
       method: 'POST',
@@ -10302,14 +10837,12 @@ function showUpdateModal(info) {
   modal.classList.add('open');
 }
 
-function renderUpdateProgressHtml(pct, message) {
-  const safePct = Math.max(0, Math.min(100, Number(pct) || 0));
-  return `
-    <div>${escHtml(message)}</div>
-    <div class="update-progress-track">
-      <div class="update-progress-fill" style="width:${safePct}%"></div>
-    </div>
-  `;
+function getUpdateLoaderLabel(message) {
+  const txt = String(message || '').toLowerCase();
+  if (txt.includes('verifica') || txt.includes('sha')) return 'Verifica integrità';
+  if (txt.includes('installaz') || txt.includes('avviat')) return 'Installazione aggiornamento';
+  if (txt.includes('annull')) return 'Annullamento aggiornamento';
+  return 'Download aggiornamento';
 }
 
 function setUpdateModalDownloadingUI(isDownloading, keepStagedDisabled = false) {
@@ -10336,7 +10869,14 @@ window.cancelAppUpdate = async function() {
   const cancelBtn = document.getElementById('cancelUpdateBtn');
   const st = document.getElementById('updateInstallStatus');
   if (cancelBtn) cancelBtn.disabled = true;
-  if (st) st.textContent = 'Annullamento aggiornamento in corso...';
+  if (st) {
+    const existing = getMilkLoaderForContainer(st);
+    if (existing) {
+      existing.update({ percent: null, label: 'Annullamento aggiornamento' });
+    } else {
+      createMilkLoader(st, { size: 'sm', layout: 'inline', label: 'Annullamento aggiornamento', percent: null });
+    }
+  }
   try {
     await fetch('/api/app-update/cancel', { method: 'POST' });
   } catch { /* ignore transient error; backend loop will abort or fail */ }
@@ -10347,7 +10887,9 @@ async function _runUpdateDownloadCall(endpoint, bodyObj, statusEl, btnsToDisable
   const isStagedNow = Boolean(info && stagedUpdateVersion && stagedUpdateVersion === info.latest_version);
   btnsToDisable.forEach(b => { if (b) b.disabled = true; });
   setUpdateModalDownloadingUI(true, isStagedNow);
-  if (statusEl) statusEl.innerHTML = renderUpdateProgressHtml(0, 'Connessione al server di aggiornamento...');
+  let updateLoader = statusEl
+    ? createMilkLoader(statusEl, { size: 'md', label: 'Download aggiornamento', percent: 0 })
+    : null;
 
   let polling = true;
   const pollTimer = setInterval(async () => {
@@ -10356,8 +10898,15 @@ async function _runUpdateDownloadCall(endpoint, bodyObj, statusEl, btnsToDisable
       const pr = await fetch('/api/app-update/progress');
       const p = await pr.json();
       if (!polling) return;
-      if (p && p.message && statusEl) {
-        statusEl.innerHTML = renderUpdateProgressHtml(p.percent || 0, p.message);
+      if (p && statusEl) {
+        const rawPct = p.percent !== undefined && p.percent !== null ? Number(p.percent) : null;
+        const pct = (typeof rawPct === 'number' && Number.isFinite(rawPct)) ? rawPct : null;
+        const lbl = getUpdateLoaderLabel(p.message);
+        if (!updateLoader || !updateLoader.root.isConnected) {
+          updateLoader = createMilkLoader(statusEl, { size: 'md', label: lbl, percent: pct });
+        } else {
+          updateLoader.update({ percent: pct, label: lbl });
+        }
       }
     } catch { /* ignore transient poll error */ }
   }, 250);
@@ -10374,6 +10923,8 @@ async function _runUpdateDownloadCall(endpoint, bodyObj, statusEl, btnsToDisable
     if (!resp.ok || !data.ok) {
       setUpdateModalDownloadingUI(false, isStagedNow);
       if (statusEl) {
+        const prev = getMilkLoaderForContainer(statusEl);
+        if (prev) prev.destroy();
         statusEl.textContent = data && data.cancelled
           ? 'Aggiornamento annullato.'
           : ('Errore aggiornamento: ' + (data.error || resp.status));
@@ -10385,7 +10936,11 @@ async function _runUpdateDownloadCall(endpoint, bodyObj, statusEl, btnsToDisable
     polling = false;
     clearInterval(pollTimer);
     setUpdateModalDownloadingUI(false, isStagedNow);
-    if (statusEl) statusEl.textContent = 'Errore: ' + err.message;
+    if (statusEl) {
+      const prev = getMilkLoaderForContainer(statusEl);
+      if (prev) prev.destroy();
+      statusEl.textContent = 'Errore: ' + err.message;
+    }
   }
 }
 
@@ -10403,7 +10958,15 @@ window.installAppUpdate = async function(relaunch = true) {
     () => {
       const cancelBtn = document.getElementById('cancelUpdateBtn');
       if (cancelBtn) cancelBtn.style.display = 'none';
-      if (st) st.innerHTML = renderUpdateProgressHtml(100, relaunch ? 'Installazione avviata (100%), riavvio in corso...' : 'Installazione avviata (100%), chiusura in corso...');
+      if (st) {
+        const existing = getMilkLoaderForContainer(st);
+        const finalLabel = relaunch ? 'Riavvio app' : 'Chiusura app';
+        if (existing) {
+          existing.update({ percent: 100, label: finalLabel });
+        } else {
+          createMilkLoader(st, { size: 'md', label: finalLabel, percent: 100 });
+        }
+      }
     },
   );
 };
@@ -10432,7 +10995,9 @@ window.stageUpdateOnExit = async function() {
 
 window.manualCheckUpdates = async function() {
   const st = document.getElementById('updateCheckStatus');
-  if (st) st.textContent = 'Controllo in corso...';
+  if (st) {
+    createMilkLoader(st, { size: 'sm', layout: 'inline', label: 'Controllo aggiornamenti', percent: null });
+  }
   try {
     const resp = await fetch('/api/app-update/check');
     const data = await resp.json();

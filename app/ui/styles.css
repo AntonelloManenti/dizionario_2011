@@ -23,6 +23,17 @@
   --surface-soft: #f9f1dc;
   --surface-nested: #f2e8cf;
   --surface-chip: #f2e7cb;
+  /* Milk bottle loader tokens (risograph light theme) */
+  --mb-ink: #1f3b3c;
+  --mb-ink-soft: #2b4546;
+  --mb-glass-edge: rgba(14, 77, 82, 0.24);
+  --mb-glass-mid: rgba(14, 77, 82, 0.14);
+  --mb-glass-rim: rgba(255, 253, 248, 0.56);
+  --mb-glass-gloss: rgba(255, 255, 255, 0.78);
+  --mb-shadow: rgba(31, 59, 60, 0.14);
+  --mb-meniscus: #7d8f8c;
+  --mb-pct: #0e4d52;
+  --mb-label: #5e5a50;
 }
 
 * { box-sizing: border-box; }
@@ -2204,21 +2215,6 @@ mark.search-highlight {
   font-size: 0.82rem;
 }
 
-.update-progress-track {
-  margin-top: 8px;
-  width: 100%;
-  height: 10px;
-  border-radius: 999px;
-  background: var(--border-light);
-  overflow: hidden;
-}
-.update-progress-fill {
-  height: 100%;
-  width: 0%;
-  background: var(--accent-primary);
-  transition: width 0.2s ease;
-}
-
 .role-badge {
   display: inline-block;
   padding: 2px 8px;
@@ -2769,10 +2765,6 @@ body.novita-modal-open {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-}
-.novita-loading-note {
-  font-size: 0.8rem;
-  color: var(--muted);
 }
 .novita-filter-chip {
   display: inline-flex;
@@ -3496,9 +3488,9 @@ body.mode-discover .source-toggle {
   color: #166534;
 }
 .streaming-status-box.is-loading {
-  background: #f0f9ff;
-  border-color: #bae6fd;
-  color: #0c4a6e;
+  background: var(--surface-soft);
+  border-color: var(--border-light);
+  color: var(--ink-teal-dark);
 }
 .streaming-status-box.is-offline {
   background: #fef2f2;
@@ -4401,4 +4393,122 @@ body.mode-discover .source-toggle {
   .dict-adv-grid.cols-2 {
     grid-template-columns: 1fr;
   }
+}
+
+/* ============================================================
+   Reusable Milk Bottle Loader (Mestolo 2011 risograph style)
+   ============================================================ */
+.milk-loader {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  user-select: none;
+  vertical-align: middle;
+}
+
+.milk-loader-svg {
+  display: block;
+  overflow: visible;
+  flex-shrink: 0;
+}
+
+.milk-loader-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.milk-loader-pct {
+  margin-top: 5px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--mb-pct);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+.milk-loader-label {
+  margin-top: 1px;
+  font-size: 0.7rem;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--mb-label);
+  max-width: 240px;
+}
+
+.milk-loader.size-sm .milk-loader-pct { margin-top: 3px; font-size: 0.65rem; }
+.milk-loader.size-sm .milk-loader-label { font-size: 0.61rem; max-width: 170px; }
+
+.milk-loader.size-md .milk-loader-pct { margin-top: 4px; font-size: 0.72rem; }
+.milk-loader.size-md .milk-loader-label { font-size: 0.66rem; max-width: 210px; }
+
+.milk-loader.size-lg .milk-loader-pct { margin-top: 6px; font-size: 0.78rem; }
+.milk-loader.size-lg .milk-loader-label { font-size: 0.7rem; max-width: 240px; }
+
+.milk-loader.is-indeterminate .milk-loader-pct {
+  display: none;
+}
+
+/* Compact horizontal inline layout for tight headers, badges, and card rows */
+.milk-loader.is-inline {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  text-align: left;
+  gap: 7px;
+}
+
+.milk-loader.is-inline .milk-loader-meta {
+  flex-direction: row;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 6px;
+}
+
+.milk-loader.is-inline .milk-loader-pct {
+  margin-top: 0;
+  font-size: 0.72rem;
+}
+
+.milk-loader.is-inline .milk-loader-label {
+  margin-top: 0;
+  font-size: 0.72rem;
+  max-width: none;
+  white-space: nowrap;
+}
+
+/* Dark overlay variant */
+.milk-loader.is-dark {
+  --mb-ink: #f5ecd6;
+  --mb-ink-soft: #dfd3bc;
+  --mb-glass-edge: rgba(245, 236, 214, 0.22);
+  --mb-glass-mid: rgba(14, 77, 82, 0.28);
+  --mb-glass-rim: rgba(245, 236, 214, 0.16);
+  --mb-glass-gloss: rgba(255, 255, 255, 0.66);
+  --mb-shadow: rgba(0, 0, 0, 0.36);
+  --mb-meniscus: #9eb0ac;
+  --mb-pct: #f5ecd6;
+  --mb-label: #cbc2ad;
+}
+
+.milk-loader-block {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 20px 12px;
+}
+
+.milk-loader-block.is-compact {
+  padding: 8px 6px;
+}
+
+.milk-loader-inline-slot {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
 }
