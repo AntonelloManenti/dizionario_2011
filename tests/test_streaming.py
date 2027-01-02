@@ -1980,6 +1980,139 @@ class TestStreaming(unittest.TestCase):
         self.assertEqual(res["available"], [])
         self.assertEqual([c["country_code"] for c in res["foreign_availability"]], ["GB"])
 
+    def test_search_internet_archive_rejects_partial_title_false_positive(self) -> None:
+        import io
+        import json as _json
+        from app.streaming import search_internet_archive
+
+        class _FakeResp:
+            status = 200
+
+            def __init__(self, payload: dict) -> None:
+                self._buf = io.BytesIO(_json.dumps(payload).encode("utf-8"))
+
+            def read(self, n: int = -1) -> bytes:
+                return self._buf.read(n)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        # 1) Partial/unrelated upload containing "Stick" must be rejected
+        false_pos_payload = {
+            "response": {
+                "docs": [
+                    {"identifier": "stick-fig-2025", "title": "Stick Figure Animation 2025", "year": "2025"},
+                    {"identifier": "hockey-stick", "title": "Hockey Stick Tutorial (2025)", "year": "2025"},
+                ]
+            }
+        }
+        with patch("urllib.request.urlopen", return_value=_FakeResp(false_pos_payload)):
+            self.assertIsNone(search_internet_archive("Stick", year=2025, media_type="movie"))
+
+        # 2) Public-domain movie with trailing '(YYYY)' suffix matches cleanly
+        classic_payload = {
+            "response": {
+                "docs": [
+                    {"identifier": "nosferatu-trailer", "title": "Nosferatu Trailer", "year": "1922"},
+                    {"identifier": "nosferatu_1922_full", "title": "Nosferatu (1922)", "year": "1922"},
+                ]
+            }
+        }
+        with patch("urllib.request.urlopen", return_value=_FakeResp(classic_payload)):
+            hit = search_internet_archive("Nosferatu", year=1922, media_type="movie")
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit["key"], "internet_archive")
+        self.assertEqual(hit["url"], "https://archive.org/details/nosferatu_1922_full")
+
+        # 3) Year mismatch outside +/- 1 is rejected
+        wrong_year_payload = {
+            "response": {
+                "docs": [
+                    {"identifier": "nosferatu_remake", "title": "Nosferatu", "year": "2024"},
+                ]
+            }
+        }
+        with patch("urllib.request.urlopen", return_value=_FakeResp(wrong_year_payload)):
+            self.assertIsNone(search_internet_archive("Nosferatu", year=1922, media_type="movie"))
+
+        # 4) TV and Anime skip Internet Archive without making HTTP requests
+        with patch("urllib.request.urlopen") as mock_open:
+            self.assertIsNone(search_internet_archive("Stick", year=2025, media_type="tv"))
+            self.assertIsNone(search_internet_archive("Frieren", year=2023, media_type="anime"))
+            mock_open.assert_not_called()
+
+    def test_check_enabled_services_skips_archive_for_tv_and_preserves_foreign_only(self) -> None:
+        from app.streaming import check_enabled_services_for_title
+
+        fake_tmdb_payload = {
+            "id": 99903,
+            "results": {
+                "DE": {
+                    "link": "https://www.themoviedb.org/tv/99903/watch?locale=DE",
+                    "flatrate": [{"provider_id": 537, "provider_name": "ZDF"}],
+                },
+            },
+        }
+        with patch("app.tmdb._http_get_json", return_value=fake_tmdb_payload), \
+             patch("app.streaming.search_internet_archive") as mock_ar:
+            res = check_enabled_services_for_title(
+                "Die Rosenheim-Cops",
+                title_orig="Die Rosenheim-Cops",
+                year=2002,
+                media_type="tv",
+                tmdb_id=99903,
+                raiplay_enabled=False,
+                paid_subscriptions={"netflix": True},
+                free_official_enabled={"raiplay": False},
+                archive_enabled=True,
+                arte_enabled=False,
+                youtube_enabled=False,
+                include_all_supported=False,
+                include_all_tmdb_providers=True,
+                api_key="fake-tmdb-key",
+            )
+        mock_ar.assert_not_called()
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["available"], [])
+        self.assertEqual([c["country_code"] for c in res["foreign_availability"]], ["DE"])
+
+    def test_ui_clean_loading_centered_settings_and_badge_observer_regressions(self) -> None:
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent
+        app_js = (root / "app" / "ui" / "app.js").read_text(encoding="utf-8")
+        styles_css = (root / "app" / "ui" / "styles.css").read_text(encoding="utf-8")
+
+        # 1) Clean single-bottle loading: no inline header mini-bottles, no loading header rows
+        self.assertNotIn("novitaDistHeaderLoader", app_js)
+        self.assertNotIn("searchAvailCheckingNote", app_js)
+        self.assertNotIn("renderNovitaViewHeaderHtml({ loading: true })", app_js)
+        self.assertIn("if (novitaDistribution !== 'both' && novitaDistChecking && !novitaDistAppendMode)", app_js)
+
+        # 2) Centered Settings loaders (updates, cancel, check, IMDb sync)
+        self.assertIn(".settings-loader-status {", styles_css)
+        self.assertIn("align-items: center;", styles_css)
+        self.assertIn("justify-content: center;", styles_css)
+        self.assertIn("id=\"updateCheckLoader\" class=\"settings-loader-status\"", app_js)
+        self.assertIn("createMilkLoader(st, { size: 'md', label: 'Annullamento aggiornamento', percent: null })", app_js)
+        self.assertIn("stEl.classList.add('settings-loader-status')", app_js)
+
+        # 3) Reliable badge observation across reorder / background pagination / pane switches
+        reorder_start = app_js.index("function reorderNovitaGridNodes()")
+        reorder_end = app_js.index("function renderNovitaView(", reorder_start)
+        self.assertIn("observePendingStreamingBadges(resultsEl)", app_js[reorder_start:reorder_end])
+        self.assertIn("observePendingStreamingBadges(targetPaneEl)", app_js)
+        self.assertIn("observePendingStreamingBadges(activeEl)", app_js)
+        self.assertIn("const explicitType = resolveItemMediaType(f, itemKey);", app_js)
+
+        # 4) Consistent tmdb_foreign_ exclusion & auto-pagination up to 3 pages for Fuori Italia / In Italia
+        self.assertGreaterEqual(app_js.count("!String(b.key || '').startsWith('tmdb_foreign_')"), 2)
+        self.assertIn("const MAX_DIST_AUTO_PAGES = 3;", app_js)
+        self.assertIn("Verifica piattaforme (pag. ${nextPage}/${totalScanPages})", app_js)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -484,22 +484,35 @@ def search_internet_archive(
     title: str,
     year: int | str | None = None,
     timeout: float = 4.0,
+    media_type: str = "movie",
 ) -> dict[str, Any] | None:
-    """Search Internet Archive (no API key) for mediatype:movies sorted by downloads desc."""
+    """Search Internet Archive (no API key) for mediatype:movies sorted by downloads desc.
+
+    Skips TV/Anime titles (mediatype:movies only) and verifies an exact normalized title
+    match (ignoring a trailing '(YYYY)'/'[YYYY]' suffix) plus year tolerance (+/- 1) to
+    prevent false positives on unrelated uploads.
+    """
+    mtype = str(media_type or "movie").strip().lower()
+    if mtype in ("tv", "anime"):
+        return None
     q_title = str(title or "").strip()
     if not q_title:
+        return None
+    norm_q = _norm_stream_title(q_title)
+    if not norm_q:
         return None
     safe_title = re.sub(r'["\\]', "", q_title)
     q_parts = [f'title:("{safe_title}")', "mediatype:movies"]
     yr_str = str(year or "").strip()[:4]
-    if yr_str.isdigit() and len(yr_str) == 4:
-        q_parts.append(f"year:{yr_str}")
+    target_year = int(yr_str) if (yr_str.isdigit() and len(yr_str) == 4) else None
+    if target_year is not None:
+        q_parts.append(f"year:{target_year}")
     params = urllib.parse.urlencode(
         {
             "q": " AND ".join(q_parts),
             "fl[]": ["identifier", "title", "year", "downloads"],
             "sort[]": "downloads desc",
-            "rows": 3,
+            "rows": 5,
             "output": "json",
         },
         doseq=True,
@@ -516,20 +529,39 @@ def search_internet_archive(
     docs = (((data.get("response") or {}).get("docs")) if isinstance(data, dict) else None)
     if not isinstance(docs, list) or not docs:
         return None
-    first = docs[0]
-    ident = str(first.get("identifier") or "").strip() if isinstance(first, dict) else ""
-    if not ident:
-        return None
-    return {
-        "key": "internet_archive",
-        "label": "Internet Archive",
-        "short": "Archive.org",
-        "category": "free_official",
-        "url": f"https://archive.org/details/{urllib.parse.quote(ident, safe='')}",
-        "copy_title": False,
-        "notice": "",
-        "title_to_copy": q_title,
-    }
+    for doc in docs:
+        if not isinstance(doc, dict):
+            continue
+        ident = str(doc.get("identifier") or "").strip()
+        raw_doc_title = doc.get("title")
+        if isinstance(raw_doc_title, list):
+            raw_doc_title = raw_doc_title[0] if raw_doc_title else ""
+        doc_title = html.unescape(str(raw_doc_title or "").strip())
+        if not ident or not doc_title:
+            continue
+        cleaned_doc_title = re.sub(r"\s*[\(\[]\s*(?:18|19|20)\d{2}\s*[\)\]]\s*$", "", doc_title).strip()
+        if _norm_stream_title(cleaned_doc_title) != norm_q:
+            continue
+        if target_year is not None:
+            raw_doc_year = doc.get("year")
+            if isinstance(raw_doc_year, list):
+                raw_doc_year = raw_doc_year[0] if raw_doc_year else ""
+            doc_year_match = re.search(r"\b((?:18|19|20)\d{2})\b", str(raw_doc_year or ""))
+            if doc_year_match:
+                doc_year = int(doc_year_match.group(1))
+                if abs(doc_year - target_year) > 1:
+                    continue
+        return {
+            "key": "internet_archive",
+            "label": "Internet Archive",
+            "short": "Archive.org",
+            "category": "free_official",
+            "url": f"https://archive.org/details/{urllib.parse.quote(ident, safe='')}",
+            "copy_title": False,
+            "notice": "",
+            "title_to_copy": q_title,
+        }
+    return None
 
 
 def search_arte_tv(
@@ -1959,9 +1991,10 @@ def check_enabled_services_for_title(
         ]
 
     # Separate external probes strictly respect user settings (never forced by include_all_*).
+    norm_mtype = str(media_type or "movie").strip().lower()
     run_raiplay_direct = bool(raiplay_enabled) and bool(free_map.get("raiplay", True))
     yt_key = str(youtube_api_key or "").strip()
-    check_archive = bool(archive_enabled)
+    check_archive = bool(archive_enabled) and norm_mtype not in ("tv", "anime")
     check_arte = bool(arte_enabled)
     check_yt = bool(yt_key) and bool(youtube_enabled)
 
@@ -2161,7 +2194,7 @@ def check_enabled_services_for_title(
             if check_yt:
                 futs.append(pool.submit(search_youtube_free_video, q, year, yt_key, 3.5))
             if check_archive:
-                futs.append(pool.submit(search_internet_archive, title_orig or q, year, 3.5))
+                futs.append(pool.submit(search_internet_archive, title_orig or q, year, 3.5, norm_mtype))
             if check_arte:
                 futs.append(pool.submit(search_arte_tv, q, 3.5))
             for fut in futs:

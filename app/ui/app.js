@@ -1095,7 +1095,7 @@ function refreshAllVisibleStreamingBadges() {
     let elKeys = attr ? attr.split('||') : [];
     const f = slotItemKey ? currentItemsMap[slotItemKey] : null;
     if (sig && f) {
-      const explicitType = normalizeMediaType(f.media_type || (typeof mediaType === 'string' ? mediaType : 'movie'));
+      const explicitType = resolveItemMediaType(f, slotItemKey);
       const norm = normalizzaDatiStreaming(f, explicitType);
       const freshKeys = getStreamingBadgeCacheKeys(norm, sig);
       if (freshKeys.length) {
@@ -1160,31 +1160,16 @@ function renderAutoBadgeLinksHtml(cacheEntry, isCard = false, itemKey = '') {
     ? { available: cacheEntry, foreign_availability: [] }
     : (cacheEntry || { available: [], foreign_availability: [] });
   const rawList = Array.isArray(entry.available) ? entry.available : [];
-  // Strict whitelist + opt-out filtering at render time (no re-fetching required)
-  const list = rawList.filter(b => b && isAllowedStreamingBadgeKey(String(b.key || '')) && isStreamingPlatformEnabled(b.key));
+  // Strict whitelist + opt-out filtering at render time (no re-fetching required).
+  // Keep user-added non-IT providers (tmdb_foreign_*) separate from IT availability so
+  // "Fuori Italia" filtering and "Solo estero (N)" badges stay strictly 1:1 consistent.
+  const enabledAll = rawList.filter(b => b && isAllowedStreamingBadgeKey(String(b.key || '')) && isStreamingPlatformEnabled(b.key));
+  const enabledIt = enabledAll.filter(b => !String(b.key || '').startsWith('tmdb_foreign_'));
+  const enabledForeignCustom = enabledAll.filter(b => String(b.key || '').startsWith('tmdb_foreign_'));
   const foreignList = Array.isArray(entry.foreign_availability) ? entry.foreign_availability : [];
 
-  if (!list.length) {
-    if (!foreignList.length) return '';
-    if (isCard) {
-      const summary = foreignList.slice(0, 4).map(c => `${c.country_name || c.country_code}: ${(c.providers || []).slice(0, 2).join(', ')}`).join(' · ');
-      return `<span class="streaming-foreign-pill" title="${escHtml('Non disponibile su piattaforme abilitate in IT. Estero: ' + summary)}">Solo estero (${foreignList.length})</span>`;
-    }
-    const itemsHtml = foreignList.slice(0, 8).map(c => {
-      const provs = (c.providers || []).join(', ');
-      return `<li><strong>${escHtml(c.country_name || c.country_code)}</strong> (${escHtml(c.country_code)}): ${escHtml(provs)}</li>`;
-    }).join('');
-    return `
-      <div class="streaming-foreign-box">
-        <div class="streaming-foreign-title">Non disponibile su piattaforme abilitate in Italia (IT).</div>
-        <div style="font-size:0.78rem;color:#475569;margin-bottom:4px;">Disponibile all'estero secondo TMDB:</div>
-        <ul class="streaming-foreign-list">${itemsHtml}</ul>
-      </div>
-    `;
-  }
-
   const cls = isCard ? 'btn-streaming-paid btn-streaming-sm' : 'btn-streaming-paid';
-  return list.map(b => {
+  const renderBadgeBtn = (b) => {
     const isFreeOff = b.category === 'free_official';
     const extraCls = isFreeOff ? ' is-free-official' : '';
     const copyFlag = b.copy_title ? 'true' : 'false';
@@ -1193,7 +1178,30 @@ function renderAutoBadgeLinksHtml(cacheEntry, isCard = false, itemKey = '') {
     const safeKey = escHtml(itemKey || '');
     const hintTitle = b.notice ? ` title="${escHtml(b.notice)}"` : '';
     return `<a class="${cls}${extraCls}" href="${escHtml(b.url)}" target="_blank" rel="noopener noreferrer"${hintTitle} onclick="handleAutoServiceBadgeClick(event, '${safeKey}', ${copyFlag}, '${titleEnc}', '${noticeEnc}', ${isCard ? 'true' : 'false'})">${escHtml(b.short || b.label || b.key)}</a>`;
-  }).join('');
+  };
+
+  if (!enabledIt.length) {
+    const customForeignHtml = enabledForeignCustom.map(renderBadgeBtn).join('');
+    if (!foreignList.length) return customForeignHtml;
+    if (isCard) {
+      const summary = foreignList.slice(0, 4).map(c => `${c.country_name || c.country_code}: ${(c.providers || []).slice(0, 2).join(', ')}`).join(' · ');
+      return `${customForeignHtml}<span class="streaming-foreign-pill" title="${escHtml('Non disponibile su piattaforme abilitate in IT. Estero: ' + summary)}">Solo estero (${foreignList.length})</span>`;
+    }
+    const itemsHtml = foreignList.slice(0, 8).map(c => {
+      const provs = (c.providers || []).join(', ');
+      return `<li><strong>${escHtml(c.country_name || c.country_code)}</strong> (${escHtml(c.country_code)}): ${escHtml(provs)}</li>`;
+    }).join('');
+    return `
+      ${customForeignHtml}
+      <div class="streaming-foreign-box">
+        <div class="streaming-foreign-title">Non disponibile su piattaforme abilitate in Italia (IT).</div>
+        <div style="font-size:0.78rem;color:#475569;margin-bottom:4px;">Disponibile all'estero secondo TMDB:</div>
+        <ul class="streaming-foreign-list">${itemsHtml}</ul>
+      </div>
+    `;
+  }
+
+  return enabledAll.map(renderBadgeBtn).join('');
 }
 
 let searchBadgeCheckGeneration = 0;
@@ -1201,30 +1209,7 @@ let searchPendingBadgeChecks = 0;
 let searchTotalBadgeChecks = 0;
 
 function syncSearchAvailCheckingNote() {
-  const noteEl = document.getElementById('searchAvailCheckingNote');
-  if (!noteEl) return;
-  if (searchPendingBadgeChecks > 0) {
-    const completed = Math.max(0, searchTotalBadgeChecks - searchPendingBadgeChecks);
-    const pct = searchTotalBadgeChecks > 0
-      ? Math.min(99, Math.round((completed / searchTotalBadgeChecks) * 100))
-      : null;
-    noteEl.style.display = 'inline-flex';
-    const existing = getMilkLoaderForContainer(noteEl);
-    if (existing) {
-      existing.update({ percent: pct, label: 'Verifica piattaforme' });
-    } else {
-      createMilkLoader(noteEl, {
-        size: 'sm',
-        layout: 'inline',
-        label: 'Verifica piattaforme',
-        percent: pct,
-      });
-    }
-  } else {
-    const existing = getMilkLoaderForContainer(noteEl);
-    if (existing) existing.destroy();
-    noteEl.style.display = 'none';
-  }
+  // Background card badge population stays silent on already-rendered grids (consistent with Sfoglia e vedi).
 }
 
 function pruneStaleSearchBadgeQueue() {
@@ -1433,7 +1418,7 @@ function scheduleAutoBadgesCheck(itemKey, isCard = false) {
   if (!sig) return;
   const f = currentItemsMap[itemKey];
   if (!f) return;
-  const explicitType = normalizeMediaType(f.media_type || (typeof mediaType === 'string' ? mediaType : 'movie'));
+  const explicitType = resolveItemMediaType(f, itemKey);
   const norm = normalizzaDatiStreaming(f, explicitType);
   const keys = getStreamingBadgeCacheKeys(norm, sig);
   if (!keys.length) return;
@@ -1450,7 +1435,6 @@ function scheduleAutoBadgesCheck(itemKey, isCard = false) {
   if (isSearchCard) {
     searchPendingBadgeChecks += 1;
     searchTotalBadgeChecks += 1;
-    syncSearchAvailCheckingNote();
   }
 
   const reqPromise = enqueueStreamingBadgeFetch(norm, sig, {
@@ -1462,7 +1446,6 @@ function scheduleAutoBadgesCheck(itemKey, isCard = false) {
     reqPromise.finally(() => {
       if (gen === searchBadgeCheckGeneration) {
         searchPendingBadgeChecks = Math.max(0, searchPendingBadgeChecks - 1);
-        syncSearchAvailCheckingNote();
       }
     });
   }
@@ -1481,7 +1464,7 @@ function renderStreamingBadgesSlotHtml(itemKey, isCard = false) {
   let keysAttr = '';
   let pendingAttr = '';
   if (sig && f) {
-    const explicitType = normalizeMediaType(f.media_type || (typeof mediaType === 'string' ? mediaType : 'movie'));
+    const explicitType = resolveItemMediaType(f, itemKey);
     const norm = normalizzaDatiStreaming(f, explicitType);
     const keys = getStreamingBadgeCacheKeys(norm, sig);
     keysAttr = keys.join('||');
@@ -2323,6 +2306,8 @@ let novitaRequestId = 0;
 let novitaNextKeyIdx = 0;
 let novitaDistChecking = false;
 let novitaDistPercent = null;
+let novitaDistLabel = 'Verifica piattaforme';
+let novitaDistAppendMode = false;
 let novitaActivePreset = 'latest';
 let novitaViewKind = 'preset'; // 'preset' | 'similar' | 'search' | 'advanced'
 let novitaSearchModalView = 'text'; // 'text' | 'advanced'
@@ -4959,7 +4944,6 @@ function renderUnifiedResults(data, q, resetCategory = true) {
   const advSummaryHtml = appliedAdv && advSummaryTxt
     ? `<span class="search-results-adv-summary">· Ricerca avanzata: <strong>${escHtml(advSummaryTxt)}</strong></span>`
     : '';
-  const availNoteHtml = `<span id="searchAvailCheckingNote" class="search-results-avail-note" style="display:none;"></span>`;
   const clearAdvBtnHtml = appliedAdv
     ? `<button type="button" class="search-results-clear-btn" onclick="clearActiveDictAdvSearch()" title="Azzera criteri di ricerca avanzata">× Azzera</button>`
     : '';
@@ -4986,7 +4970,6 @@ function renderUnifiedResults(data, q, resetCategory = true) {
         <strong>Titoli trovati:</strong>
         <span>${escHtml(countDisplay)}</span>
         ${advSummaryHtml}
-        ${availNoteHtml}
         ${clearAdvBtnHtml}
       </div>
       <div class="search-utility-right">
@@ -5048,7 +5031,6 @@ function renderUnifiedResults(data, q, resetCategory = true) {
   resultsEl.innerHTML = html;
   initSearchFilterStripAdaptive(resultsEl);
   observePendingStreamingBadges(resultsEl);
-  syncSearchAvailCheckingNote();
 }
 
 function renderSingleTabWebIntegrationHtml(data, primarySourceKey, primaryCount) {
@@ -6069,7 +6051,6 @@ async function loadNovitaDiscoverSearch(searchSpec) {
 
   const displayLabel = searchSpec.personName || searchSpec.query || '';
   reqResultsEl.innerHTML = renderNovitaFilterBoxHtml({ loading: true })
-    + renderNovitaViewHeaderHtml({ loading: true })
     + renderMilkLoaderPlaceholderHtml({ size: 'lg', label: 'Ricerca nel catalogo', percent: null });
   hydrateMilkLoaders(reqResultsEl);
 
@@ -6257,7 +6238,6 @@ async function loadNovitaSimilar(itemId, title, year) {
   novitaLastItems = [];
 
   reqResultsEl.innerHTML = renderNovitaFilterBoxHtml()
-    + renderNovitaViewHeaderHtml({ loading: true })
     + renderMilkLoaderPlaceholderHtml({ size: 'lg', label: 'Ricerca titoli simili', percent: null });
   hydrateMilkLoaders(reqResultsEl);
 
@@ -6421,9 +6401,7 @@ function renderNovitaViewHeaderHtml(options = {}) {
   } else if (isAdvanced) {
     const summaryTxt = formatNovitaAdvancedSummary(novitaAdvancedApplied, novitaMediaType);
     const distNote = novitaDistribution !== 'both'
-      ? ` <span class="novita-local-filter-note">${novitaDistChecking
-        ? renderMilkLoaderPlaceholderHtml({ id: 'novitaDistHeaderLoader', size: 'sm', layout: 'inline', label: 'Verifica piattaforme', percent: novitaDistPercent })
-        : '· Filtro applicato sui risultati caricati'}</span>`
+      ? ` <span class="novita-local-filter-note">· Filtro applicato sui risultati caricati</span>`
       : '';
     refHtml = `<span class="novita-view-similar-ref">· Ricerca avanzata: <strong>${escHtml(summaryTxt)}</strong>${distNote}</span>`;
     const advOpts = getNovitaAdvancedSortOptions(novitaMediaType)
@@ -6622,8 +6600,9 @@ async function loadNovitaAdvanced(keepScroll = false, append = false) {
     novitaCapped = false;
     novitaDistChecking = false;
     novitaDistPercent = null;
+    novitaDistLabel = 'Verifica piattaforme';
+    novitaDistAppendMode = false;
     reqResultsEl.innerHTML = renderNovitaFilterBoxHtml({ loading: true })
-      + renderNovitaViewHeaderHtml({ loading: true })
       + renderMilkLoaderPlaceholderHtml({ size: 'lg', label: 'Ricerca nel catalogo', percent: null });
     hydrateMilkLoaders(reqResultsEl);
   }
@@ -6671,19 +6650,30 @@ async function loadNovitaAdvanced(keepScroll = false, append = false) {
       sortNovitaItemsByMetric(combined, novitaAdvancedSort);
     }
 
-    renderNovitaView(combined, { skipAutoHydrate: true });
-    discoverStates[reqMediaType].initialized = true;
-    saveCurrentDiscoverState(reqMediaType);
-    if (!keepScroll && !append) window.scrollTo({ top: 0, behavior: 'smooth' });
-
-    if (isTvLikeMediaType(reqMediaType)) {
-      hydrateNovitaTvFilteredSummaries(reqId, reqMediaType, missingIds, (novitaAdvancedSort === 'seasons' || novitaAdvancedSort === 'episodes') ? novitaAdvancedSort : '');
-    } else if (reqMediaType === 'movie' && missingIds.length > 0) {
-      hydrateNovitaMovieSummaries(reqId, missingIds);
-    }
-
     if (novitaDistribution !== 'both') {
-      applyNovitaDistributionOnLoadedItems();
+      novitaLastItems = combined;
+      discoverStates[reqMediaType].initialized = true;
+      saveCurrentDiscoverState(reqMediaType);
+      if (!keepScroll && !append) window.scrollTo({ top: 0, behavior: 'smooth' });
+
+      if (isTvLikeMediaType(reqMediaType)) {
+        hydrateNovitaTvFilteredSummaries(reqId, reqMediaType, missingIds, (novitaAdvancedSort === 'seasons' || novitaAdvancedSort === 'episodes') ? novitaAdvancedSort : '');
+      } else if (reqMediaType === 'movie' && missingIds.length > 0) {
+        hydrateNovitaMovieSummaries(reqId, missingIds);
+      }
+
+      applyNovitaDistributionOnLoadedItems({ append });
+    } else {
+      renderNovitaView(combined, { skipAutoHydrate: true });
+      discoverStates[reqMediaType].initialized = true;
+      saveCurrentDiscoverState(reqMediaType);
+      if (!keepScroll && !append) window.scrollTo({ top: 0, behavior: 'smooth' });
+
+      if (isTvLikeMediaType(reqMediaType)) {
+        hydrateNovitaTvFilteredSummaries(reqId, reqMediaType, missingIds, (novitaAdvancedSort === 'seasons' || novitaAdvancedSort === 'episodes') ? novitaAdvancedSort : '');
+      } else if (reqMediaType === 'movie' && missingIds.length > 0) {
+        hydrateNovitaMovieSummaries(reqId, missingIds);
+      }
     }
   } catch (err) {
     novitaLoadingMore = false;
@@ -7038,10 +7028,12 @@ function evaluateNovitaDistributionForItem(item) {
     ? { available: cached.entry, foreign_availability: [] }
     : (cached.entry || { available: [], foreign_availability: [] });
   const rawList = Array.isArray(entry.available) ? entry.available : [];
-  const enabledIt = rawList.filter(b => b && isAllowedStreamingBadgeKey(String(b.key || '')) && isStreamingPlatformEnabled(b.key));
+  const enabledAll = rawList.filter(b => b && isAllowedStreamingBadgeKey(String(b.key || '')) && isStreamingPlatformEnabled(b.key));
+  const enabledIt = enabledAll.filter(b => !String(b.key || '').startsWith('tmdb_foreign_'));
+  const enabledForeignCustom = enabledAll.filter(b => String(b.key || '').startsWith('tmdb_foreign_'));
   const foreignList = Array.isArray(entry.foreign_availability) ? entry.foreign_availability : [];
   if (novitaDistribution === 'it') return enabledIt.length > 0;
-  if (novitaDistribution === 'foreign') return enabledIt.length === 0 && foreignList.length > 0;
+  if (novitaDistribution === 'foreign') return enabledIt.length === 0 && (foreignList.length > 0 || enabledForeignCustom.length > 0);
   return true;
 }
 
@@ -7139,18 +7131,7 @@ function updateNovitaFilterCountText() {
   }
   const noteEl = resultsEl ? resultsEl.querySelector('.novita-local-filter-note') : null;
   if (noteEl && novitaDistribution !== 'both') {
-    if (novitaDistChecking) {
-      const existing = getMilkLoaderForContainer(noteEl.querySelector('#novitaDistHeaderLoader') || noteEl);
-      if (existing) {
-        existing.update({ percent: novitaDistPercent, label: 'Verifica piattaforme' });
-      } else {
-        createMilkLoader(noteEl, { size: 'sm', layout: 'inline', label: 'Verifica piattaforme', percent: novitaDistPercent });
-      }
-    } else {
-      const existing = getMilkLoaderForContainer(noteEl.querySelector('#novitaDistHeaderLoader') || noteEl);
-      if (existing) existing.destroy();
-      noteEl.textContent = '· Filtro applicato sui risultati caricati';
-    }
+    noteEl.textContent = '· Filtro applicato sui risultati caricati';
   }
 }
 
@@ -7221,26 +7202,29 @@ function reorderNovitaGridNodes() {
       gridEl.appendChild(cardEl);
     }
   }
+  observePendingStreamingBadges(resultsEl);
 }
 
 function renderNovitaView(items, options = {}) {
   novitaLastItems = Array.isArray(items) ? items : [];
   clearItemsMapByScope(`novita_${novitaMediaType}`);
   novitaNextKeyIdx = 0;
+
+  if (novitaDistribution !== 'both' && novitaDistChecking && !novitaDistAppendMode) {
+    resultsEl.innerHTML = renderNovitaFilterBoxHtml({ loading: true }) + renderMilkLoaderPlaceholderHtml({
+      id: 'novitaDistEmptyLoader',
+      size: 'lg',
+      label: novitaDistLabel || 'Verifica piattaforme',
+      percent: novitaDistPercent,
+    });
+    hydrateMilkLoaders(resultsEl);
+    return;
+  }
+
   let html = renderNovitaFilterBoxHtml() + renderNovitaViewHeaderHtml();
 
   const visibleItems = getNovitaVisibleItems();
   if (visibleItems.length === 0) {
-    if (novitaDistribution !== 'both' && novitaDistChecking) {
-      resultsEl.innerHTML = html + renderMilkLoaderPlaceholderHtml({
-        id: 'novitaDistEmptyLoader',
-        size: 'md',
-        label: 'Verifica piattaforme',
-        percent: novitaDistPercent,
-      });
-      hydrateMilkLoaders(resultsEl);
-      return;
-    }
     const emptyMsg = novitaSimilarTo
       ? 'Nessun titolo simile trovato su TMDB per questa selezione.'
       : (novitaDiscoverSearch
@@ -7358,68 +7342,160 @@ async function sortNovitaTvLoadedByMetric(metric) {
   renderNovitaView(novitaLastItems, { skipAutoHydrate: true });
 }
 
-async function applyNovitaDistributionOnLoadedItems() {
+async function applyNovitaDistributionOnLoadedItems(opts = {}) {
+  const isAppend = Boolean(opts && opts.append);
   const reqId = novitaRequestId;
+  const reqMediaType = novitaMediaType;
+  const reqDist = novitaDistribution;
+  const reqViewKind = novitaViewKind;
   const sig = getEnabledAutoServicesSignature();
+  const isStale = () => (
+    reqId !== novitaRequestId
+    || appMode !== 'discover'
+    || searchSource !== 'novita'
+    || novitaMediaType !== reqMediaType
+    || novitaDistribution !== reqDist
+    || novitaDistribution === 'both'
+  );
   if (!sig) {
-    renderNovitaView(novitaLastItems, { skipAutoHydrate: true });
-    return;
-  }
-  const missing = novitaLastItems.filter(it => evaluateNovitaDistributionForItem(it) === null);
-  if (!missing.length) {
     novitaDistChecking = false;
     novitaDistPercent = null;
+    novitaDistLabel = 'Verifica piattaforme';
+    novitaDistAppendMode = false;
     renderNovitaView(novitaLastItems, { skipAutoHydrate: true });
     return;
   }
-  novitaDistChecking = true;
-  novitaDistPercent = 0;
-  renderNovitaView(novitaLastItems, { skipAutoHydrate: true });
 
-  // Controlled concurrency (max 4 requests in flight) to avoid TMDB 429
-  const totalMissing = missing.length;
-  let completedMissing = 0;
-  const syncDistProgress = () => {
-    novitaDistPercent = totalMissing > 0
-      ? Math.min(99, Math.round((completedMissing / totalMissing) * 100))
-      : null;
-    const hdr = resultsEl ? resultsEl.querySelector('#novitaDistHeaderLoader') : null;
-    const hdrLoader = getMilkLoaderForContainer(hdr);
-    if (hdrLoader) hdrLoader.update({ percent: novitaDistPercent, label: 'Verifica piattaforme' });
+  const updateDistLoaderUI = (percentVal, labelVal) => {
+    novitaDistPercent = percentVal;
+    novitaDistLabel = labelVal;
+    if (isAppend) {
+      const moreWrap = resultsEl ? resultsEl.querySelector('#novitaLoadMoreWrap') : null;
+      const moreLoader = getMilkLoaderForContainer(moreWrap);
+      if (moreLoader) moreLoader.update({ percent: percentVal, label: labelVal });
+      return;
+    }
     const emp = resultsEl ? resultsEl.querySelector('#novitaDistEmptyLoader') : null;
     const empLoader = getMilkLoaderForContainer(emp);
-    if (empLoader) empLoader.update({ percent: novitaDistPercent, label: 'Verifica piattaforme' });
+    if (empLoader) {
+      empLoader.update({ percent: percentVal, label: labelVal });
+    } else {
+      renderNovitaView(novitaLastItems, { skipAutoHydrate: true });
+    }
   };
 
-  const queue = missing.slice();
-  const workers = Array.from({ length: Math.min(STREAMING_BADGE_MAX_CONCURRENCY, queue.length) }, async () => {
-    while (queue.length > 0) {
-      if (reqId !== novitaRequestId || searchSource !== 'novita' || novitaDistribution === 'both') return;
-      const item = queue.shift();
-      const explicitType = normalizeMediaType(item.media_type || novitaMediaType || 'movie');
-      const norm = normalizzaDatiStreaming(item, explicitType);
-      const cached = getCachedStreamingBadges(norm, sig);
-      if (cached.hit) {
-        completedMissing += 1;
-        syncDistProgress();
-        continue;
+  const checkMissingItemsBatch = async (labelText) => {
+    const missing = novitaLastItems.filter(it => evaluateNovitaDistributionForItem(it) === null);
+    if (!missing.length) return;
+    novitaDistChecking = true;
+    novitaDistAppendMode = isAppend;
+    updateDistLoaderUI(0, labelText);
+
+    // Controlled concurrency (max 4 requests in flight) to avoid TMDB 429
+    const totalMissing = missing.length;
+    let completedMissing = 0;
+    const syncDistProgress = () => {
+      const pct = totalMissing > 0
+        ? Math.min(99, Math.round((completedMissing / totalMissing) * 100))
+        : null;
+      updateDistLoaderUI(pct, labelText);
+    };
+
+    const queue = missing.slice();
+    const workers = Array.from({ length: Math.min(STREAMING_BADGE_MAX_CONCURRENCY, queue.length) }, async () => {
+      while (queue.length > 0) {
+        if (isStale()) return;
+        const item = queue.shift();
+        const explicitType = normalizeMediaType(item.media_type || reqMediaType || 'movie');
+        const norm = normalizzaDatiStreaming(item, explicitType);
+        const cached = getCachedStreamingBadges(norm, sig);
+        if (cached.hit) {
+          completedMissing += 1;
+          syncDistProgress();
+          continue;
+        }
+        try {
+          // Reuse the shared concurrency queue + in-flight map so visible cards & distribution filter never duplicate POSTs
+          await enqueueStreamingBadgeFetch(norm, sig, { priority: 2, isSearchCard: false });
+        } catch {
+          // silent skip
+        } finally {
+          completedMissing += 1;
+          syncDistProgress();
+        }
       }
-      try {
-        // Reuse the shared concurrency queue + in-flight map so visible cards & distribution filter never duplicate POSTs
-        await enqueueStreamingBadgeFetch(norm, sig, { priority: 2, isSearchCard: false });
-      } catch {
-        // silent skip
-      } finally {
-        completedMissing += 1;
-        syncDistProgress();
-      }
+    });
+    await Promise.all(workers);
+  };
+
+  const initialMissing = novitaLastItems.filter(it => evaluateNovitaDistributionForItem(it) === null);
+  if (initialMissing.length > 0) {
+    novitaDistChecking = true;
+    novitaDistAppendMode = isAppend;
+    if (!isAppend) {
+      novitaDistPercent = 0;
+      novitaDistLabel = 'Verifica piattaforme';
+      renderNovitaView(novitaLastItems, { skipAutoHydrate: true });
     }
-  });
-  await Promise.all(workers);
-  if (reqId !== novitaRequestId || searchSource !== 'novita') return;
+    await checkMissingItemsBatch('Verifica piattaforme');
+    if (isStale()) return;
+  }
+
+  // Auto-extend up to 3 pages (60 titles) when page 1 produces 0 filtered matches for Fuori Italia / In Italia
+  const MAX_DIST_AUTO_PAGES = 3;
+  while (!isAppend && !isStale() && getNovitaVisibleItems().length === 0 && novitaHasMore && novitaPage < MAX_DIST_AUTO_PAGES) {
+    const nextPage = novitaPage + 1;
+    const totalScanPages = Math.min(MAX_DIST_AUTO_PAGES, Math.max(nextPage, Number(novitaTotalPages || MAX_DIST_AUTO_PAGES)));
+    const pageLabel = `Verifica piattaforme (pag. ${nextPage}/${totalScanPages})`;
+    novitaDistChecking = true;
+    novitaDistAppendMode = false;
+    updateDistLoaderUI(null, pageLabel);
+
+    try {
+      const params = reqViewKind === 'advanced'
+        ? buildNovitaAdvancedQueryParams(reqMediaType, nextPage)
+        : buildNovitaDiscoverQueryParams(reqMediaType, nextPage, { fast: false });
+      const resp = await fetch(`${API_ENDPOINTS.tmdbNovita}?${params.toString()}`);
+      if (!resp.ok || isStale()) break;
+      const data = await resp.json();
+      if (!data || data.error || isStale()) break;
+
+      const newItems = Array.isArray(data.items) ? data.items : [];
+      const existingIds = new Set(novitaLastItems.filter(it => it && it.id != null).map(it => String(it.id)));
+      const appendOnly = newItems.filter(it => it == null || it.id == null || !existingIds.has(String(it.id)));
+      novitaPage = Number(data.page || nextPage);
+      novitaTotalPages = Number(data.total_pages || novitaTotalPages);
+      novitaTotalResults = Number(data.total_results || novitaTotalResults);
+      novitaHasMore = Boolean(data.has_more);
+      if (!appendOnly.length) break;
+
+      novitaLastItems = novitaLastItems.concat(appendOnly);
+      if (isTvLikeMediaType(reqMediaType) && reqViewKind === 'advanced' && (novitaAdvancedSort === 'seasons' || novitaAdvancedSort === 'episodes')) {
+        sortNovitaItemsByMetric(novitaLastItems, novitaAdvancedSort);
+      }
+      const extraMissingIds = Array.isArray(data.missing_summary_ids) ? data.missing_summary_ids : [];
+      if (extraMissingIds.length > 0) {
+        if (isTvLikeMediaType(reqMediaType)) {
+          hydrateNovitaTvFilteredSummaries(reqId, reqMediaType, extraMissingIds, '');
+        } else if (reqMediaType === 'movie') {
+          hydrateNovitaMovieSummaries(reqId, extraMissingIds);
+        }
+      }
+
+      await checkMissingItemsBatch(pageLabel);
+      if (isStale()) return;
+    } catch {
+      break;
+    }
+  }
+
+  if (isStale()) return;
   novitaDistChecking = false;
   novitaDistPercent = null;
+  novitaDistLabel = 'Verifica piattaforme';
+  novitaDistAppendMode = false;
   renderNovitaView(novitaLastItems, { skipAutoHydrate: true });
+  saveCurrentDiscoverState(reqMediaType);
 }
 
 function buildNovitaDiscoverQueryParams(reqMediaType, targetPage, opts = {}) {
@@ -7528,10 +7604,11 @@ async function hydrateAndLoadMoreNovitaTv(reqId, reqMediaType, initialMissingIds
       }
 
       if (pageValid.length > 0) {
-        const gridEl = resultsEl.querySelector('.novita-cards-grid');
+        const targetPaneEl = getDiscoverResultsEl(reqMediaType);
+        const gridEl = targetPaneEl ? targetPaneEl.querySelector('.novita-cards-grid') : null;
         const frag = document.createElement('div');
         for (const item of pageValid) {
-          const key = `novita_${novitaMediaType}_` + (novitaNextKeyIdx++);
+          const key = `novita_${reqMediaType}_` + (novitaNextKeyIdx++);
           frag.insertAdjacentHTML('beforeend', buildNovitaCardHtml(item, key, { skipAutoHydrate: true }));
           novitaLastItems.push(item);
         }
@@ -7542,6 +7619,7 @@ async function hydrateAndLoadMoreNovitaTv(reqId, reqMediaType, initialMissingIds
         }
         sortNovitaItemsByLastEpisode(novitaLastItems);
         reorderNovitaGridNodes();
+        observePendingStreamingBadges(targetPaneEl);
         updateNovitaFilterCountText();
         saveCurrentDiscoverState(reqMediaType);
       }
@@ -7583,7 +7661,9 @@ async function loadNovita(keepScroll = false, append = false) {
     novitaCapped = false;
     novitaDistChecking = false;
     novitaDistPercent = null;
-    const boxHtml = renderNovitaFilterBoxHtml({ loading: true }) + renderNovitaViewHeaderHtml({ loading: true });
+    novitaDistLabel = 'Verifica piattaforme';
+    novitaDistAppendMode = false;
+    const boxHtml = renderNovitaFilterBoxHtml({ loading: true });
     const loadingMsg = reqMediaType === 'anime'
       ? 'Caricamento anime'
       : (reqMediaType === 'tv' ? 'Caricamento serie TV' : 'Caricamento film');
@@ -7687,21 +7767,34 @@ async function loadNovita(keepScroll = false, append = false) {
       sortNovitaItemsByMetric(combined, activeSort);
     }
 
-    renderNovitaView(combined, { skipAutoHydrate: true });
-    discoverStates[reqMediaType].initialized = true;
-    saveCurrentDiscoverState(reqMediaType);
-    if (!keepScroll && !append) window.scrollTo({ top: 0, behavior: 'smooth' });
-
-    if (isTvLatestFast) {
-      hydrateAndLoadMoreNovitaTv(reqId, reqMediaType, dedupedMissingIds, novitaHasMore, novitaTotalPages);
-    } else if (isTvLikeMediaType(reqMediaType)) {
-      hydrateNovitaTvFilteredSummaries(reqId, reqMediaType, dedupedMissingIds, (activeSort === 'seasons' || activeSort === 'episodes') ? activeSort : '');
-    } else if (reqMediaType === 'movie' && dedupedMissingIds.length > 0) {
-      hydrateNovitaMovieSummaries(reqId, dedupedMissingIds);
-    }
-
     if (novitaDistribution !== 'both') {
-      applyNovitaDistributionOnLoadedItems();
+      novitaLastItems = combined;
+      discoverStates[reqMediaType].initialized = true;
+      saveCurrentDiscoverState(reqMediaType);
+      if (!keepScroll && !append) window.scrollTo({ top: 0, behavior: 'smooth' });
+
+      if (isTvLatestFast) {
+        hydrateAndLoadMoreNovitaTv(reqId, reqMediaType, dedupedMissingIds, novitaHasMore, novitaTotalPages);
+      } else if (isTvLikeMediaType(reqMediaType)) {
+        hydrateNovitaTvFilteredSummaries(reqId, reqMediaType, dedupedMissingIds, (activeSort === 'seasons' || activeSort === 'episodes') ? activeSort : '');
+      } else if (reqMediaType === 'movie' && dedupedMissingIds.length > 0) {
+        hydrateNovitaMovieSummaries(reqId, dedupedMissingIds);
+      }
+
+      applyNovitaDistributionOnLoadedItems({ append });
+    } else {
+      renderNovitaView(combined, { skipAutoHydrate: true });
+      discoverStates[reqMediaType].initialized = true;
+      saveCurrentDiscoverState(reqMediaType);
+      if (!keepScroll && !append) window.scrollTo({ top: 0, behavior: 'smooth' });
+
+      if (isTvLatestFast) {
+        hydrateAndLoadMoreNovitaTv(reqId, reqMediaType, dedupedMissingIds, novitaHasMore, novitaTotalPages);
+      } else if (isTvLikeMediaType(reqMediaType)) {
+        hydrateNovitaTvFilteredSummaries(reqId, reqMediaType, dedupedMissingIds, (activeSort === 'seasons' || activeSort === 'episodes') ? activeSort : '');
+      } else if (reqMediaType === 'movie' && dedupedMissingIds.length > 0) {
+        hydrateNovitaMovieSummaries(reqId, dedupedMissingIds);
+      }
     }
   } catch (err) {
     novitaLoadingMore = false;
@@ -9392,6 +9485,7 @@ window.startImdbSync = async function() {
   lastImdbSyncMessage = '';
   lastImdbSyncPercent = null;
   if (stEl) {
+    stEl.classList.add('settings-loader-status');
     createMilkLoader(stEl, { size: 'md', label: 'Sincronizzazione IMDb', percent: null });
   }
   const jobId = 'imdb-' + Date.now();
@@ -9409,6 +9503,7 @@ window.startImdbSync = async function() {
       if (stEl) {
         const prev = getMilkLoaderForContainer(stEl);
         if (prev) prev.destroy();
+        stEl.classList.remove('settings-loader-status');
         stEl.textContent = lastImdbSyncMessage;
       }
       if (btn) btn.disabled = false;
@@ -9430,6 +9525,7 @@ window.startImdbSync = async function() {
           if (curEl) {
             const prev = getMilkLoaderForContainer(curEl);
             if (prev) prev.destroy();
+            curEl.classList.remove('settings-loader-status');
             curEl.textContent = lastImdbSyncMessage;
           }
           const sr = await fetch('/api/imdb/status');
@@ -9440,6 +9536,7 @@ window.startImdbSync = async function() {
           }
           if (activeSettingsTab === 'databases') window.openAiSettings('databases');
         } else if (curEl) {
+          curEl.classList.add('settings-loader-status');
           const existing = getMilkLoaderForContainer(curEl);
           if (existing) {
             existing.update({ percent: lastImdbSyncPercent, label: 'Sincronizzazione IMDb' });
@@ -9455,6 +9552,7 @@ window.startImdbSync = async function() {
     if (stEl) {
       const prev = getMilkLoaderForContainer(stEl);
       if (prev) prev.destroy();
+      stEl.classList.remove('settings-loader-status');
       stEl.textContent = lastImdbSyncMessage;
     }
     if (btn) btn.disabled = false;
@@ -10829,8 +10927,8 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
           </div>
           <span class="role-badge role-ok">Attivo</span>
         </div>
-        <div class="provider-row">
-          <div>
+        <div class="provider-row" style="flex-wrap:wrap;">
+          <div style="flex:1;min-width:0;">
             <strong>IMDb Non-Commercial Datasets</strong>
             <div style="font-size:0.8rem;color:#475569;">
               ${imdbStatus.available
@@ -10839,12 +10937,12 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
             </div>
             ${formattedImdbDate ? `<div style="font-size:0.79rem;color:#0f5f5a;font-weight:600;margin-top:2px;">Ultimo aggiornamento: ${escHtml(formattedImdbDate)}</div>` : ''}
             ${imdbSummaryText ? `<div style="font-size:0.77rem;color:#475569;margin-top:2px;">${escHtml(imdbSummaryText)}</div>` : ''}
-            <div id="imdbSyncStatus" style="font-size:0.78rem;color:#0f5f5a;margin-top:6px;font-weight:600;">${imdbSyncJob
-              ? renderMilkLoaderPlaceholderHtml({ size: 'md', label: 'Sincronizzazione IMDb', percent: lastImdbSyncPercent })
-              : escHtml(lastImdbSyncMessage)}</div>
             <div style="font-size:0.74rem;color:#64748b;margin-top:3px;">Information courtesy of IMDb (<a href="https://www.imdb.com" target="_blank" rel="noopener">https://www.imdb.com</a>). Used with permission.</div>
           </div>
           <button type="button" id="imdbSyncBtn" class="btn-outline-cream" ${imdbSyncJob ? 'disabled' : ''} onclick="startImdbSync()">Aggiorna IMDb Datasets</button>
+          <div id="imdbSyncStatus" class="${imdbSyncJob ? 'settings-loader-status' : ''}" style="flex-basis:100%;font-size:0.78rem;color:#0f5f5a;margin-top:6px;font-weight:600;">${imdbSyncJob
+            ? renderMilkLoaderPlaceholderHtml({ size: 'md', label: 'Sincronizzazione IMDb', percent: lastImdbSyncPercent })
+            : escHtml(lastImdbSyncMessage)}</div>
         </div>
         ${hasTmdb ? `
         <div class="provider-row">
@@ -10893,6 +10991,7 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
       <div class="sub-panel">
         <h3>Aggiornamenti ${escHtml(currentAppDisplayName)} (v${escHtml(currentAppVersion)})</h3>
         <p style="font-size:0.9rem;margin:0 0 10px;"><strong>Ultimo stato:</strong> <span id="updateCheckStatus">${updStatusText}</span></p>
+        <div id="updateCheckLoader" class="settings-loader-status"></div>
         ${sslDiagText}
         <button type="button" class="btn-std" onclick="manualCheckUpdates()">Controlla ora</button>
         ${lastUpdateCheck && lastUpdateCheck.update_available ? `<button type="button" class="btn-save" style="margin-left:8px;" onclick="showUpdateModal(lastUpdateCheck)">Aggiorna a v${escHtml(lastUpdateCheck.latest_version)}</button>` : ''}
@@ -11028,9 +11127,7 @@ function showUpdateModal(info) {
         Verranno aggiornati solo i binari e le risorse dell'app. Il tuo database locale (<code>mereghetti_full.db</code>) e le tue modifiche <strong>non verranno toccati</strong>.
       </p>
     </div>
-    <div id="updateInstallStatus" style="margin-top:10px;font-size:0.9rem;color:#334155;">
-      ${isStaged ? '<span style="color:#15803d;font-weight:600;">Pacchetto già scaricato e pronto: verrà installato alla chiusura dell\'app (senza riaprire).</span>' : ''}
-    </div>
+    <div id="updateInstallStatus" style="margin-top:10px;font-size:0.9rem;color:#334155;">${isStaged ? '<span style="color:#15803d;font-weight:600;">Pacchetto già scaricato e pronto: verrà installato alla chiusura dell\'app (senza riaprire).</span>' : ''}</div>
     <div id="updateModalFooter" class="modal-footer">
       <button type="button" id="laterUpdateBtn" class="btn-cancel" onclick="closeModal()">Più tardi</button>
       <button type="button" id="stageExitUpdateBtn" class="btn-std" ${isStaged ? 'disabled' : ''} onclick="stageUpdateOnExit()">Installa alla chiusura (senza riaprire)</button>
@@ -11074,11 +11171,12 @@ window.cancelAppUpdate = async function() {
   const st = document.getElementById('updateInstallStatus');
   if (cancelBtn) cancelBtn.disabled = true;
   if (st) {
+    st.classList.add('settings-loader-status');
     const existing = getMilkLoaderForContainer(st);
     if (existing) {
       existing.update({ percent: null, label: 'Annullamento aggiornamento' });
     } else {
-      createMilkLoader(st, { size: 'sm', layout: 'inline', label: 'Annullamento aggiornamento', percent: null });
+      createMilkLoader(st, { size: 'md', label: 'Annullamento aggiornamento', percent: null });
     }
   }
   try {
@@ -11091,6 +11189,7 @@ async function _runUpdateDownloadCall(endpoint, bodyObj, statusEl, btnsToDisable
   const isStagedNow = Boolean(info && stagedUpdateVersion && stagedUpdateVersion === info.latest_version);
   btnsToDisable.forEach(b => { if (b) b.disabled = true; });
   setUpdateModalDownloadingUI(true, isStagedNow);
+  if (statusEl) statusEl.classList.add('settings-loader-status');
   let updateLoader = statusEl
     ? createMilkLoader(statusEl, { size: 'md', label: 'Download aggiornamento', percent: 0 })
     : null;
@@ -11103,6 +11202,7 @@ async function _runUpdateDownloadCall(endpoint, bodyObj, statusEl, btnsToDisable
       const p = await pr.json();
       if (!polling) return;
       if (p && statusEl) {
+        statusEl.classList.add('settings-loader-status');
         const rawPct = p.percent !== undefined && p.percent !== null ? Number(p.percent) : null;
         const pct = (typeof rawPct === 'number' && Number.isFinite(rawPct)) ? rawPct : null;
         const lbl = getUpdateLoaderLabel(p.message);
@@ -11129,6 +11229,7 @@ async function _runUpdateDownloadCall(endpoint, bodyObj, statusEl, btnsToDisable
       if (statusEl) {
         const prev = getMilkLoaderForContainer(statusEl);
         if (prev) prev.destroy();
+        statusEl.classList.remove('settings-loader-status');
         statusEl.textContent = data && data.cancelled
           ? 'Aggiornamento annullato.'
           : ('Errore aggiornamento: ' + (data.error || resp.status));
@@ -11143,6 +11244,7 @@ async function _runUpdateDownloadCall(endpoint, bodyObj, statusEl, btnsToDisable
     if (statusEl) {
       const prev = getMilkLoaderForContainer(statusEl);
       if (prev) prev.destroy();
+      statusEl.classList.remove('settings-loader-status');
       statusEl.textContent = 'Errore: ' + err.message;
     }
   }
@@ -11163,6 +11265,7 @@ window.installAppUpdate = async function(relaunch = true) {
       const cancelBtn = document.getElementById('cancelUpdateBtn');
       if (cancelBtn) cancelBtn.style.display = 'none';
       if (st) {
+        st.classList.add('settings-loader-status');
         const existing = getMilkLoaderForContainer(st);
         const finalLabel = relaunch ? 'Riavvio app' : 'Chiusura app';
         if (existing) {
@@ -11190,6 +11293,9 @@ window.stageUpdateOnExit = async function() {
       stagedUpdateVersion = info.latest_version || '';
       setUpdateModalDownloadingUI(false, true);
       if (st) {
+        const prev = getMilkLoaderForContainer(st);
+        if (prev) prev.destroy();
+        st.classList.remove('settings-loader-status');
         st.innerHTML = '<span style="color:#15803d;font-weight:600;">Aggiornamento scaricato e pronto! Verrà installato alla chiusura dell\'app (senza riaprire).</span>';
       }
       showUpdateBanner(info);
@@ -11199,13 +11305,21 @@ window.stageUpdateOnExit = async function() {
 
 window.manualCheckUpdates = async function() {
   const st = document.getElementById('updateCheckStatus');
-  if (st) {
+  const loaderEl = document.getElementById('updateCheckLoader');
+  if (loaderEl) {
+    createMilkLoader(loaderEl, { size: 'md', label: 'Controllo aggiornamenti', percent: null });
+  } else if (st) {
     createMilkLoader(st, { size: 'sm', layout: 'inline', label: 'Controllo aggiornamenti', percent: null });
   }
   try {
     const resp = await fetch('/api/app-update/check');
     const data = await resp.json();
     lastUpdateCheck = data;
+    if (loaderEl) {
+      const prev = getMilkLoaderForContainer(loaderEl);
+      if (prev) prev.destroy();
+      loaderEl.innerHTML = '';
+    }
     if (data.update_available) {
       showUpdateBanner(data);
       showUpdateModal(data);
@@ -11214,6 +11328,11 @@ window.manualCheckUpdates = async function() {
     }
   } catch (err) {
     lastUpdateCheck = { ok: false, update_available: false, message: 'Errore: ' + err.message };
+    if (loaderEl) {
+      const prev = getMilkLoaderForContainer(loaderEl);
+      if (prev) prev.destroy();
+      loaderEl.innerHTML = '';
+    }
     if (st) st.textContent = lastUpdateCheck.message;
   }
 };
