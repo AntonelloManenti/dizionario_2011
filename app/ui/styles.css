@@ -109,6 +109,7 @@ body.is-beta {
   transition: padding 0.25s ease;
 }
 .hero.compact { padding: 14px 0 14px; }
+body:not(.mode-discover) .hero { z-index: 50; }
 
 .search-bar-row {
   display: flex;
@@ -547,25 +548,25 @@ body.is-beta {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 52px;
-  background: rgba(253, 248, 235, 0.96);
-  padding: 6px 8px 6px 14px;
-  border-radius: 16px;
-  border: 1px solid #dfd3bc;
-  box-shadow: 0 2px 10px rgba(14, 77, 82, 0.06);
+  min-height: 54px;
+  background: #ffffff;
+  padding: 6px 8px 6px 18px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(200, 35, 72, 0.28);
+  box-shadow: 0 4px 14px rgba(14, 77, 82, 0.08), 0 1px 3px rgba(200, 35, 72, 0.08);
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 .search-box:focus-within {
   border-color: var(--accent-primary);
-  box-shadow: 0 2px 12px rgba(200, 35, 72, 0.15);
+  box-shadow: 0 4px 16px rgba(14, 77, 82, 0.09), 0 0 0 3px rgba(200, 35, 72, 0.14);
 }
 .search-box-icon {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--muted);
-  opacity: 0.78;
+  color: var(--ink-teal);
+  opacity: 0.9;
 }
 .search-box input {
   flex: 1 1 200px;
@@ -574,7 +575,7 @@ body.is-beta {
   outline: none;
   background: transparent;
   color: var(--ink-teal-dark);
-  font-size: 0.98rem;
+  font-size: 1rem;
   padding: 8px 6px;
 }
 .search-box input::placeholder { color: #5b8689; }
@@ -582,8 +583,8 @@ body.is-beta {
 .search-box-divider {
   flex: 0 0 auto;
   width: 1px;
-  height: 24px;
-  background: #e2d7c2;
+  height: 26px;
+  background: var(--border-light);
   margin: 0 2px;
 }
 .search-box-controls {
@@ -3980,10 +3981,10 @@ body.mode-discover .source-toggle {
 .search-filter-panel {
   max-width: 1180px;
   margin: 0 auto 12px;
-  background: var(--card);
-  border: 1px solid #dfd3bc;
-  border-radius: 14px;
-  box-shadow: 0 2px 8px rgba(14, 77, 82, 0.05);
+  background: #f5ecd8;
+  border: 1px solid var(--border-light);
+  border-radius: 13px;
+  box-shadow: none;
 }
 .search-filter-top {
   display: flex;
@@ -4114,6 +4115,8 @@ body.mode-discover .source-toggle {
 }
 
 .search-utility-row {
+  position: relative;
+  z-index: 30;
   max-width: 1180px;
   margin: 12px auto 14px;
   padding: 0 2px;
@@ -4362,6 +4365,7 @@ body.mode-discover .source-toggle {
     flex-wrap: wrap;
     justify-content: flex-end;
     padding: 8px 10px;
+    border-radius: 20px;
   }
   .search-box input {
     flex: 1 1 calc(100% - 30px);
