@@ -3849,6 +3849,84 @@ body.mode-discover .source-toggle {
 .unified-review-text {
   text-align: justify;
 }
+.dict-review-empty {
+  color: var(--muted);
+  font-style: italic;
+  text-align: left;
+  font-size: 0.88rem;
+}
+.dict-review-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-light);
+}
+.dict-review-action {
+  padding: 4px 10px;
+  font-size: 0.78rem;
+}
+.dict-ratings-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 1px;
+  background: var(--border-light);
+  border: 1px solid var(--border-mid);
+  border-radius: 10px;
+  overflow: hidden;
+  margin: 10px 0 6px;
+}
+.dict-ratings-strip:empty {
+  display: none;
+}
+.dict-rating-cell {
+  background: var(--card);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+}
+.dict-rating-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dict-rating-value {
+  font-size: 1.02rem;
+  font-weight: 800;
+  color: var(--ink-teal-dark);
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.dict-rating-cell--mereghetti .dict-rating-value {
+  color: var(--accent-primary);
+}
+.dict-rating-sub {
+  font-size: 0.72rem;
+  color: var(--muted);
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 720px) {
+  .dict-ratings-strip {
+    grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+  }
+  .dict-rating-cell {
+    padding: 7px 8px;
+  }
+}
 .unified-review-snippet {
   display: -webkit-box;
   -webkit-line-clamp: 3;

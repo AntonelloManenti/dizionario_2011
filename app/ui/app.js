@@ -3694,20 +3694,144 @@ function renderSourceBadge(src) {
   return `<span class="src-badge" title="${escHtml(entry.label)}"><span class="search-src-dot cat-${escHtml(entry.category)}" aria-hidden="true"></span>${escHtml(entry.short_label)}</span>`;
 }
 
-function renderDiscrepanciesHtml(discrepancies) {
+function renderDiscrepanciesHtml(discrepancies, opts = {}) {
   if (!discrepancies || typeof discrepancies !== 'object') return '';
   const keys = Object.keys(discrepancies);
   if (keys.length === 0) return '';
+  const plainSources = Boolean(opts && opts.plainSources);
   const lines = keys.map(k => {
     const entries = discrepancies[k] || [];
-    const formatted = entries.map(e => `${escHtml(e.value)} ${renderSourceBadge(e.source)}`).join(' / ');
+    const formatted = plainSources
+      ? entries.map(e => {
+          const entry = getSourceEntry(e.source);
+          const srcName = entry.short_label || entry.label || String(e.source || '').trim();
+          return srcName ? `${escHtml(e.value)} (${escHtml(srcName)})` : escHtml(e.value);
+        }).join(' · ')
+      : entries.map(e => `${escHtml(e.value)} ${renderSourceBadge(e.source)}`).join(' / ');
     return `<div class="unified-discrepancy-line"><strong>${escHtml(DISCREPANCY_LABELS[k] || k)}:</strong> ${formatted}</div>`;
   }).join('');
   return `<div class="unified-discrepancies">${lines}</div>`;
 }
 
+function formatVotesLocale(votes) {
+  const n = Number(votes);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  return `${Math.round(n).toLocaleString('it-IT')} voti`;
+}
+
+function normalizeRatingForStrip(r) {
+  if (!r) return null;
+  const src = String(r.source || '').trim().toLowerCase();
+  const rawLabel = String(r.label || '').trim();
+  const displayText = String(r.display || '').trim();
+  const hasStarVal = (src === 'local' || r.kind === 'stars') && r.value !== undefined && r.value !== null && r.value !== '';
+
+  if (src === 'local' || r.kind === 'stars') {
+    const numVal = Number(r.value);
+    const valText = Number.isFinite(numVal) ? `★ ${numVal.toFixed(1)}` : displayText;
+    if (!valText) return null;
+    return {
+      dedupKey: 'local',
+      label: 'MEREGHETTI',
+      value: valText,
+      sub: '',
+      isMereghetti: true,
+    };
+  }
+
+  const isImdb = src === 'imdb' || /imdb/i.test(rawLabel);
+  if (isImdb) {
+    let valPart = displayText.replace(/\s*\([^)]*voti[^)]*\)\s*$/i, '').replace(/\s*\/\s*10/i, '/10').trim();
+    if (!valPart && r.value !== undefined && r.value !== null && r.value !== '') {
+      const n = Number(r.value);
+      valPart = Number.isFinite(n) ? `${n.toFixed(1)}/10` : String(r.value);
+    }
+    if (!valPart) return null;
+    let sub = formatVotesLocale(r.votes ?? r.count);
+    if (!sub) {
+      const m = displayText.match(/\(([^)]*voti[^)]*)\)/i);
+      if (m) sub = m[1].trim();
+    }
+    return {
+      dedupKey: 'imdb',
+      label: 'IMDb',
+      value: valPart,
+      sub,
+      isMereghetti: false,
+    };
+  }
+
+  if (src === 'tmdb') {
+    let valPart = displayText.replace(/\s*\([^)]*voti[^)]*\)\s*$/i, '').replace(/\s*\/\s*10/i, '/10').trim();
+    if (!valPart && r.value !== undefined && r.value !== null && r.value !== '') {
+      const n = Number(r.value);
+      valPart = Number.isFinite(n) ? `${n.toFixed(1)}/10` : String(r.value);
+    }
+    if (!valPart) return null;
+    let sub = formatVotesLocale(r.count ?? r.votes);
+    if (!sub) {
+      const m = displayText.match(/\(([^)]*voti[^)]*)\)/i);
+      if (m) sub = m[1].trim();
+    }
+    return {
+      dedupKey: 'tmdb',
+      label: 'TMDB',
+      value: valPart,
+      sub,
+      isMereghetti: false,
+    };
+  }
+
+  const strippedLabel = rawLabel.replace(/^OMDb\s*·\s*/i, '').trim();
+  const entry = getSourceEntry(src);
+  const baseLabel = (strippedLabel && strippedLabel.toLowerCase() !== 'omdb')
+    ? strippedLabel
+    : (entry.short_label || entry.label || src);
+  const valPart = displayText.replace(/\s*\([^)]*voti[^)]*\)\s*$/i, '').trim()
+    || (r.value !== undefined && r.value !== null && r.value !== '' ? String(r.value) : '');
+  if (!valPart) return null;
+  let sub = formatVotesLocale(r.count ?? r.votes);
+  if (!sub) {
+    const m = displayText.match(/\(([^)]*voti[^)]*)\)/i);
+    if (m) sub = m[1].trim();
+  }
+  const labelText = /^imdb$/i.test(baseLabel) ? 'IMDb' : String(baseLabel || '').toUpperCase();
+  return {
+    dedupKey: `${src}:${labelText.toLowerCase()}`,
+    label: labelText,
+    value: valPart,
+    sub,
+    isMereghetti: false,
+  };
+}
+
 function renderUnifiedRatingsHtml(ratings, opts = {}) {
   if (!Array.isArray(ratings) || ratings.length === 0) return '';
+  if (opts && opts.layout === 'strip') {
+    const normalized = [];
+    const seenIdx = new Map();
+    for (const r of ratings) {
+      const cell = normalizeRatingForStrip(r);
+      if (!cell) continue;
+      if (cell.dedupKey === 'imdb' && seenIdx.has('imdb')) {
+        const prevIdx = seenIdx.get('imdb');
+        if (!normalized[prevIdx].sub && cell.sub) {
+          normalized[prevIdx] = cell;
+        }
+        continue;
+      }
+      seenIdx.set(cell.dedupKey, normalized.length);
+      normalized.push(cell);
+    }
+    if (normalized.length === 0) return '';
+    const cellsHtml = normalized.map(c => {
+      const cls = c.isMereghetti ? 'dict-rating-cell dict-rating-cell--mereghetti' : 'dict-rating-cell';
+      const subHtml = c.sub ? `<span class="dict-rating-sub">${escHtml(c.sub)}</span>` : '';
+      return `<div class="${cls}" role="listitem"><span class="dict-rating-label">${escHtml(c.label)}</span><span class="dict-rating-value">${escHtml(c.value)}</span>${subHtml}</div>`;
+    }).join('');
+    return `<div class="dict-ratings-strip" role="list" aria-label="Valutazioni">${cellsHtml}</div>`;
+  }
+
   const hideTmdbBadge = Boolean(opts && opts.hideTmdbBadge);
   const chips = ratings.map(r => {
     if (!r) return '';
@@ -4360,12 +4484,79 @@ function renderWikiResults(data, q) {
   resultsEl.innerHTML = html;
 }
 
+let modalEditReturnContext = null;
+
+function syncLocalFilmIntoUnified(parentKey, updatedLocal) {
+  const parent = currentItemsMap[parentKey];
+  if (!parent || !updatedLocal) return;
+  parent.local_film = updatedLocal;
+  parent.local_id = updatedLocal.id ?? parent.local_id;
+  if (updatedLocal.stelle !== undefined) {
+    parent.stelle = updatedLocal.stelle;
+  }
+  if (Array.isArray(parent.ratings)) {
+    const idx = parent.ratings.findIndex(r => r && r.source === 'local');
+    const hasStars = updatedLocal.stelle !== null && updatedLocal.stelle !== undefined && updatedLocal.stelle !== '';
+    if (hasStars) {
+      const nextRating = {
+        source: 'local',
+        label: 'Mereghetti',
+        kind: 'stars',
+        value: Number(updatedLocal.stelle),
+        display: `${Number(updatedLocal.stelle).toFixed(1)}/4`,
+      };
+      if (idx >= 0) parent.ratings[idx] = nextRating;
+      else parent.ratings.unshift(nextRating);
+    } else if (idx >= 0) {
+      parent.ratings.splice(idx, 1);
+    }
+  }
+  if (Array.isArray(parent.reviews)) {
+    const revIdx = parent.reviews.findIndex(r => r && r.source === 'local');
+    const nextText = String(updatedLocal.recensione || '').trim();
+    if (nextText) {
+      if (revIdx >= 0) {
+        parent.reviews[revIdx] = { ...parent.reviews[revIdx], text: nextText };
+      } else {
+        parent.reviews.unshift({
+          source: 'local',
+          label: 'Giudizio Mereghetti 2011',
+          badge: 'Mereghetti',
+          text: nextText,
+          dubious: parent.local_match_status === 'dubious',
+        });
+      }
+    } else if (revIdx >= 0) {
+      parent.reviews.splice(revIdx, 1);
+    }
+  }
+  if (!parent.tmdb_id && !parent.omdb_url) {
+    if (updatedLocal.titolo_it) parent.titolo_it = updatedLocal.titolo_it;
+    if (updatedLocal.titolo_orig !== undefined) parent.titolo_orig = updatedLocal.titolo_orig;
+    if (updatedLocal.anno !== undefined) parent.anno = updatedLocal.anno;
+    if (updatedLocal.durata_min !== undefined) parent.durata_min = updatedLocal.durata_min;
+    if (updatedLocal.paese !== undefined) parent.paese = updatedLocal.paese;
+    if (updatedLocal.regista !== undefined) parent.regista = updatedLocal.regista;
+    if (updatedLocal.cast !== undefined) parent.cast = updatedLocal.cast;
+  }
+}
+
+window.openLocalEditFromModal = function(itemKey) {
+  const f = getModalOrMapItem(itemKey, true);
+  if (!f) return;
+  if (f.local_film) {
+    const localKey = itemKey + '_local';
+    currentItemsMap[localKey] = f.local_film;
+    modalEditReturnContext = { parentKey: itemKey, localKey };
+    renderModalEdit(localKey);
+    return;
+  }
+  modalEditReturnContext = null;
+  renderModalEdit(itemKey);
+};
+
 window.openLocalFromUnified = function(itemKey) {
-  const f = currentItemsMap[itemKey];
-  if (!f || !f.local_film) return;
-  const localKey = itemKey + '_local';
-  currentItemsMap[localKey] = f.local_film;
-  renderModalView(localKey);
+  window.openLocalEditFromModal(itemKey);
 };
 
 function normalizeMatchText(raw) {
@@ -7403,6 +7594,88 @@ window.openSameCreatorItem = async function(idx, cacheKey) {
   }
 };
 
+function renderSearchReviewLabel(rev) {
+  const raw = String((rev && rev.label) || '').trim();
+  const entry = getSourceEntry(rev && rev.source);
+  const srcName = entry.short_label || entry.label || '';
+  if (!raw) {
+    return srcName ? `Sinossi ${srcName}` : 'Sinossi';
+  }
+  if (srcName && !raw.toLowerCase().includes(srcName.toLowerCase())) {
+    return `${raw} ${srcName}`;
+  }
+  return raw;
+}
+
+function renderMereghettiReviewFooterHtml(itemKey) {
+  return `
+    <div class="dict-review-footer">
+      <button type="button" class="btn-wiki dict-review-action" onclick="verifyWikipedia('${itemKey}')">Verifica su Wikipedia</button>
+      <button type="button" class="btn-std dict-review-action" onclick="openLocalEditFromModal('${itemKey}')">Modifica recensione</button>
+    </div>
+  `;
+}
+
+function buildSingleSourceRatingsForModal(f, isTmdb, isOmdb) {
+  const list = [];
+  if (!isTmdb && !isOmdb && f.stelle !== null && f.stelle !== undefined && f.stelle !== '') {
+    list.push({
+      source: 'local',
+      label: 'Mereghetti',
+      kind: 'stars',
+      value: Number(f.stelle),
+      display: `${Number(f.stelle).toFixed(1)}/4`,
+    });
+  }
+  if (isTmdb && f.tmdb_vote !== null && f.tmdb_vote !== undefined && f.tmdb_vote !== '') {
+    const cnt = Number(f.tmdb_vote_count || 0);
+    list.push({
+      source: 'tmdb',
+      label: 'TMDB',
+      kind: 'score',
+      value: Number(f.tmdb_vote),
+      count: cnt,
+      display: `${Number(f.tmdb_vote).toFixed(1)}/10`,
+    });
+  }
+  if (isOmdb) {
+    if (f.imdb_rating) {
+      list.push({
+        source: 'imdb',
+        label: 'IMDb',
+        kind: 'score',
+        display: `${f.imdb_rating}/10`,
+        votes: f.imdb_votes || null,
+      });
+    } else if (f.tmdb_vote !== null && f.tmdb_vote !== undefined && f.tmdb_vote !== '') {
+      list.push({
+        source: 'imdb',
+        label: 'IMDb',
+        kind: 'score',
+        display: `${Number(f.tmdb_vote).toFixed(1)}/10`,
+      });
+    }
+    if (f.rotten_tomatoes) {
+      list.push({ source: 'omdb', label: 'Rotten Tomatoes', kind: 'score', display: String(f.rotten_tomatoes) });
+    }
+    if (f.metacritic) {
+      list.push({ source: 'omdb', label: 'Metacritic', kind: 'score', display: String(f.metacritic) });
+    }
+  } else if (f.imdb_rating !== null && f.imdb_rating !== undefined && f.imdb_rating !== '') {
+    const numR = Number(f.imdb_rating);
+    if (Number.isFinite(numR)) {
+      list.push({
+        source: 'imdb',
+        label: 'IMDb',
+        kind: 'score',
+        display: `${numR.toFixed(1)}/10`,
+        votes: f.imdb_votes || null,
+      });
+    }
+  }
+  return list;
+}
+
 function renderModalView(itemKey) {
   const f = getModalOrMapItem(itemKey, true);
   if (!f) return;
@@ -7416,13 +7689,15 @@ function renderModalView(itemKey) {
   const isOmdb = f.source === 'omdb';
   const isUnified = f.source === 'unified';
   const isWiki = f.source === 'wikipedia';
+  const isDiscoverKey = /^(novita_(movie|tv|anime)_|rec_)/.test(String(itemKey || ''));
+  const isSearchModal = (appMode !== 'discover') && !isDiscoverKey;
 
   if (isUnified || (appMode === 'discover' && isTmdb)) {
     const effectiveSources = (Array.isArray(f.sources) && f.sources.length)
       ? f.sources
       : (isTmdb ? ['tmdb'] : []);
     const isDiscoverOnly = (appMode === 'discover') && effectiveSources.length === 1 && effectiveSources[0] === 'tmdb';
-    const badges = isDiscoverOnly ? '' : effectiveSources.map(renderSourceBadge).join('');
+    const badges = (isDiscoverOnly || isSearchModal) ? '' : effectiveSources.map(renderSourceBadge).join('');
     const posterHtml = renderModalPosterHtml(f);
     const isTvItem = isTvLikeMediaType(resolvedMediaType);
     const metaBlockHtml = renderModalCoreMetaHtml(f, isTvItem, resolvedMediaType);
@@ -7443,6 +7718,7 @@ function renderModalView(itemKey) {
       ? `<div class="match-alert-dubious">⚠ ${escHtml(f.dubious_alert)}</div>`
       : '';
 
+    const hasLocalReview = effectiveReviews.some(rev => rev && rev.source === 'local');
     const reviewsHtml = effectiveReviews.map(rev => {
       const revLink = rev.url
         ? `<a href="${escHtml(rev.url)}" target="_blank" rel="noopener" style="margin-left:auto;font-size:0.78rem;font-weight:600;color:var(--ink-teal);">Apri fonte</a>`
@@ -7450,22 +7726,38 @@ function renderModalView(itemKey) {
       const revAlert = (rev.dubious && f.dubious_alert)
         ? `<div class="match-alert-dubious" style="margin:4px 0 6px;">⚠ ${escHtml(f.dubious_alert)}</div>`
         : '';
-      const revBadge = (isDiscoverOnly && rev.source === 'tmdb') ? '' : `${renderSourceBadge(rev.source)} `;
-      const revLabel = (isDiscoverOnly && rev.source === 'tmdb' && /^Sinossi\s*TMDB$/i.test(String(rev.label || '').trim()))
-        ? 'Sinossi'
-        : String(rev.label || '');
+      const revBadge = (isSearchModal || (isDiscoverOnly && rev.source === 'tmdb')) ? '' : `${renderSourceBadge(rev.source)} `;
+      const revLabel = isSearchModal
+        ? renderSearchReviewLabel(rev)
+        : ((isDiscoverOnly && rev.source === 'tmdb' && /^Sinossi\s*TMDB$/i.test(String(rev.label || '').trim()))
+            ? 'Sinossi'
+            : String(rev.label || ''));
+      const revFooter = (isSearchModal && rev.source === 'local' && f.local_film)
+        ? renderMereghettiReviewFooterHtml(itemKey)
+        : '';
       return `
         <div class="unified-review-block">
           <div class="unified-review-header">${revBadge}<span>${escHtml(revLabel)}</span>${revLink}</div>
           ${revAlert}
           <div class="unified-review-text">${highlight(rev.text || '', q)}</div>
+          ${revFooter}
         </div>
       `;
     }).join('');
 
+    const emptyLocalReviewHtml = (isSearchModal && f.local_film && !hasLocalReview)
+      ? `
+        <div class="unified-review-block">
+          <div class="unified-review-header"><span>Giudizio Mereghetti 2011</span></div>
+          <div class="unified-review-text dict-review-empty">Nessuna recensione inserita nel database locale.</div>
+          ${renderMereghettiReviewFooterHtml(itemKey)}
+        </div>
+      `
+      : '';
+
     const webHtml = (Array.isArray(f.web_results) && f.web_results.length > 0)
       ? `<div class="unified-review-block">
-           <div class="unified-review-header">${renderSourceBadge('web')} <span>Approfondimenti Web</span></div>
+           <div class="unified-review-header">${isSearchModal ? '' : `${renderSourceBadge('web')} `}<span>Approfondimenti Web</span></div>
            <ul class="unified-web-list">
              ${f.web_results.map(w => `<li><a href="${escHtml(w.url)}" target="_blank" rel="noopener">${escHtml(w.title || w.url)}</a>${w.snippet ? ` — ${escHtml(w.snippet)}` : ''}</li>`).join('')}
            </ul>
@@ -7473,21 +7765,25 @@ function renderModalView(itemKey) {
       : '';
 
     const extLinks = [];
-    if (!isDiscoverOnly && f.tmdb_url) extLinks.push(`<a class="btn-std" style="text-decoration:none;" href="${escHtml(f.tmdb_url)}" target="_blank" rel="noopener">TMDB</a>`);
-    if (f.omdb_url) extLinks.push(`<a class="btn-std" style="text-decoration:none;" href="${escHtml(f.omdb_url)}" target="_blank" rel="noopener">IMDb</a>`);
-    if (f.wiki_url) extLinks.push(`<a class="btn-std" style="text-decoration:none;" href="${escHtml(f.wiki_url)}" target="_blank" rel="noopener">Wikipedia</a>`);
-    const hasImdbInRatings = Array.isArray(f.ratings) && f.ratings.some(r => r && (r.source === 'imdb' || /imdb/i.test(String(r.label || ''))));
-    if (f.imdb_rating && !hasImdbInRatings) {
-      const imdbDet = formatImdbBadgeHtml(f, true);
-      if (imdbDet && !extLinks.some(l => l.includes('>IMDb<'))) {
-        extLinks.push(imdbDet);
+    if (!isSearchModal) {
+      if (!isDiscoverOnly && f.tmdb_url) extLinks.push(`<a class="btn-std" style="text-decoration:none;" href="${escHtml(f.tmdb_url)}" target="_blank" rel="noopener">TMDB</a>`);
+      if (f.omdb_url) extLinks.push(`<a class="btn-std" style="text-decoration:none;" href="${escHtml(f.omdb_url)}" target="_blank" rel="noopener">IMDb</a>`);
+      if (f.wiki_url) extLinks.push(`<a class="btn-std" style="text-decoration:none;" href="${escHtml(f.wiki_url)}" target="_blank" rel="noopener">Wikipedia</a>`);
+      const hasImdbInRatings = Array.isArray(f.ratings) && f.ratings.some(r => r && (r.source === 'imdb' || /imdb/i.test(String(r.label || ''))));
+      if (f.imdb_rating && !hasImdbInRatings) {
+        const imdbDet = formatImdbBadgeHtml(f, true);
+        if (imdbDet && !extLinks.some(l => l.includes('>IMDb<'))) {
+          extLinks.push(imdbDet);
+        }
       }
     }
     const detailsReady = Boolean(f._tvDetailsLoaded || f._movieDetailsLoaded || f.trailer);
     const trailerBtnHtml = renderTrailerButtonHtml(f, detailsReady);
 
     const backBtnHtml = renderModalBackButtonHtml();
-    const localFilmBtnHtml = f.local_film ? `<button type="button" class="btn-wiki" onclick="openLocalFromUnified('${itemKey}')">Apri scheda Mereghetti (Verifica / Edit)</button>` : '';
+    const localFilmBtnHtml = (!isSearchModal && f.local_film)
+      ? `<button type="button" class="btn-wiki" onclick="openLocalFromUnified('${itemKey}')">Apri scheda Mereghetti (Verifica / Edit)</button>`
+      : '';
 
     modalBody.innerHTML = `
       ${(backBtnHtml || localFilmBtnHtml) ? `<div class="modal-utility-actions">${backBtnHtml}${localFilmBtnHtml}</div>` : ''}
@@ -7505,11 +7801,12 @@ function renderModalView(itemKey) {
           ${renderTvSeasonsBoxHtml(f)}
           ${badges ? `<div class="unified-badges-row" style="margin-top:8px;">${badges}</div>` : ''}
           ${alertHtml}
-          ${renderDiscrepanciesHtml(f.discrepancies)}
-          ${renderUnifiedRatingsHtml(f.ratings, { hideTmdbBadge: isDiscoverOnly })}
+          ${renderDiscrepanciesHtml(f.discrepancies, { plainSources: isSearchModal })}
+          ${renderUnifiedRatingsHtml(f.ratings, { hideTmdbBadge: isDiscoverOnly, layout: isSearchModal ? 'strip' : 'chips' })}
         </div>
       </div>
-      ${(reviewsHtml || webHtml) ? `<div class="unified-reviews-list">${reviewsHtml}${webHtml}</div>` : ''}
+      ${(reviewsHtml || emptyLocalReviewHtml || webHtml) ? `<div class="unified-reviews-list">${reviewsHtml}${emptyLocalReviewHtml}${webHtml}</div>` : ''}
+      ${(isSearchModal && f.local_film) ? '<div id="wikiPanel"></div>' : ''}
       ${appMode !== 'discover' ? `<div class="modal-export-bar">
         <span style="font-size:0.8rem;font-weight:600;color:#475569;margin-right:2px;">Esporta scheda:</span>
         <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'xlsx')">Excel (.xlsx)</button>
@@ -7517,7 +7814,7 @@ function renderModalView(itemKey) {
         <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'docx')">Word (.docx)</button>
         <span id="exportSingleStatus" style="font-size:0.8rem;color:#475569;margin-left:auto;"></span>
       </div>` : ''}
-      ${extLinks.length ? `<div class="modal-footer">
+      ${(!isSearchModal && extLinks.length) ? `<div class="modal-footer">
         ${extLinks.join(' ')}
         <span style="flex:1;"></span>
       </div>` : ''}
@@ -7628,16 +7925,30 @@ function renderModalView(itemKey) {
 
   if (isWiki) {
     const posterHtml = renderModalPosterHtml(f);
+    const wikiLinkHtml = f.wiki_url
+      ? `<a href="${escHtml(f.wiki_url)}" target="_blank" rel="noopener" style="margin-left:auto;font-size:0.78rem;font-weight:600;color:var(--ink-teal);">Apri fonte</a>`
+      : '';
+    const wikiBodyHtml = isSearchModal
+      ? ((f.extract || f.wiki_url)
+          ? `<div class="unified-reviews-list">
+               <div class="unified-review-block">
+                 <div class="unified-review-header"><span>Scheda / Trama Wikipedia</span>${wikiLinkHtml}</div>
+                 ${f.extract ? `<div class="unified-review-text">${highlight(f.extract, q)}</div>` : ''}
+               </div>
+             </div>`
+          : '')
+      : '';
     modalBody.innerHTML = `
-      <div class="unified-badges-row">${renderSourceBadge('wikipedia')}</div>
+      ${isSearchModal ? '' : `<div class="unified-badges-row">${renderSourceBadge('wikipedia')}</div>`}
       <div class="unified-card-layout">
         ${posterHtml}
         <div class="unified-card-main">
           <h2 class="modal-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2>
           ${f.anno ? `<div class="modal-meta"><strong>Anno:</strong> ${escHtml(String(f.anno))}</div>` : ''}
-          ${f.extract ? `<div class="modal-review" style="margin-top:10px;padding-top:10px;">${highlight(f.extract, q)}</div>` : ''}
+          ${(!isSearchModal && f.extract) ? `<div class="modal-review" style="margin-top:10px;padding-top:10px;">${highlight(f.extract, q)}</div>` : ''}
         </div>
       </div>
+      ${wikiBodyHtml}
       <div class="modal-export-bar">
         <span style="font-size:0.8rem;font-weight:600;color:#475569;margin-right:2px;">Esporta scheda:</span>
         <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'xlsx')">Excel (.xlsx)</button>
@@ -7645,9 +7956,9 @@ function renderModalView(itemKey) {
         <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'docx')">Word (.docx)</button>
         <span id="exportSingleStatus" style="font-size:0.8rem;color:#475569;margin-left:auto;"></span>
       </div>
-      <div class="modal-footer">
+      ${isSearchModal ? '' : `<div class="modal-footer">
         ${f.wiki_url ? `<a class="btn-std" style="text-decoration:none;" href="${escHtml(f.wiki_url)}" target="_blank" rel="noopener">Apri su Wikipedia</a>` : ''}
-      </div>
+      </div>`}
     `;
     modal.classList.add('open');
     modal.scrollTop = 0;
@@ -7665,7 +7976,48 @@ function renderModalView(itemKey) {
     const detailsReady = Boolean(f._tvDetailsLoaded || f._movieDetailsLoaded || f.trailer);
     const trailerBtnHtml = isTmdb ? renderTrailerButtonHtml(f, detailsReady) : '';
     const backBtnHtml = renderModalBackButtonHtml();
-    const localFilmBtnHtml = f.local_film ? `<button type="button" class="btn-wiki" onclick="openLocalFromUnified('${itemKey}')">Apri scheda Mereghetti (Verifica / Edit)</button>` : '';
+    const localFilmBtnHtml = (!isSearchModal && f.local_film)
+      ? `<button type="button" class="btn-wiki" onclick="openLocalFromUnified('${itemKey}')">Apri scheda Mereghetti (Verifica / Edit)</button>`
+      : '';
+    const ratingsBlockHtml = isSearchModal
+      ? renderUnifiedRatingsHtml(buildSingleSourceRatingsForModal(f, isTmdb, isOmdb), { layout: 'strip' })
+      : (ratingText
+          ? `<div class="modal-stars" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span>${escHtml(ratingText)}</span>${formatImdbBadgeHtml(f, true)}</div>`
+          : (f.imdb_rating ? `<div class="modal-stars">${formatImdbBadgeHtml(f, true)}</div>` : ''));
+    let reviewsSectionHtml = '';
+    if (isSearchModal) {
+      const blocks = [];
+      if (f.local_film) {
+        const localRec = String(f.local_film.recensione || '').trim();
+        blocks.push(`
+          <div class="unified-review-block">
+            <div class="unified-review-header"><span>Giudizio Mereghetti 2011</span></div>
+            ${localRec
+              ? `<div class="unified-review-text">${highlight(localRec, q)}</div>`
+              : `<div class="unified-review-text dict-review-empty">Nessuna recensione inserita nel database locale.</div>`}
+            ${renderMereghettiReviewFooterHtml(itemKey)}
+          </div>
+        `);
+      }
+      if (f.recensione) {
+        const sinossiTitle = isTmdb ? 'Sinossi TMDB' : 'Sinossi OMDb';
+        const srcLink = extUrl
+          ? `<a href="${escHtml(extUrl)}" target="_blank" rel="noopener" style="margin-left:auto;font-size:0.78rem;font-weight:600;color:var(--ink-teal);">Apri fonte</a>`
+          : '';
+        blocks.push(`
+          <div class="unified-review-block">
+            <div class="unified-review-header"><span>${sinossiTitle}</span>${srcLink}</div>
+            <div class="unified-review-text">${highlight(f.recensione, q)}</div>
+          </div>
+        `);
+      }
+      if (blocks.length) {
+        reviewsSectionHtml = `<div class="unified-reviews-list">${blocks.join('')}</div>`;
+      }
+    } else if (f.recensione) {
+      reviewsSectionHtml = `<div class="modal-review"><strong>Sinossi:</strong> ${highlight(f.recensione, q)}</div>`;
+    }
+
     let html = `
       ${(backBtnHtml || localFilmBtnHtml) ? `<div class="modal-utility-actions">${backBtnHtml}${localFilmBtnHtml}</div>` : ''}
       <div class="modal-top-actions">
@@ -7680,11 +8032,12 @@ function renderModalView(itemKey) {
           <h2 class="modal-title">${escHtml(f.titolo_it || '(Senza titolo)')}${modalFavStarHtml ? `&#160;${modalFavStarHtml}` : ''}</h2>
           ${metaBlockHtml}
           ${renderTvSeasonsBoxHtml(f)}
-          <div class="unified-badges-row" style="margin-top:8px;">${sourceBadgeHtml}</div>
-          ${ratingText ? `<div class="modal-stars" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span>${escHtml(ratingText)}</span>${formatImdbBadgeHtml(f, true)}</div>` : (f.imdb_rating ? `<div class="modal-stars">${formatImdbBadgeHtml(f, true)}</div>` : '')}
+          ${isSearchModal ? '' : `<div class="unified-badges-row" style="margin-top:8px;">${sourceBadgeHtml}</div>`}
+          ${ratingsBlockHtml}
         </div>
       </div>
-      ${f.recensione ? `<div class="modal-review"><strong>Sinossi:</strong> ${highlight(f.recensione, q)}</div>` : ''}
+      ${reviewsSectionHtml}
+      ${(isSearchModal && f.local_film) ? '<div id="wikiPanel"></div>' : ''}
     `;
 
     html += `
@@ -7695,9 +8048,9 @@ function renderModalView(itemKey) {
         <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'docx')">Word (.docx)</button>
         <span id="exportSingleStatus" style="font-size:0.82rem;color:#475569;margin-left:auto;"></span>
       </div>
-      <div class="modal-footer">
+      ${isSearchModal ? '' : `<div class="modal-footer">
         <a class="btn-std" style="text-decoration:none;" href="${escHtml(extUrl)}" target="_blank" rel="noopener">${extLabel}</a>
-      </div>
+      </div>`}
       ${renderRecommendationsSectionHtml(itemKey)}
     `;
     modalBody.innerHTML = html;
@@ -7764,6 +8117,12 @@ function renderModalView(itemKey) {
     badgesHtml += '</div>';
   }
 
+  const localRatingsHtml = isSearchModal
+    ? renderUnifiedRatingsHtml(buildSingleSourceRatingsForModal(f, false, false), { layout: 'strip' })
+    : ((f.stelle !== null && f.stelle !== undefined && f.stelle !== '')
+        ? `<div class="modal-stars" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span>${formatStars(f.stelle)}</span>${formatImdbBadgeHtml(f, true)}</div>`
+        : (f.imdb_rating ? `<div class="modal-stars">${formatImdbBadgeHtml(f, true)}</div>` : ''));
+
   let html = `
     <div class="modal-top-actions">
       ${renderStreamingFreeButtonHtml(itemKey, false)}
@@ -7775,15 +8134,28 @@ function renderModalView(itemKey) {
       <div class="unified-card-main">
         <h2 class="modal-title">${escHtml(f.titolo_it || '(Senza titolo)')}</h2>
         ${metaBlockHtml}
-        <div class="unified-badges-row" style="margin-top:8px;">${renderSourceBadge('local')}</div>
+        ${isSearchModal ? '' : `<div class="unified-badges-row" style="margin-top:8px;">${renderSourceBadge('local')}</div>`}
         ${badgesHtml}
-        ${(f.stelle !== null && f.stelle !== undefined && f.stelle !== '')
-          ? `<div class="modal-stars" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span>${formatStars(f.stelle)}</span>${formatImdbBadgeHtml(f, true)}</div>`
-          : (f.imdb_rating ? `<div class="modal-stars">${formatImdbBadgeHtml(f, true)}</div>` : '')}
+        ${localRatingsHtml}
       </div>
     </div>
   `;
-  if (f.recensione) html += `<div class="modal-review">${highlight(f.recensione, q)}</div>`;
+  if (isSearchModal) {
+    const recText = String(f.recensione || '').trim();
+    html += `
+      <div class="unified-reviews-list">
+        <div class="unified-review-block">
+          <div class="unified-review-header"><span>Giudizio Mereghetti 2011</span></div>
+          ${recText
+            ? `<div class="unified-review-text">${highlight(recText, q)}</div>`
+            : `<div class="unified-review-text dict-review-empty">Nessuna recensione inserita nel database locale.</div>`}
+          ${renderMereghettiReviewFooterHtml(itemKey)}
+        </div>
+      </div>
+    `;
+  } else if (f.recensione) {
+    html += `<div class="modal-review">${highlight(f.recensione, q)}</div>`;
+  }
 
   html += `
     <div id="wikiPanel"></div>
@@ -7794,10 +8166,10 @@ function renderModalView(itemKey) {
       <button type="button" class="btn-std export-btn" onclick="exportSingleFilm('${itemKey}', 'docx')">Word (.docx)</button>
       <span id="exportSingleStatus" style="font-size:0.8rem;color:#475569;margin-left:auto;"></span>
     </div>
-    <div class="modal-footer">
+    ${isSearchModal ? '' : `<div class="modal-footer">
       <button type="button" class="btn-wiki" onclick="verifyWikipedia('${itemKey}')">Verifica su Wikipedia</button>
       <button type="button" class="btn-std" onclick="renderModalEdit('${itemKey}')">Edit</button>
-    </div>
+    </div>`}
     ${renderRecommendationsSectionHtml(itemKey)}
   `;
   modalBody.innerHTML = html;
@@ -7811,6 +8183,7 @@ window.openCardFromList = function(itemKey) {
   const sel = window.getSelection ? window.getSelection().toString().trim() : '';
   if (sel.length > 0) return;
   modalHistory = [];
+  modalEditReturnContext = null;
   activeModalItem = null;
   activeModalItemKey = null;
   renderModalView(itemKey);
@@ -7879,14 +8252,16 @@ window.closeWikiPanel = function() {
 window.verifyWikipedia = async function(itemKey) {
   const f = currentItemsMap[itemKey];
   if (!f) return;
+  const localTarget = f.local_film || f;
   const panel = document.getElementById('wikiPanel');
+  if (!panel) return;
   panel.innerHTML = `<div class="sub-panel">Controllo su Wikipedia/Wikidata in corso (senza AI)...</div>`;
 
   try {
     const resp = await fetch('/api/verify-wiki', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: f.id }),
+      body: JSON.stringify({ id: localTarget.id }),
     });
     const res = await resp.json();
     if (!res.ok || res.offline) {
@@ -7900,7 +8275,10 @@ window.verifyWikipedia = async function(itemKey) {
 
     window._pendingWikiRes = res;
     if ((res.diffs || []).length === 0) {
-      if (res.film) currentItemsMap[itemKey] = res.film;
+      if (res.film) {
+        if (f.local_film) syncLocalFilmIntoUnified(itemKey, res.film);
+        else currentItemsMap[itemKey] = res.film;
+      }
       renderModalView(itemKey);
     }
     renderWikiPanel(itemKey);
@@ -7913,8 +8291,9 @@ window.applyWikiField = async function(itemKey, diffIdx) {
   const f = currentItemsMap[itemKey];
   const res = window._pendingWikiRes;
   if (!f || !res || !res.diffs[diffIdx]) return;
+  const localTarget = f.local_film || f;
   const d = res.diffs[diffIdx];
-  const payload = { ...f, [d.field]: d.online_value };
+  const payload = { ...localTarget, [d.field]: d.online_value };
   const r = await fetch('/api/update', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -7922,7 +8301,8 @@ window.applyWikiField = async function(itemKey, diffIdx) {
   });
   const data = await r.json();
   if (data.ok && data.film) {
-    currentItemsMap[itemKey] = data.film;
+    if (f.local_film) syncLocalFilmIntoUnified(itemKey, data.film);
+    else currentItemsMap[itemKey] = data.film;
     const compItem = (res.comparison || []).find(c => c.field === d.field);
     if (compItem) {
       compItem.status = 'accepted';
@@ -7933,10 +8313,13 @@ window.applyWikiField = async function(itemKey, diffIdx) {
       const vr = await fetch('/api/mark-verified', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: f.id, fonte: res.source }),
+        body: JSON.stringify({ id: localTarget.id, fonte: res.source }),
       });
       const vdata = await vr.json();
-      if (vdata.film) currentItemsMap[itemKey] = vdata.film;
+      if (vdata.film) {
+        if (f.local_film) syncLocalFilmIntoUnified(itemKey, vdata.film);
+        else currentItemsMap[itemKey] = vdata.film;
+      }
     }
     renderModalView(itemKey);
     renderWikiPanel(itemKey);
@@ -7948,7 +8331,8 @@ window.applyAllWiki = async function(itemKey) {
   const f = currentItemsMap[itemKey];
   const res = window._pendingWikiRes;
   if (!f || !res) return;
-  const payload = { ...f };
+  const localTarget = f.local_film || f;
+  const payload = { ...localTarget };
   for (const d of res.diffs) {
     payload[d.field] = d.online_value;
   }
@@ -7962,10 +8346,12 @@ window.applyAllWiki = async function(itemKey) {
     const vr = await fetch('/api/mark-verified', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: f.id, fonte: res.source }),
+      body: JSON.stringify({ id: localTarget.id, fonte: res.source }),
     });
     const vdata = await vr.json();
-    currentItemsMap[itemKey] = vdata.film || data.film;
+    const finalLocal = vdata.film || data.film;
+    if (f.local_film) syncLocalFilmIntoUnified(itemKey, finalLocal);
+    else currentItemsMap[itemKey] = finalLocal;
     for (const c of (res.comparison || [])) {
       if (c.status === 'diff') {
         c.status = 'accepted';
@@ -7980,6 +8366,16 @@ window.applyAllWiki = async function(itemKey) {
 };
 
 // ======================== EDIT & AI VERIFICA ASSISTITA ========================
+window.cancelFilmEdit = function(itemKey) {
+  const ctx = modalEditReturnContext;
+  modalEditReturnContext = null;
+  if (ctx && ctx.localKey === itemKey && ctx.parentKey && currentItemsMap[ctx.parentKey]) {
+    renderModalView(ctx.parentKey);
+    return;
+  }
+  renderModalView(itemKey);
+};
+
 window.renderModalEdit = function(itemKey) {
   const f = currentItemsMap[itemKey];
   if (!f) return;
@@ -7990,7 +8386,7 @@ window.renderModalEdit = function(itemKey) {
     }).join('');
 
   modalBody.innerHTML = `
-    <h2 class="modal-title">Modifica scheda</h2>
+    <h2 class="modal-title">Modifica scheda Mereghetti</h2>
     <div id="editAiPanel"></div>
     <div class="edit-grid">
       <div class="edit-field full"><label for="ed_titolo_it">Titolo italiano</label><input id="ed_titolo_it" type="text" value="${escHtml(f.titolo_it)}" /></div>
@@ -8006,7 +8402,7 @@ window.renderModalEdit = function(itemKey) {
     </div>
     <div class="modal-footer">
       <span id="saveStatus" class="save-status"></span>
-      <button type="button" class="btn-cancel" onclick="renderModalView('${itemKey}')">Annulla</button>
+      <button type="button" class="btn-cancel" onclick="cancelFilmEdit('${itemKey}')">Annulla</button>
       <button type="button" class="btn-save" onclick="saveFilmEdit('${itemKey}')">Salva</button>
     </div>
   `;
@@ -8042,8 +8438,16 @@ window.saveFilmEdit = async function(itemKey) {
       statusEl.textContent = 'Errore: ' + (data.error || resp.status);
       return;
     }
-    currentItemsMap[itemKey] = data.film || { ...f, ...payload, editato: 1 };
-    renderModalView(itemKey);
+    const updatedLocal = data.film || { ...f, ...payload, editato: 1 };
+    currentItemsMap[itemKey] = updatedLocal;
+    const ctx = modalEditReturnContext;
+    modalEditReturnContext = null;
+    if (ctx && ctx.localKey === itemKey && ctx.parentKey && currentItemsMap[ctx.parentKey]) {
+      syncLocalFilmIntoUnified(ctx.parentKey, updatedLocal);
+      renderModalView(ctx.parentKey);
+    } else {
+      renderModalView(itemKey);
+    }
     runSearch(true);
   } catch (err) {
     statusEl.className = 'save-status err';
