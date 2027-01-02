@@ -5,26 +5,21 @@
 
 ## Git & Version State
 <!-- SNAPSHOT_GIT_START -->
-- **Ultimo aggiornamento:** `2027-01-02 02:01 UTC`
+- **Ultimo aggiornamento:** `2027-01-02 02:08 UTC`
 - **Branch attivo:** `dev`
-- **Versione:** `1.1.0-beta.1 (beta, from app/__init__.py)`
+- **Versione:** `1.1.0-beta.2 (beta, from app/__init__.py)`
 - **Stato Git (`git status --short`):**
   - `M STATO_PROGETTO.md`
-  - ` M app/exporter.py`
-  - ` M app/main.py`
-  - ` M app/tmdb.py`
+  - ` M app/__init__.py`
   - ` M app/ui/app.js`
+  - ` M app/ui/index.html`
   - ` M app/ui/styles.css`
-  - ` M app/wiki.py`
-  - ` M tests/test_api_routes.py`
-  - ` M tests/test_exporter.py`
-  - ` M tests/test_wiki.py`
 - **Ultimi commit:**
+  - `4995386 feat(wiki,modal,export): add on-demand Italian Wikipedia criticism section to dictionary modal and single-card exports`
   - `7aba81d fix(ui,streaming): single-bottle loading, centered settings loaders, reliable badge observer, strict Archive.org matching, and release v1.1.0-beta.1`
   - `647a570 fix(ui): elevate search dropdowns above results, restyle search bar pill, and release v1.0.42-beta.4`
   - `a0cc229 fix(streaming): observe visible card containers for platform badges and harden foreign fallback`
   - `7612321 perf(streaming): throttle platform badge checks, parallelize Film/TV resolution, and release v1.0.42-beta.3`
-  - `d8221e3 feat(ui): replace app loading indicators with reusable milk bottle loader`
 - **Ultimi tag:** `v1.1.0-beta.1`, `v1.0.42-beta.4`, `v1.0.42-beta.3`, `v1.0.42-beta.2`, `v1.0.42-beta.1`
 <!-- SNAPSHOT_GIT_END -->
 

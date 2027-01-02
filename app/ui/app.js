@@ -2684,13 +2684,6 @@ let searchSourceRegistry = {
   byId: Object.fromEntries(DEFAULT_SEARCH_SOURCES_LIST.map(s => [s.id, s])),
 };
 
-// Per-media source selection: null means "all selectable sources", otherwise non-empty string[]
-let selectedSourcesByMedia = {
-  movie: null,
-  tv: null,
-  anime: null,
-};
-
 function applySearchSourceRegistry(payload) {
   if (!payload || !Array.isArray(payload.sources) || payload.sources.length === 0) return;
   const sorted = [...payload.sources].sort((a, b) => (a.display_order || 100) - (b.display_order || 100));
@@ -2776,134 +2769,17 @@ function normalizeSelectedSourcesForMedia(mtype, rawSelection) {
   return valid;
 }
 
-function getEffectiveSelectedSourceIds(mtype) {
-  const mt = normalizeMediaType(mtype || mediaType);
-  const norm = normalizeSelectedSourcesForMedia(mt, selectedSourcesByMedia[mt]);
-  selectedSourcesByMedia[mt] = norm;
-  return norm;
-}
-
-function syncLegacySearchSourceVar(mtype) {
-  if (appMode === 'discover') {
-    searchSource = 'novita';
-    return;
-  }
-  const mt = normalizeMediaType(mtype || mediaType);
-  const sel = getEffectiveSelectedSourceIds(mt);
-  if (sel === null) {
-    searchSource = 'all';
-  } else if (sel.length === 1) {
-    searchSource = sel[0];
-  } else {
-    searchSource = 'all';
-  }
-}
-
-function formatSelectedSourcesLabel(mtype, sel) {
-  const mt = normalizeMediaType(mtype || mediaType);
-  const selectable = getRegisteredSourcesForMedia(mt, { dropdownOnly: true });
-  if (selectable.length === 1) return selectable[0].label;
-  if (sel === null || !Array.isArray(sel) || sel.length === 0) return 'Tutte le fonti';
-  if (sel.length === 1) {
-    const spec = getSourceSpec(sel[0]);
-    return spec ? spec.label : sel[0];
-  }
-  return `${sel.length} fonti`;
+function syncLegacySearchSourceVar() {
+  searchSource = appMode === 'discover' ? 'novita' : 'all';
 }
 
 function closeAllSearchDropdowns() {
-  for (const id of ['searchSourceDropdown', 'searchExportDropdown']) {
-    const dd = document.getElementById(id);
-    if (!dd) continue;
-    dd.classList.remove('open');
-    const btn = dd.querySelector('.search-dropdown-btn');
-    if (btn) btn.setAttribute('aria-expanded', 'false');
-  }
-}
-
-window.toggleSearchSourceMenu = function(ev) {
-  if (ev) ev.stopPropagation();
-  const dd = document.getElementById('searchSourceDropdown');
+  const dd = document.getElementById('searchExportDropdown');
   if (!dd) return;
-  const willOpen = !dd.classList.contains('open');
-  closeAllSearchDropdowns();
-  if (willOpen) {
-    dd.classList.add('open');
-    const btn = document.getElementById('searchSourceBtn');
-    if (btn) btn.setAttribute('aria-expanded', 'true');
-  }
-};
-
-function _triggerSearchAfterSourceChange() {
-  const mt = normalizeMediaType(mediaType);
-  const applied = dictAdvAppliedByMedia[mt];
-  if (applied) {
-    applied.sources = selectedSourcesByMedia[mt] ? [...selectedSourcesByMedia[mt]] : null;
-    applied.source = searchSource;
-    runSearch(false, { fromAdvanced: true });
-  } else if (input && input.value.trim()) {
-    runSearch(false);
-  } else if (resultsSearchEl) {
-    resultsSearchEl.innerHTML = '';
-  }
+  dd.classList.remove('open');
+  const btn = dd.querySelector('.search-dropdown-btn');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
 }
-
-window.selectAllSearchSources = function(ev) {
-  if (ev) ev.stopPropagation();
-  const mt = normalizeMediaType(mediaType);
-  appMode = 'search';
-  selectedSourcesByMedia[mt] = null;
-  closeAllSearchDropdowns();
-  syncSourceButtonsAndFilters();
-  _triggerSearchAfterSourceChange();
-};
-
-window.selectOnlySearchSource = function(srcId, ev) {
-  if (ev) ev.stopPropagation();
-  const mt = normalizeMediaType(mediaType);
-  const spec = getSourceSpec(srcId);
-  if (!spec || !getSourceAvailability(spec).available) return;
-  appMode = 'search';
-  selectedSourcesByMedia[mt] = [spec.id];
-  closeAllSearchDropdowns();
-  syncSourceButtonsAndFilters();
-  _triggerSearchAfterSourceChange();
-};
-
-window.toggleSearchSourceCheckbox = function(srcId, ev) {
-  if (ev) ev.stopPropagation();
-  const mt = normalizeMediaType(mediaType);
-  const spec = getSourceSpec(srcId);
-  if (!spec || !getSourceAvailability(spec).available) return;
-  const selectable = getRegisteredSourcesForMedia(mt, { dropdownOnly: true });
-  const availIds = selectable.filter(s => getSourceAvailability(s).available).map(s => s.id);
-  const cur = getEffectiveSelectedSourceIds(mt);
-  let nextSet = new Set(cur === null ? availIds : cur);
-  if (nextSet.has(spec.id)) {
-    if (nextSet.size <= 1) {
-      // Never allow 0 selected sources: reset cleanly to "all"
-      selectedSourcesByMedia[mt] = null;
-    } else {
-      nextSet.delete(spec.id);
-      selectedSourcesByMedia[mt] = Array.from(nextSet);
-    }
-  } else {
-    nextSet.add(spec.id);
-    selectedSourcesByMedia[mt] = (nextSet.size >= availIds.length && availIds.length === selectable.length)
-      ? null
-      : Array.from(nextSet);
-  }
-  syncSourceButtonsAndFilters();
-  _triggerSearchAfterSourceChange();
-};
-
-window.selectSearchSourceFromMenu = function(src) {
-  if (src === 'all') {
-    window.selectAllSearchSources();
-  } else {
-    window.selectOnlySearchSource(src);
-  }
-};
 
 window.toggleSearchExportMenu = function(ev) {
   if (ev) ev.stopPropagation();
@@ -2929,40 +2805,6 @@ document.addEventListener('click', (e) => {
   }
 });
 
-function renderSearchSourceDropdownMenu(mt, selectableSpecs, selectedIds) {
-  const menuEl = document.getElementById('searchSourceMenu');
-  if (!menuEl) return;
-  const isAll = selectedIds === null;
-  const availIds = selectableSpecs.filter(s => getSourceAvailability(s).available).map(s => s.id);
-  const checkedSet = new Set(isAll ? availIds : selectedIds);
-
-  const rowsHtml = selectableSpecs.map(spec => {
-    const av = getSourceAvailability(spec);
-    const isChecked = av.available && checkedSet.has(spec.id);
-    const disAttr = av.available ? '' : ' disabled';
-    const titleAttr = av.reason ? ` title="${escHtml(av.reason)}"` : '';
-    const onlyBtnHtml = av.available
-      ? `<button type="button" class="search-dropdown-solo-btn" onclick="selectOnlySearchSource('${escHtml(spec.id)}', event)" title="Cerca solo in ${escHtml(spec.label)}">Solo</button>`
-      : '';
-    return `
-      <div class="search-source-row${av.available ? '' : ' is-disabled'}"${titleAttr} onclick="event.stopPropagation()">
-        <label class="search-source-check-label">
-          <input type="checkbox"${isChecked ? ' checked' : ''}${disAttr} onchange="toggleSearchSourceCheckbox('${escHtml(spec.id)}', event)" />
-          <span class="search-src-dot cat-${escHtml(spec.category)}" aria-hidden="true"></span>
-          <span>${escHtml(spec.label)}</span>
-        </label>
-        ${onlyBtnHtml}
-      </div>
-    `;
-  }).join('');
-
-  menuEl.innerHTML = `
-    <button type="button" class="search-dropdown-item${isAll ? ' active' : ''}" data-source="all" role="option" aria-selected="${isAll ? 'true' : 'false'}" onclick="selectAllSearchSources(event)">Tutte le fonti</button>
-    <div class="search-source-divider" aria-hidden="true"></div>
-    ${rowsHtml}
-  `;
-}
-
 function syncSourceButtonsAndFilters() {
   const hasTmdb = Boolean((appSettings.tmdb_api_key || '').trim());
 
@@ -2970,8 +2812,6 @@ function syncSourceButtonsAndFilters() {
   const modeDiscoverBtn = document.getElementById('modeDiscoverBtn');
   const searchBarRowEl = document.getElementById('searchBarRow');
   const searchFormEl = document.getElementById('searchForm');
-  const searchSourceDropdownEl = document.getElementById('searchSourceDropdown');
-  const searchSourceLabelEl = document.getElementById('searchSourceLabel');
   const isDiscover = appMode === 'discover';
   document.body.classList.toggle('mode-discover', isDiscover);
   document.body.classList.toggle('mode-search', !isDiscover);
@@ -3014,21 +2854,7 @@ function syncSourceButtonsAndFilters() {
     animeModeBtn.setAttribute('aria-selected', isAnime ? 'true' : 'false');
   }
 
-  const mt = normalizeMediaType(mediaType);
-  const selectableSpecs = getRegisteredSourcesForMedia(mt, { dropdownOnly: true });
-  const selectedIds = getEffectiveSelectedSourceIds(mt);
-  syncLegacySearchSourceVar(mt);
-
-  // Hide pre-search source dropdown when a media has <= 1 selectable source (auto-activates when a 2nd DB is added)
-  if (searchSourceDropdownEl) {
-    searchSourceDropdownEl.style.display = (isDiscover || selectableSpecs.length <= 1) ? 'none' : '';
-  }
-  if (searchSourceLabelEl) {
-    searchSourceLabelEl.textContent = formatSelectedSourcesLabel(mt, selectedIds);
-  }
-  if (!isDiscover && selectableSpecs.length > 1) {
-    renderSearchSourceDropdownMenu(mt, selectableSpecs, selectedIds);
-  }
+  syncLegacySearchSourceVar();
 
   const tmdbAvailable = hasTmdb && !isOffline;
   if (appMode === 'search' && tmdbAvailable) {
@@ -3084,9 +2910,7 @@ window.setAppMode = function(nextMode) {
 
   appMode = 'search';
   mediaType = searchTabState.mediaType || 'movie';
-  searchSource = (searchTabState.searchSource && searchTabState.searchSource !== 'novita')
-    ? searchTabState.searchSource
-    : 'all';
+  searchSource = 'all';
   showActiveResultsPane();
   syncSourceButtonsAndFilters();
   updateDictAdvOpenBtn();
@@ -3095,32 +2919,6 @@ window.setAppMode = function(nextMode) {
 
 window.toggleNovita = function() {
   window.setAppMode(appMode === 'discover' ? 'search' : 'discover');
-};
-
-window.setSearchSource = function(src) {
-  if (src === 'novita') {
-    window.setAppMode('discover');
-    return;
-  }
-  appMode = 'search';
-  const mt = normalizeMediaType(mediaType);
-  if (!src || src === 'all') {
-    selectedSourcesByMedia[mt] = null;
-  } else {
-    const spec = getSourceSpec(src);
-    if (spec && spec.requires_api_key && spec.settings_key && !String(appSettings[spec.settings_key] || '').trim()) {
-      renderMissingApiKeyPrompt(spec.id);
-      return;
-    }
-    selectedSourcesByMedia[mt] = spec ? [spec.id] : null;
-  }
-  syncSourceButtonsAndFilters();
-  updateDictAdvOpenBtn();
-
-  if ((appSettings.tmdb_api_key || '').trim()) {
-    ensureTmdbGenresLoaded();
-  }
-  _triggerSearchAfterSourceChange();
 };
 
 function cleanPersonQuery(rawName) {
@@ -3281,11 +3079,10 @@ function getDictAdvDefaultFields(mtype) {
 
 function createEmptyDictAdvState(mtype) {
   const mt = normalizeMediaType(mtype || mediaType);
-  const sel = getEffectiveSelectedSourceIds(mt);
   return {
     query: '',
-    source: sel && sel.length === 1 ? sel[0] : 'all',
-    sources: sel ? [...sel] : null,
+    source: 'all',
+    sources: null,
     yearMin: '',
     yearMax: '',
     durMin: '',
@@ -3427,10 +3224,23 @@ function countDictAdvCriteria(state, mtype) {
   return count;
 }
 
+function getDictAdvRestrictedSources(state, mtype) {
+  if (!state) return null;
+  const mt = normalizeMediaType(mtype || mediaType);
+  const selectable = getRegisteredSourcesForMedia(mt, { dropdownOnly: true });
+  if (selectable.length <= 1) return null;
+  const raw = state.sources !== undefined
+    ? state.sources
+    : (state.source && state.source !== 'all' ? [state.source] : null);
+  return normalizeSelectedSourcesForMedia(mt, raw);
+}
+
 function updateDictAdvOpenBtn() {
   if (!dictAdvOpenBtn) return;
   const applied = dictAdvAppliedByMedia[mediaType];
-  const activeCount = applied ? countDictAdvCriteria(applied, mediaType) : 0;
+  const baseCount = applied ? countDictAdvCriteria(applied, mediaType) : 0;
+  const hasRestrictedSources = Boolean(applied && getDictAdvRestrictedSources(applied, mediaType));
+  const activeCount = baseCount + (hasRestrictedSources ? 1 : 0);
   const hasActive = Boolean(applied && (activeCount > 0 || String(applied.query || '').trim()));
   dictAdvOpenBtn.textContent = activeCount > 0 ? `Ricerca avanzata (${activeCount})` : 'Ricerca avanzata';
   dictAdvOpenBtn.classList.toggle('has-filters', hasActive && activeCount > 0);
@@ -3449,10 +3259,18 @@ function getDictGenresForMedia(mtype) {
 function formatDictAdvSummaryText(state, mtype) {
   if (!state) return '';
   const mt = normalizeMediaType(mtype || mediaType);
-  const cap = getDictAdvFieldCapability(mt, state.sources !== undefined ? state.sources : state.source);
+  const restrictedSources = getDictAdvRestrictedSources(state, mt);
+  const cap = getDictAdvFieldCapability(mt, restrictedSources);
   const parts = [];
   const qTxt = String(state.query || '').trim();
   if (qTxt) parts.push(`"${qTxt}"`);
+  if (restrictedSources && restrictedSources.length > 0) {
+    const srcLabels = restrictedSources.map(id => {
+      const spec = getSourceSpec(id);
+      return spec ? (spec.label || spec.short_label || id) : id;
+    });
+    parts.push(`${restrictedSources.length === 1 ? 'Fonte' : 'Fonti'}: ${srcLabels.join(', ')}`);
+  }
   if (cap.tecnicaEnabled) {
     if (state.tecnica === 'live') parts.push('Live-action');
     else if (state.tecnica === 'animation') parts.push('Animazione');
@@ -3742,9 +3560,9 @@ window.openDictAdvModal = function() {
   if (!dictAdvModal || appMode === 'discover') return;
   const mt = normalizeMediaType(mediaType);
   dictAdvDraft = cloneDictAdvState(dictAdvSavedByMedia[mt], mt);
-  const curSel = getEffectiveSelectedSourceIds(mt);
-  dictAdvDraft.sources = curSel ? [...curSel] : null;
-  dictAdvDraft.source = curSel && curSel.length === 1 ? curSel[0] : 'all';
+  const normalizedSel = normalizeSelectedSourcesForMedia(mt, dictAdvDraft.sources);
+  dictAdvDraft.sources = normalizedSel ? [...normalizedSel] : null;
+  dictAdvDraft.source = normalizedSel && normalizedSel.length === 1 ? normalizedSel[0] : 'all';
   const outerQuery = input ? input.value.trim() : '';
   if (outerQuery) {
     dictAdvDraft.query = outerQuery;
@@ -3877,11 +3695,7 @@ window.toggleDictAdvDraftField = function(fieldKey) {
 window.resetDictAdvDraft = function() {
   if (!dictAdvDraft) return;
   const mt = normalizeMediaType(mediaType);
-  const curSrc = dictAdvDraft.source;
-  const curSources = dictAdvDraft.sources ? [...dictAdvDraft.sources] : null;
   dictAdvDraft = createEmptyDictAdvState(mt);
-  dictAdvDraft.source = curSrc;
-  dictAdvDraft.sources = curSources;
   renderDictAdvModal();
 };
 
@@ -3894,11 +3708,13 @@ window.submitDictAdvSearch = function() {
 
   const finalized = cloneDictAdvState(dictAdvDraft, mt);
   finalized.query = String(finalized.query || '').trim();
+  const normalizedSel = normalizeSelectedSourcesForMedia(mt, finalized.sources);
+  finalized.sources = normalizedSel ? [...normalizedSel] : null;
+  finalized.source = normalizedSel && normalizedSel.length === 1 ? normalizedSel[0] : 'all';
   dictAdvSavedByMedia[mt] = cloneDictAdvState(finalized, mt);
   dictAdvAppliedByMedia[mt] = cloneDictAdvState(finalized, mt);
 
-  selectedSourcesByMedia[mt] = finalized.sources ? [...finalized.sources] : null;
-  syncLegacySearchSourceVar(mt);
+  syncLegacySearchSourceVar();
   searchTabState.searchSource = searchSource;
   if (input) input.value = finalized.query;
 
@@ -3925,7 +3741,6 @@ window.quickSearch = function(mode, value) {
   closeModal();
   const mt = normalizeMediaType(mediaType);
   const next = createEmptyDictAdvState(mt);
-  next.source = mt === 'movie' ? (searchSource === 'novita' ? 'all' : searchSource) : 'all';
   if (mode === 'person') {
     next.query = value;
     next.fields = mt === 'anime' ? ['regista'] : ['regista', 'cast'];
@@ -5360,7 +5175,8 @@ async function runSearch(keepScroll = false, opts = {}) {
   const q = applied ? String(applied.query || '').trim() : input.value.trim();
   lastQuery = q;
 
-  const selectedIds = getEffectiveSelectedSourceIds(mt);
+  // Main search bar always queries all active sources; only Ricerca avanzata can restrict sources
+  const selectedIds = applied ? normalizeSelectedSourcesForMedia(mt, applied.sources) : null;
   const selectableSpecs = getRegisteredSourcesForMedia(mt, { dropdownOnly: true });
   const targetSpecs = selectedIds
     ? selectableSpecs.filter(s => selectedIds.includes(s.id))
@@ -5801,7 +5617,7 @@ window.setMediaType = function(nextType) {
   closeDictAdvModal();
   mediaType = next;
   searchTabState.mediaType = next;
-  syncLegacySearchSourceVar(next);
+  syncLegacySearchSourceVar();
   searchTabState.searchSource = searchSource;
   showActiveResultsPane();
   syncSourceButtonsAndFilters();
@@ -11104,8 +10920,8 @@ window.openAiSettings = function(tabName = activeSettingsTab || 'updates') {
 
   let tabBody = '';
   if (activeSettingsTab === 'databases') {
-    const hasTmdb = Boolean((appSettings.tmdb_api_key || '').trim()) || searchSource === 'tmdb';
-    const hasOmdb = Boolean((appSettings.omdb_api_key || '').trim()) || searchSource === 'omdb';
+    const hasTmdb = Boolean((appSettings.tmdb_api_key || '').trim());
+    const hasOmdb = Boolean((appSettings.omdb_api_key || '').trim());
     const formattedImdbDate = formatImdbLastUpdated(imdbStatus.last_updated);
     const imdbSum = (imdbStatus.last_summary && typeof imdbStatus.last_summary === 'object') ? imdbStatus.last_summary : null;
     const imdbSummaryText = (imdbSum && ('inserted' in imdbSum || 'updated' in imdbSum || 'unchanged' in imdbSum))
