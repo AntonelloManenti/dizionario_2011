@@ -56,6 +56,16 @@ class TestApiRoutesContract(unittest.TestCase):
         py_text = MAIN_PY.read_text(encoding="utf-8")
         self.assertIn('"path": path', py_text)
 
+    def test_streaming_badge_observer_targets_visible_card_container(self) -> None:
+        js_text = APP_JS.read_text(encoding="utf-8")
+        self.assertIn("el.closest('.card')", js_text)
+        self.assertIn("observePendingStreamingBadges(activeEl)", js_text)
+
+    def test_check_services_batch_route_keeps_tmdb_providers_without_forcing_external_probes(self) -> None:
+        py_text = MAIN_PY.read_text(encoding="utf-8")
+        self.assertIn("include_all_supported=False,", py_text)
+        self.assertIn("include_all_tmdb_providers=True,", py_text)
+
 
 if __name__ == "__main__":
     unittest.main()

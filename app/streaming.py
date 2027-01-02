@@ -1965,19 +1965,19 @@ def check_enabled_services_for_title(
     check_arte = bool(arte_enabled)
     check_yt = bool(yt_key) and bool(youtube_enabled)
 
-    if not target_paid and not target_free_official and not extra_it and not custom_foreign and not check_archive and not check_arte and not check_yt:
+    key = (api_key or "").strip()
+    if not target_paid and not target_free_official and not extra_it and not custom_foreign and not check_archive and not check_arte and not check_yt and not key:
         return {"ok": True, "available": [], "foreign_availability": [], "tmdb_id": None}
 
     q = str(title_it or title_orig or "").strip()
     encoded = urllib.parse.quote(q, safe="")
-    key = (api_key or "").strip()
     available_badges: list[dict[str, Any]] = []
 
     # Resolve TMDB watch/providers once (IT + full results dict for foreign fallback)
     it_data: dict[str, Any] = {}
     all_results: dict[str, Any] = {}
     resolved_id: int | None = None
-    if key and (target_paid or target_free_official or extra_it or custom_foreign):
+    if key:
         from app.tmdb import find_tmdb_id_for_title, get_tmdb_watch_providers_it
 
         if tmdb_id not in (None, ""):

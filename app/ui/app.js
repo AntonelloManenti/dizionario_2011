@@ -1079,6 +1079,7 @@ function updateBadgeSlotsForKeys(keys, entry) {
     if (elKeys.some(k => keySet.has(k))) {
       const isCardSlot = el.getAttribute('data-badge-card') === '1';
       const slotItemKey = el.getAttribute('data-badge-item-key') || '';
+      el.removeAttribute('data-badge-pending');
       el.innerHTML = renderAutoBadgeLinksHtml(entry, isCardSlot, slotItemKey);
     }
   });
@@ -1231,8 +1232,10 @@ function pruneStaleSearchBadgeQueue() {
     const task = streamingBadgePendingQueue[i];
     if (task.isSearchCard && task.gen !== searchBadgeCheckGeneration) {
       streamingBadgePendingQueue.splice(i, 1);
-      streamingBadgeQueuedByKey.delete(task.primaryKey);
       for (const k of task.keys) {
+        if (streamingBadgeQueuedByKey.get(k) === task) {
+          streamingBadgeQueuedByKey.delete(k);
+        }
         if (streamingAutoBadgesInflight.get(k) === task.promise) {
           streamingAutoBadgesInflight.delete(k);
         }
@@ -1253,7 +1256,11 @@ function pumpStreamingBadgeQueue() {
       }
     }
     const task = streamingBadgePendingQueue.splice(bestIdx, 1)[0];
-    streamingBadgeQueuedByKey.delete(task.primaryKey);
+    for (const k of task.keys) {
+      if (streamingBadgeQueuedByKey.get(k) === task) {
+        streamingBadgeQueuedByKey.delete(k);
+      }
+    }
 
     if (task.isSearchCard && task.gen !== searchBadgeCheckGeneration) {
       for (const k of task.keys) {
@@ -1329,8 +1336,13 @@ function enqueueStreamingBadgeFetch(norm, sig, opts = {}) {
   const inflightKey = keys.find(k => streamingAutoBadgesInflight.has(k));
   if (inflightKey) {
     const existingTask = streamingBadgeQueuedByKey.get(inflightKey);
-    if (existingTask && priority < existingTask.priority) {
-      existingTask.priority = priority;
+    if (existingTask) {
+      if (!isSearchCard) {
+        existingTask.isSearchCard = false;
+      }
+      if (priority < existingTask.priority) {
+        existingTask.priority = priority;
+      }
     }
     return streamingAutoBadgesInflight.get(inflightKey);
   }
@@ -1349,11 +1361,22 @@ function enqueueStreamingBadgeFetch(norm, sig, opts = {}) {
     promise,
     resolve: resolveFn,
   };
-  for (const k of keys) streamingAutoBadgesInflight.set(k, promise);
-  streamingBadgeQueuedByKey.set(primaryKey, task);
+  for (const k of keys) {
+    streamingAutoBadgesInflight.set(k, promise);
+    streamingBadgeQueuedByKey.set(k, task);
+  }
   streamingBadgePendingQueue.push(task);
   pumpStreamingBadgeQueue();
   return promise;
+}
+
+function triggerPendingBadgeSlot(el) {
+  if (!el || el.getAttribute('data-badge-pending') !== '1') return;
+  el.removeAttribute('data-badge-pending');
+  const itemKey = el.getAttribute('data-badge-item-key') || '';
+  if (itemKey) {
+    scheduleAutoBadgesCheck(itemKey, true);
+  }
 }
 
 function ensureStreamingBadgeObserver() {
@@ -1363,14 +1386,13 @@ function ensureStreamingBadgeObserver() {
   streamingBadgeObserver = new IntersectionObserver(entries => {
     for (const entry of entries) {
       if (!entry.isIntersecting) continue;
-      const el = entry.target;
-      streamingBadgeObserver.unobserve(el);
-      if (el.getAttribute('data-badge-pending') !== '1') continue;
-      el.removeAttribute('data-badge-pending');
-      const itemKey = el.getAttribute('data-badge-item-key') || '';
-      if (itemKey) {
-        scheduleAutoBadgesCheck(itemKey, true);
+      const target = entry.target;
+      streamingBadgeObserver.unobserve(target);
+      if (target.matches && target.matches('.streaming-auto-badges[data-badge-pending="1"]')) {
+        triggerPendingBadgeSlot(target);
+        continue;
       }
+      target.querySelectorAll('.streaming-auto-badges[data-badge-pending="1"]').forEach(triggerPendingBadgeSlot);
     }
   }, { root: null, rootMargin: '250px 0px', threshold: 0.01 });
   return streamingBadgeObserver;
@@ -1382,13 +1404,26 @@ function observePendingStreamingBadges(rootEl) {
   const pendingSlots = scope.querySelectorAll('.streaming-auto-badges[data-badge-pending="1"]');
   if (!pendingSlots.length) return;
   const obs = ensureStreamingBadgeObserver();
+  const scopeVisible = (scope === document) || (scope.offsetParent !== null);
+  const vh = (typeof window !== 'undefined' && window.innerHeight) ? window.innerHeight : 900;
+  const seenTargets = new Set();
   pendingSlots.forEach(el => {
-    if (obs) {
-      obs.observe(el);
+    // Observe the visible card/parent container, NOT the empty <span> (hidden via .streaming-auto-badges:empty { display: none })
+    const target = (el.closest && el.closest('.card')) || el.parentElement || el;
+    if (scopeVisible && target && typeof target.getBoundingClientRect === 'function') {
+      const rect = target.getBoundingClientRect();
+      if ((rect.width > 0 || rect.height > 0) && rect.bottom >= -250 && rect.top <= vh + 250) {
+        triggerPendingBadgeSlot(el);
+        return;
+      }
+    }
+    if (obs && target) {
+      if (!seenTargets.has(target)) {
+        seenTargets.add(target);
+        obs.observe(target);
+      }
     } else {
-      el.removeAttribute('data-badge-pending');
-      const itemKey = el.getAttribute('data-badge-item-key') || '';
-      if (itemKey) scheduleAutoBadgesCheck(itemKey, true);
+      triggerPendingBadgeSlot(el);
     }
   });
 }
@@ -2466,6 +2501,9 @@ function showActiveResultsPane() {
     resultsDiscoverAnimeEl.style.display = (activeEl === resultsDiscoverAnimeEl) ? '' : 'none';
   }
   resultsEl = activeEl;
+  if (activeEl) {
+    observePendingStreamingBadges(activeEl);
+  }
   return activeEl;
 }
 
@@ -4164,6 +4202,7 @@ window.showAllCategoryResults = async function(btnEl, fieldName) {
     if (bodyEl) {
       const counterObj = { count: Object.keys(currentItemsMap).length };
       bodyEl.innerHTML = buildSectionInnerHtml(matched, counterObj);
+      observePendingStreamingBadges(bodyEl);
     }
   } catch (err) {
     if (inlineSlot && inlineSlot.parentNode) inlineSlot.remove();

@@ -1886,6 +1886,100 @@ class TestStreaming(unittest.TestCase):
         mock_at.assert_not_called()
         mock_yt.assert_not_called()
 
+    def test_check_enabled_services_foreign_only_preserved_with_ram_cache(self) -> None:
+        from app.streaming import check_enabled_services_for_title
+
+        fake_tmdb_payload = {
+            "id": 99901,
+            "results": {
+                "US": {
+                    "link": "https://www.themoviedb.org/movie/99901/watch?locale=US",
+                    "flatrate": [{"provider_id": 8, "provider_name": "Netflix"}],
+                },
+                "FR": {
+                    "link": "https://www.themoviedb.org/movie/99901/watch?locale=FR",
+                    "free": [{"provider_id": 234, "provider_name": "Arte"}],
+                },
+            },
+        }
+        with patch("app.tmdb._http_get_json", return_value=fake_tmdb_payload) as mock_tmdb_http, \
+             patch("app.streaming._http_get_html_probe") as mock_rp, \
+             patch("app.streaming.search_internet_archive") as mock_ar, \
+             patch("app.streaming.search_arte_tv") as mock_at, \
+             patch("app.streaming.search_youtube_free_video") as mock_yt:
+            r1 = check_enabled_services_for_title(
+                "Foreign Only Film",
+                year=2024,
+                media_type="movie",
+                tmdb_id=99901,
+                raiplay_enabled=False,
+                free_official_enabled={"raiplay": False},
+                archive_enabled=False,
+                arte_enabled=False,
+                youtube_enabled=False,
+                include_all_supported=False,
+                include_all_tmdb_providers=True,
+                api_key="fake-tmdb-key",
+            )
+            r2 = check_enabled_services_for_title(
+                "Foreign Only Film",
+                year=2024,
+                media_type="movie",
+                tmdb_id=99901,
+                raiplay_enabled=False,
+                free_official_enabled={"raiplay": False},
+                archive_enabled=False,
+                arte_enabled=False,
+                youtube_enabled=False,
+                include_all_supported=False,
+                include_all_tmdb_providers=True,
+                api_key="fake-tmdb-key",
+            )
+        # TMDB HTTP called only once (second call served from RAM cache)
+        mock_tmdb_http.assert_called_once()
+        mock_rp.assert_not_called()
+        mock_ar.assert_not_called()
+        mock_at.assert_not_called()
+        mock_yt.assert_not_called()
+        for res in (r1, r2):
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["available"], [])
+            codes = [c["country_code"] for c in res["foreign_availability"]]
+            self.assertEqual(codes, ["US", "FR"])
+            self.assertIn("Netflix", res["foreign_availability"][0]["providers"])
+
+    def test_check_enabled_services_foreign_availability_when_all_it_disabled(self) -> None:
+        from app.streaming import check_enabled_services_for_title
+
+        fake_tmdb_payload = {
+            "id": 99902,
+            "results": {
+                "GB": {
+                    "link": "https://www.themoviedb.org/movie/99902/watch?locale=GB",
+                    "flatrate": [{"provider_id": 337, "provider_name": "Disney Plus"}],
+                },
+            },
+        }
+        with patch("app.tmdb._http_get_json", return_value=fake_tmdb_payload):
+            res = check_enabled_services_for_title(
+                "UK Only Title",
+                year=2025,
+                media_type="movie",
+                tmdb_id=99902,
+                raiplay_enabled=False,
+                paid_subscriptions={},
+                free_official_enabled={"raiplay": False},
+                archive_enabled=False,
+                arte_enabled=False,
+                youtube_enabled=False,
+                include_all_supported=False,
+                include_all_tmdb_providers=False,
+                api_key="fake-tmdb-key",
+            )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["available"], [])
+        self.assertEqual([c["country_code"] for c in res["foreign_availability"]], ["GB"])
+
 
 if __name__ == "__main__":
     unittest.main()
