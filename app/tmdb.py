@@ -3843,3 +3843,31 @@ def get_tmdb_anime_latin_titles(
     with _ANIME_LATIN_TITLES_LOCK:
         _ANIME_LATIN_TITLES_CACHE[resolved_id] = (time.monotonic(), list(out))
     return out
+
+
+def get_tmdb_wikidata_id(
+    tmdb_id: int,
+    media_type: str = "movie",
+    api_key: str = "",
+    *,
+    timeout: float = 4.0,
+) -> str:
+    """Resolve Wikidata QID on demand via TMDB /{movie|tv}/{id}/external_ids."""
+    key = (api_key or "").strip()
+    if not key:
+        return ""
+    try:
+        tid = int(tmdb_id)
+    except (TypeError, ValueError):
+        return ""
+    if tid <= 0:
+        return ""
+    mtype = normalize_media_type(media_type)
+    kind = "tv" if is_tv_like(mtype) else "movie"
+    url = f"{TMDB_API_BASE}/{kind}/{tid}/external_ids?{urllib.parse.urlencode({'api_key': key})}"
+    try:
+        data = _http_get_json(url, timeout=timeout)
+    except Exception:
+        return ""
+    qid = str((data or {}).get("wikidata_id") or "").strip().upper() if isinstance(data, dict) else ""
+    return qid if re.match(r"^Q\d+$", qid) else ""

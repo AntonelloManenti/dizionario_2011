@@ -7,6 +7,7 @@ const API_ENDPOINTS = Object.freeze({
   searchSources: '/api/search/sources',
   unifiedSearch: '/api/unified-search',
   wikiSearch: '/api/wiki/search',
+  wikiCriticism: '/api/wiki/criticism',
   tmdbSearch: '/api/tmdb/search',
   tmdbNovita: '/api/tmdb/novita',
   tmdbSuggest: '/api/tmdb/suggest',
@@ -3192,6 +3193,7 @@ window.addEventListener('beforeunload', (e) => {
 });
 
 function closeModal() {
+  wikiCriticismModalToken += 1;
   modal.classList.remove('open');
   modalHistory = [];
   activeModalItem = null;
@@ -4274,10 +4276,28 @@ window.exportResults = async function(fmt) {
 };
 
 window.exportSingleFilm = async function(itemKey, fmt) {
-  const film = currentItemsMap[itemKey];
+  const film = getModalOrMapItem(itemKey, true) || currentItemsMap[itemKey];
   if (!film) return;
+  const exportFilm = { ...film };
+  const critInfo = getWikiCriticismItemInfo(film, itemKey);
+  if (critInfo && critInfo.sig) {
+    let critData = wikiCriticismCacheBySig.get(critInfo.sig) || null;
+    if (!critData && wikiCriticismPromiseBySig.has(critInfo.sig)) {
+      try {
+        critData = await Promise.race([
+          wikiCriticismPromiseBySig.get(critInfo.sig),
+          new Promise(resolve => setTimeout(() => resolve(null), 2500)),
+        ]);
+      } catch (_) {
+        critData = null;
+      }
+    }
+    if (critData && critData.found && String(critData.text || '').trim()) {
+      exportFilm.wiki_criticism = String(critData.text).trim();
+    }
+  }
   await performExportRequest(
-    { format: fmt, mode: 'single', film },
+    { format: fmt, mode: 'single', film: exportFilm },
     'exportSingleStatus',
   );
 };
@@ -8475,12 +8495,174 @@ function buildSingleSourceRatingsForModal(f, isTmdb, isOmdb) {
   return list;
 }
 
+const WIKI_CRITICISM_COLLAPSE_THRESHOLD = 1050;
+const WIKI_CRITICISM_PREVIEW_CHARS = 950;
+let wikiCriticismModalToken = 0;
+const wikiCriticismCacheBySig = new Map();
+const wikiCriticismPromiseBySig = new Map();
+const wikiCriticismExpandedBySig = new Set();
+
+function getWikiCriticismItemInfo(f, itemKey) {
+  if (!f || typeof f !== 'object') return null;
+  const mediaType = resolveItemMediaType(f, itemKey);
+  const title = String(f.titolo_it || '').trim();
+  const origTitle = String(f.titolo_orig || '').trim();
+  const year = f.anno ? String(f.anno).trim() : '';
+
+  let wikiUrl = String(f.wiki_url || '').trim();
+  if (!wikiUrl && Array.isArray(f.reviews)) {
+    const wikiRev = f.reviews.find(r => r && r.source === 'wikipedia' && r.url && /it\.wikipedia\.org/i.test(String(r.url)));
+    if (wikiRev) wikiUrl = String(wikiRev.url).trim();
+  }
+  if (wikiUrl && !/it\.wikipedia\.org/i.test(wikiUrl)) {
+    wikiUrl = '';
+  }
+
+  let wikidataId = String(
+    f.wikidata_id
+    || (f.external_ids && f.external_ids.wikidata_id)
+    || (f.source_entries && f.source_entries.wikipedia && f.source_entries.wikipedia.wikidata_id)
+    || ''
+  ).trim().toUpperCase();
+  if (!/^Q\d+$/.test(wikidataId)) wikidataId = '';
+
+  let tmdbId = '';
+  const rawTmdbId = f.tmdb_id
+    || (f.external_ids && f.external_ids.tmdb_id)
+    || (f.source === 'tmdb' ? f.id : '');
+  if (rawTmdbId && /^\d+$/.test(String(rawTmdbId).trim())) {
+    tmdbId = String(rawTmdbId).trim();
+  } else if (f.tmdb_url) {
+    const tm = String(f.tmdb_url).match(/\/(?:movie|tv)\/(\d+)/);
+    if (tm) tmdbId = tm[1];
+  }
+
+  if (!wikiUrl && !wikidataId && !tmdbId && !title && !origTitle) return null;
+  const sig = `${mediaType}|${wikiUrl}|${wikidataId}|${tmdbId}|${title.toLowerCase()}|${origTitle.toLowerCase()}|${year}`;
+  return { sig, mediaType, title, origTitle, year, wikiUrl, wikidataId, tmdbId };
+}
+
+function truncateWikiCriticismPreview(fullText, maxChars = WIKI_CRITICISM_PREVIEW_CHARS) {
+  const txt = String(fullText || '').trim();
+  if (txt.length <= maxChars) return txt;
+  const slice = txt.slice(0, maxChars);
+  const lastSentence = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('! '), slice.lastIndexOf('? '));
+  if (lastSentence >= Math.floor(maxChars * 0.65)) {
+    return `${slice.slice(0, lastSentence + 1).trim()} …`;
+  }
+  const lastSpace = slice.lastIndexOf(' ');
+  return `${(lastSpace > 0 ? slice.slice(0, lastSpace) : slice).trim()}…`;
+}
+
+function renderWikiCriticismParagraphsHtml(text, q) {
+  return String(text || '')
+    .split(/\n{2,}/)
+    .map(p => p.trim())
+    .filter(Boolean)
+    .map(p => `<p>${highlight(p, q)}</p>`)
+    .join('');
+}
+
+function renderWikiCriticismBlockHtml(sig, data, q) {
+  if (!data || !data.found || !String(data.text || '').trim()) return '';
+  const fullText = String(data.text).trim();
+  const isLong = fullText.length > WIKI_CRITICISM_COLLAPSE_THRESHOLD;
+  const isExpanded = !isLong || wikiCriticismExpandedBySig.has(sig);
+  const shownText = isExpanded ? fullText : truncateWikiCriticismPreview(fullText);
+  const srcLink = data.section_url
+    ? `<a href="${escHtml(data.section_url)}" target="_blank" rel="noopener noreferrer" style="margin-left:auto;font-size:0.78rem;font-weight:600;color:var(--ink-teal);">Apri fonte</a>`
+    : '';
+  const toggleHtml = isLong
+    ? `<div class="wiki-criticism-toggle-row"><button type="button" class="wiki-criticism-toggle-btn" onclick="toggleWikiCriticismExpand()">${isExpanded ? 'Riduci' : 'Leggi tutta'}</button></div>`
+    : '';
+  return `
+    <div class="unified-review-block wiki-criticism-block">
+      <div class="unified-review-header"><span>Critica Wikipedia</span>${srcLink}</div>
+      <div class="unified-review-text wiki-criticism-body">${renderWikiCriticismParagraphsHtml(shownText, q)}</div>
+      ${toggleHtml}
+    </div>
+  `;
+}
+
+function fetchWikiCriticismForItem(info) {
+  if (!info || !info.sig) return Promise.resolve(null);
+  if (wikiCriticismCacheBySig.has(info.sig)) {
+    return Promise.resolve(wikiCriticismCacheBySig.get(info.sig));
+  }
+  if (wikiCriticismPromiseBySig.has(info.sig)) {
+    return wikiCriticismPromiseBySig.get(info.sig);
+  }
+  const params = new URLSearchParams();
+  if (info.title) params.set('title', info.title);
+  if (info.origTitle) params.set('orig_title', info.origTitle);
+  if (info.year) params.set('year', info.year);
+  if (info.mediaType) params.set('media_type', info.mediaType);
+  if (info.wikiUrl) params.set('wiki_url', info.wikiUrl);
+  if (info.wikidataId) params.set('wikidata_id', info.wikidataId);
+  if (info.tmdbId) params.set('tmdb_id', info.tmdbId);
+
+  const prom = fetch(`${API_ENDPOINTS.wikiCriticism}?${params.toString()}`)
+    .then(r => (r.ok ? r.json() : null))
+    .then(data => {
+      if (data && data.ok === true) {
+        wikiCriticismCacheBySig.set(info.sig, data);
+        return data;
+      }
+      return null;
+    })
+    .catch(() => null)
+    .finally(() => {
+      wikiCriticismPromiseBySig.delete(info.sig);
+    });
+
+  wikiCriticismPromiseBySig.set(info.sig, prom);
+  return prom;
+}
+
+function hydrateModalWikiCriticism(itemKey, f, token, q) {
+  const info = getWikiCriticismItemInfo(f, itemKey);
+  if (!info) return;
+  if (wikiCriticismCacheBySig.has(info.sig)) {
+    const cached = wikiCriticismCacheBySig.get(info.sig);
+    const slot = document.getElementById('wikiCriticismSlot');
+    if (slot && cached && cached.found && String(cached.text || '').trim()) {
+      slot.innerHTML = renderWikiCriticismBlockHtml(info.sig, cached, q);
+    }
+    return;
+  }
+  fetchWikiCriticismForItem(info).then(data => {
+    if (token !== wikiCriticismModalToken || activeKey !== itemKey) return;
+    if (!modal || !modal.classList.contains('open')) return;
+    const slot = document.getElementById('wikiCriticismSlot');
+    if (!slot || !data || !data.found || !String(data.text || '').trim()) return;
+    slot.innerHTML = renderWikiCriticismBlockHtml(info.sig, data, q);
+  });
+}
+
+window.toggleWikiCriticismExpand = function() {
+  if (!activeModalItem || !activeKey) return;
+  const info = getWikiCriticismItemInfo(activeModalItem, activeKey);
+  if (!info) return;
+  const data = wikiCriticismCacheBySig.get(info.sig);
+  if (!data || !data.found) return;
+  if (wikiCriticismExpandedBySig.has(info.sig)) {
+    wikiCriticismExpandedBySig.delete(info.sig);
+  } else {
+    wikiCriticismExpandedBySig.add(info.sig);
+  }
+  const slot = document.getElementById('wikiCriticismSlot');
+  if (!slot) return;
+  const q = input.value.trim() ? lastQuery : '';
+  slot.innerHTML = renderWikiCriticismBlockHtml(info.sig, data, q);
+};
+
 function renderModalView(itemKey) {
   const f = getModalOrMapItem(itemKey, true);
   if (!f) return;
   activeKey = itemKey;
   activeModalItem = f;
   activeModalItemKey = itemKey;
+  const modalToken = ++wikiCriticismModalToken;
   const resolvedMediaType = resolveItemMediaType(f, itemKey);
   const modalFavStarHtml = renderFavoriteStarButtonHtml(f, itemKey, true);
   const q = input.value.trim() ? lastQuery : '';
@@ -8490,6 +8672,14 @@ function renderModalView(itemKey) {
   const isWiki = f.source === 'wikipedia';
   const isDiscoverKey = /^(novita_(movie|tv|anime)_|rec_)/.test(String(itemKey || ''));
   const isSearchModal = (appMode !== 'discover') && !isDiscoverKey;
+  const initialCritInfo = isSearchModal ? getWikiCriticismItemInfo(f, itemKey) : null;
+  const initialCritData = (initialCritInfo && wikiCriticismCacheBySig.get(initialCritInfo.sig)) || null;
+  const initialCritHtml = (initialCritInfo && initialCritData)
+    ? renderWikiCriticismBlockHtml(initialCritInfo.sig, initialCritData, q)
+    : '';
+  const wikiCriticismSlotHtml = isSearchModal
+    ? `<div id="wikiCriticismSlot" class="wiki-criticism-slot">${initialCritHtml}</div>`
+    : '';
 
   if (isUnified || (appMode === 'discover' && isTmdb)) {
     const effectiveSources = (Array.isArray(f.sources) && f.sources.length)
@@ -8604,7 +8794,7 @@ function renderModalView(itemKey) {
           ${renderUnifiedRatingsHtml(f.ratings, { hideTmdbBadge: isDiscoverOnly, layout: isSearchModal ? 'strip' : 'chips' })}
         </div>
       </div>
-      ${(reviewsHtml || emptyLocalReviewHtml || webHtml) ? `<div class="unified-reviews-list">${reviewsHtml}${emptyLocalReviewHtml}${webHtml}</div>` : ''}
+      ${(reviewsHtml || emptyLocalReviewHtml || webHtml || wikiCriticismSlotHtml) ? `<div class="unified-reviews-list">${reviewsHtml}${emptyLocalReviewHtml}${wikiCriticismSlotHtml}${webHtml}</div>` : ''}
       ${(isSearchModal && f.local_film) ? '<div id="wikiPanel"></div>' : ''}
       ${appMode !== 'discover' ? `<div class="modal-export-bar">
         <span style="font-size:0.8rem;font-weight:600;color:#475569;margin-right:2px;">Esporta scheda:</span>
@@ -8625,6 +8815,7 @@ function renderModalView(itemKey) {
       loadRecommendationsForModal(itemKey, f);
     } else {
       loadSameCreatorWorksForModal(itemKey, f);
+      if (isSearchModal) hydrateModalWikiCriticism(itemKey, f, modalToken, q);
     }
     // Lazy-load full TV show details (seasons, episodes, creators, cast, trailer, HD poster)
     if (isTvItem && f.id && !f._tvDetailsLoaded) {
@@ -8728,14 +8919,13 @@ function renderModalView(itemKey) {
       ? `<a href="${escHtml(f.wiki_url)}" target="_blank" rel="noopener" style="margin-left:auto;font-size:0.78rem;font-weight:600;color:var(--ink-teal);">Apri fonte</a>`
       : '';
     const wikiBodyHtml = isSearchModal
-      ? ((f.extract || f.wiki_url)
-          ? `<div class="unified-reviews-list">
-               <div class="unified-review-block">
-                 <div class="unified-review-header"><span>Scheda / Trama Wikipedia</span>${wikiLinkHtml}</div>
-                 ${f.extract ? `<div class="unified-review-text">${highlight(f.extract, q)}</div>` : ''}
-               </div>
-             </div>`
-          : '')
+      ? `<div class="unified-reviews-list">
+           ${(f.extract || f.wiki_url) ? `<div class="unified-review-block">
+             <div class="unified-review-header"><span>Scheda / Trama Wikipedia</span>${wikiLinkHtml}</div>
+             ${f.extract ? `<div class="unified-review-text">${highlight(f.extract, q)}</div>` : ''}
+           </div>` : ''}
+           ${wikiCriticismSlotHtml}
+         </div>`
       : '';
     modalBody.innerHTML = `
       ${isSearchModal ? '' : `<div class="unified-badges-row">${renderSourceBadge('wikipedia')}</div>`}
@@ -8761,6 +8951,7 @@ function renderModalView(itemKey) {
     `;
     modal.classList.add('open');
     modal.scrollTop = 0;
+    if (isSearchModal) hydrateModalWikiCriticism(itemKey, f, modalToken, q);
     return;
   }
 
@@ -8810,8 +9001,8 @@ function renderModalView(itemKey) {
           </div>
         `);
       }
-      if (blocks.length) {
-        reviewsSectionHtml = `<div class="unified-reviews-list">${blocks.join('')}</div>`;
+      if (blocks.length || wikiCriticismSlotHtml) {
+        reviewsSectionHtml = `<div class="unified-reviews-list">${blocks.join('')}${wikiCriticismSlotHtml}</div>`;
       }
     } else if (f.recensione) {
       reviewsSectionHtml = `<div class="modal-review"><strong>Sinossi:</strong> ${highlight(f.recensione, q)}</div>`;
@@ -8859,6 +9050,7 @@ function renderModalView(itemKey) {
       if (isTmdb) loadRecommendationsForModal(itemKey, f);
     } else {
       loadSameCreatorWorksForModal(itemKey, f);
+      if (isSearchModal) hydrateModalWikiCriticism(itemKey, f, modalToken, q);
     }
 
     if (isTmdb && f.id && !f.trailer) {
@@ -8950,6 +9142,7 @@ function renderModalView(itemKey) {
             : `<div class="unified-review-text dict-review-empty">Nessuna recensione inserita nel database locale.</div>`}
           ${renderMereghettiReviewFooterHtml(itemKey)}
         </div>
+        ${wikiCriticismSlotHtml}
       </div>
     `;
   } else if (f.recensione) {
@@ -8976,6 +9169,7 @@ function renderModalView(itemKey) {
   modal.scrollTop = 0;
   if (appMode !== 'discover') {
     loadSameCreatorWorksForModal(itemKey, f);
+    if (isSearchModal) hydrateModalWikiCriticism(itemKey, f, modalToken, q);
   }
 }
 window.openCardFromList = function(itemKey) {

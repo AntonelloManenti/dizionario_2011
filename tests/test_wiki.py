@@ -8,11 +8,14 @@ from unittest.mock import patch
 
 from app.wiki import (
     USER_AGENT,
+    WikiHttpError,
     _fetch_wikidata,
     _http_get_json,
     _parse_film_infobox,
     build_metadata_comparison,
     build_metadata_diffs,
+    fetch_wikipedia_criticism,
+    reset_criticism_cache_for_tests,
     verify_film_wikipedia,
 )
 
@@ -147,6 +150,323 @@ class TestWiki(unittest.TestCase):
         self.assertEqual(wd["metadata"]["regista"], "Federico Fellini")
         self.assertEqual(wd["metadata"]["cast"], "Marcello Mastroianni")
         self.assertEqual(wd["metadata"]["colore"], "b/n")
+
+
+class TestWikiCriticism(unittest.TestCase):
+    def setUp(self) -> None:
+        reset_criticism_cache_for_tests()
+
+    def tearDown(self) -> None:
+        reset_criticism_cache_for_tests()
+
+    def test_extracts_critica_section_excluding_noise_tables_and_refs(self) -> None:
+        sections_payload = {
+            "parse": {
+                "title": "La dolce vita",
+                "sections": [
+                    {"index": "1", "line": "Trama", "level": "2", "anchor": "Trama"},
+                    {"index": "2", "line": "Accoglienza", "level": "2", "anchor": "Accoglienza"},
+                    {"index": "3", "line": "Incassi", "level": "3", "anchor": "Incassi"},
+                    {"index": "4", "line": "Critica", "level": "3", "anchor": "Critica"},
+                    {"index": "5", "line": "Riconoscimenti", "level": "3", "anchor": "Riconoscimenti"},
+                    {"index": "6", "line": "Note", "level": "2", "anchor": "Note"},
+                ],
+            }
+        }
+        critica_html = {
+            "parse": {
+                "title": "La dolce vita",
+                "text": (
+                    '<h3><span class="mw-headline">Critica</span>'
+                    '<span class="mw-editsection">[modifica | modifica wikitesto]</span></h3>'
+                    '<div class="thumb tright"><img src="img.jpg" alt="x"><div class="thumbcaption">Didascalia immagine</div></div>'
+                    '<table class="wikitable"><tr><td>Tabella voti da scartare</td></tr></table>'
+                    '<p>All\'uscita nelle sale il film suscitò un acceso dibattito culturale e morale'
+                    '<sup class="reference">[1]</sup>, venendo presto riconosciuto come un capolavoro del cinema moderno [senza fonte].</p>'
+                    '<p>La critica internazionale ne elogiò la regia visionaria e la struttura episodica innovativa<sup class="reference">[2]</sup>.</p>'
+                    '<h4>Premi</h4><p>Palma d\'oro a Cannes 1960.</p>'
+                ),
+            }
+        }
+
+        calls: list[str] = []
+
+        def fake_get(url: str, timeout: float = 9.0, headers=None):
+            calls.append(url)
+            if "prop=sections" in url:
+                return sections_payload
+            if "section=4" in url:
+                return critica_html
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with patch("app.wiki._http_get_json", side_effect=fake_get):
+            res = fetch_wikipedia_criticism(
+                "La dolce vita",
+                year=1960,
+                media_type="movie",
+                wiki_url="https://it.wikipedia.org/wiki/La_dolce_vita",
+            )
+
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["found"])
+        self.assertEqual(res["page_title"], "La dolce vita")
+        self.assertEqual(res["section_title"], "Critica")
+        self.assertEqual(res["section_url"], "https://it.wikipedia.org/wiki/La_dolce_vita#Critica")
+        self.assertIn("capolavoro del cinema moderno", res["text"])
+        self.assertIn("regia visionaria", res["text"])
+        self.assertNotIn("Didascalia immagine", res["text"])
+        self.assertNotIn("Tabella voti", res["text"])
+        self.assertNotIn("[1]", res["text"])
+        self.assertNotIn("[2]", res["text"])
+        self.assertNotIn("senza fonte", res["text"].lower())
+        self.assertNotIn("modifica wikitesto", res["text"].lower())
+        self.assertNotIn("Palma d'oro", res["text"])
+        self.assertEqual(len(calls), 2)
+
+    def test_no_fallback_to_lead_when_criticism_section_missing(self) -> None:
+        sections_payload = {
+            "parse": {
+                "title": "Film senza critica",
+                "sections": [
+                    {"index": "1", "line": "Trama", "level": "2", "anchor": "Trama"},
+                    {"index": "2", "line": "Distribuzione", "level": "2", "anchor": "Distribuzione"},
+                    {"index": "3", "line": "Incassi", "level": "2", "anchor": "Incassi"},
+                    {"index": "4", "line": "Riconoscimenti", "level": "2", "anchor": "Riconoscimenti"},
+                ],
+            }
+        }
+        calls: list[str] = []
+
+        def fake_get(url: str, timeout: float = 9.0, headers=None):
+            calls.append(url)
+            return sections_payload
+
+        with patch("app.wiki._http_get_json", side_effect=fake_get):
+            res = fetch_wikipedia_criticism(
+                "Film senza critica",
+                media_type="movie",
+                wiki_url="https://it.wikipedia.org/wiki/Film_senza_critica",
+            )
+
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["found"])
+        self.assertEqual(res["text"], "")
+        self.assertEqual(res["section_url"], "")
+        self.assertEqual(len(calls), 1)
+
+    def test_priority_1_resolves_via_tmdb_external_ids_and_wikidata_itwiki(self) -> None:
+        wd_sitelink = {
+            "entities": {
+                "Q18407": {
+                    "sitelinks": {"itwiki": {"title": "La dolce vita"}}
+                }
+            }
+        }
+        sections_payload = {
+            "parse": {
+                "title": "La dolce vita",
+                "sections": [
+                    {"index": "2", "line": "Accoglienza", "level": "2", "anchor": "Accoglienza"},
+                ],
+            }
+        }
+        acc_html = {
+            "parse": {
+                "title": "La dolce vita",
+                "text": (
+                    "<p>Il film ottenne un consenso straordinario dalla critica europea e americana, "
+                    "diventando un punto di riferimento nella storia del cinema del Novecento.</p>"
+                ),
+            }
+        }
+
+        def fake_get(url: str, timeout: float = 9.0, headers=None):
+            if "wikidata.org" in url and "sitelinks" in url:
+                return wd_sitelink
+            if "prop=sections" in url:
+                return sections_payload
+            if "section=2" in url:
+                return acc_html
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with patch("app.wiki._http_get_json", side_effect=fake_get):
+            res = fetch_wikipedia_criticism(
+                "La dolce vita",
+                year=1960,
+                media_type="movie",
+                tmdb_id=439,
+                tmdb_api_key="dummy_key",
+                resolve_tmdb_wikidata_fn=lambda tid, mt, key: "Q18407",
+            )
+
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["found"])
+        self.assertEqual(res["section_url"], "https://it.wikipedia.org/wiki/La_dolce_vita#Accoglienza")
+        self.assertIn("consenso straordinario", res["text"])
+
+    def test_strict_search_fallback_rejects_human_and_wrong_media_and_supports_tv_anime(self) -> None:
+        # 1) Movie query encountering a human biography (Q5) and a TV series (Q5398426): both rejected
+        bad_search = {
+            "query": {
+                "pages": [
+                    {
+                        "index": 1,
+                        "title": "Federico Fellini",
+                        "extract": "Federico Fellini è stato un regista italiano.",
+                        "pageprops": {"wikibase_item": "Q7371"},
+                        "categories": [],
+                        "templates": [],
+                    },
+                    {
+                        "index": 2,
+                        "title": "Fargo (serie televisiva)",
+                        "extract": "Fargo è una serie televisiva statunitense del 2014.",
+                        "pageprops": {"wikibase_item": "Q15709878"},
+                        "categories": [],
+                        "templates": [{"title": "Template:FictionTV"}],
+                    },
+                ]
+            }
+        }
+        bad_wd = {
+            "entities": {
+                "Q7371": {"claims": {"P31": [{"mainsnak": {"datavalue": {"value": {"id": "Q5"}}}}]}},
+                "Q15709878": {
+                    "claims": {
+                        "P31": [{"mainsnak": {"datavalue": {"value": {"id": "Q5398426"}}}}],
+                        "P580": [{"mainsnak": {"datavalue": {"value": {"time": "+2014-04-15T00:00:00Z"}}}}],
+                    }
+                },
+            }
+        }
+
+        def fake_bad_get(url: str, timeout: float = 9.0, headers=None):
+            if "wikidata.org" in url:
+                return bad_wd
+            return bad_search
+
+        with patch("app.wiki._http_get_json", side_effect=fake_bad_get):
+            res_movie = fetch_wikipedia_criticism("Fargo", year=1996, media_type="movie")
+        self.assertTrue(res_movie["ok"])
+        self.assertFalse(res_movie["found"])
+
+        # 2) TV query accepts TV series (Q5398426) with matching year
+        tv_sections = {
+            "parse": {
+                "title": "Fargo (serie televisiva)",
+                "sections": [{"index": "3", "line": "Accoglienza critica", "level": "2", "anchor": "Accoglienza_critica"}],
+            }
+        }
+        tv_html = {
+            "parse": {
+                "title": "Fargo (serie televisiva)",
+                "text": "<p>La serie televisiva è stata accolta con grande entusiasmo dalla critica americana, lodata per scrittura e interpretazioni.</p>",
+            }
+        }
+
+        def fake_tv_get(url: str, timeout: float = 9.0, headers=None):
+            if "wikidata.org" in url:
+                return bad_wd
+            if "prop=sections" in url:
+                return tv_sections
+            if "section=3" in url:
+                return tv_html
+            return bad_search
+
+        with patch("app.wiki._http_get_json", side_effect=fake_tv_get):
+            res_tv = fetch_wikipedia_criticism("Fargo", year=2014, media_type="tv")
+        self.assertTrue(res_tv["found"])
+        self.assertIn("entusiasmo dalla critica", res_tv["text"])
+
+        # 3) Anime query accepts unified manga+anime page (Q21198342 + anime signal)
+        anime_search = {
+            "query": {
+                "pages": [
+                    {
+                        "index": 1,
+                        "title": "Cowboy Bebop",
+                        "extract": "Cowboy Bebop è una serie televisiva anime giapponese del 1998 prodotta da Sunrise.",
+                        "pageprops": {"wikibase_item": "Q211983"},
+                        "categories": [],
+                        "templates": [{"title": "Template:Fumetto e animazione"}],
+                    }
+                ]
+            }
+        }
+        anime_wd = {
+            "entities": {
+                "Q211983": {
+                    "claims": {
+                        "P31": [{"mainsnak": {"datavalue": {"value": {"id": "Q63952888"}}}}],
+                        "P580": [{"mainsnak": {"datavalue": {"value": {"time": "+1998-04-03T00:00:00Z"}}}}],
+                    }
+                }
+            }
+        }
+        anime_sections = {
+            "parse": {
+                "title": "Cowboy Bebop",
+                "sections": [{"index": "4", "line": "Accoglienza", "level": "2", "anchor": "Accoglienza"}],
+            }
+        }
+        anime_html = {
+            "parse": {
+                "title": "Cowboy Bebop",
+                "text": "<p>Cowboy Bebop è universalmente considerato uno dei migliori anime di sempre, celebrato dalla critica per colonna sonora e regia.</p>",
+            }
+        }
+
+        def fake_anime_get(url: str, timeout: float = 9.0, headers=None):
+            if "wikidata.org" in url:
+                return anime_wd
+            if "prop=sections" in url:
+                return anime_sections
+            if "section=4" in url:
+                return anime_html
+            return anime_search
+
+        with patch("app.wiki._http_get_json", side_effect=fake_anime_get):
+            res_anime = fetch_wikipedia_criticism("Cowboy Bebop", year=1998, media_type="anime")
+        self.assertTrue(res_anime["found"])
+        self.assertIn("migliori anime di sempre", res_anime["text"])
+
+    def test_criticism_cache_hits_and_does_not_cache_errors(self) -> None:
+        sections_payload = {
+            "parse": {
+                "title": "8½",
+                "sections": [{"index": "2", "line": "Critica", "level": "2", "anchor": "Critica"}],
+            }
+        }
+        crit_html = {
+            "parse": {
+                "title": "8½",
+                "text": "<p>Opera seminale acclamata dalla critica mondiale per la straordinaria libertà narrativa e la riflessione metacinematografica.</p>",
+            }
+        }
+
+        # 1) HTTP 429 must NOT be cached
+        with patch("app.wiki._http_get_json", side_effect=WikiHttpError(429, "Too many requests")):
+            err_res = fetch_wikipedia_criticism("8½", media_type="movie", wiki_url="https://it.wikipedia.org/wiki/8%C2%BD")
+        self.assertFalse(err_res["ok"])
+        self.assertFalse(err_res["found"])
+
+        # 2) Subsequent valid call succeeds and populates cache
+        call_count = 0
+
+        def fake_ok(url: str, timeout: float = 9.0, headers=None):
+            nonlocal call_count
+            call_count += 1
+            return sections_payload if "prop=sections" in url else crit_html
+
+        with patch("app.wiki._http_get_json", side_effect=fake_ok):
+            res1 = fetch_wikipedia_criticism("8½", media_type="movie", wiki_url="https://it.wikipedia.org/wiki/8%C2%BD")
+            res2 = fetch_wikipedia_criticism("8½", media_type="movie", wiki_url="https://it.wikipedia.org/wiki/8%C2%BD")
+
+        self.assertTrue(res1["found"])
+        self.assertFalse(res1["cached"])
+        self.assertTrue(res2["found"])
+        self.assertTrue(res2["cached"])
+        self.assertEqual(call_count, 2)
 
 
 if __name__ == "__main__":

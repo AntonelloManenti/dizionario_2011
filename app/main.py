@@ -74,6 +74,7 @@ from app.tmdb import (
     get_tmdb_recommendations_for_discover,
     get_tmdb_tv_detail,
     get_tmdb_watch_providers_catalog,
+    get_tmdb_wikidata_id,
     search_tmdb,
     search_tmdb_for_discover,
     suggest_tmdb_titles,
@@ -96,7 +97,7 @@ from app.updater import (
     launch_installer_and_exit,
     uninstall_app,
 )
-from app.wiki import verify_film_wikipedia
+from app.wiki import fetch_wikipedia_criticism, verify_film_wikipedia
 
 UI_DIR = Path(__file__).resolve().parent / "ui"
 
@@ -445,6 +446,30 @@ def make_handler(ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                 )
                 res["web_results"] = web_items
                 res["web_status"] = web_st
+                self._send_json(res, 200)
+                return
+
+            if path == "/api/wiki/criticism":
+                qs = urllib.parse.parse_qs(parsed.query)
+                title = (qs.get("title") or [""])[0]
+                orig_title = (qs.get("orig_title") or [""])[0]
+                year = (qs.get("year") or [""])[0]
+                mtype = normalize_media_type((qs.get("media_type") or ["movie"])[0], default="movie")
+                wiki_url = (qs.get("wiki_url") or [""])[0]
+                wikidata_id = (qs.get("wikidata_id") or [""])[0]
+                tmdb_id = (qs.get("tmdb_id") or [""])[0]
+                settings = load_settings(ctx.settings_path)
+                res = fetch_wikipedia_criticism(
+                    title,
+                    orig_title=orig_title,
+                    year=year,
+                    media_type=mtype,
+                    wiki_url=wiki_url,
+                    wikidata_id=wikidata_id,
+                    tmdb_id=tmdb_id,
+                    tmdb_api_key=settings.get("tmdb_api_key", ""),
+                    resolve_tmdb_wikidata_fn=get_tmdb_wikidata_id,
+                )
                 self._send_json(res, 200)
                 return
 

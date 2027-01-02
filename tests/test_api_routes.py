@@ -36,6 +36,7 @@ class TestApiRoutesContract(unittest.TestCase):
         all_backend = get_routes | post_routes
 
         self.assertIn("/api/wiki/search", get_routes)
+        self.assertIn("/api/wiki/criticism", get_routes)
         self.assertIn("/api/unified-search", get_routes)
         self.assertIn("/api/search", get_routes)
         self.assertIn("/api/tmdb/search", get_routes)

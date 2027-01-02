@@ -3842,6 +3842,47 @@ body.mode-discover .source-toggle {
 .unified-review-text {
   text-align: justify;
 }
+.wiki-criticism-slot:empty {
+  display: none;
+  margin: 0;
+}
+.unified-reviews-list:has(> .wiki-criticism-slot:only-child:empty) {
+  display: none;
+  margin: 0;
+}
+.wiki-criticism-block {
+  user-select: text;
+  -webkit-user-select: text;
+}
+.wiki-criticism-body {
+  user-select: text;
+  -webkit-user-select: text;
+}
+.wiki-criticism-body p {
+  margin: 0 0 8px;
+}
+.wiki-criticism-body p:last-child {
+  margin-bottom: 0;
+}
+.wiki-criticism-toggle-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+.wiki-criticism-toggle-btn {
+  background: transparent;
+  border: none;
+  padding: 2px 4px;
+  color: var(--ink-teal);
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.wiki-criticism-toggle-btn:hover {
+  color: var(--accent-primary);
+}
 .dict-review-empty {
   color: var(--muted);
   font-style: italic;
