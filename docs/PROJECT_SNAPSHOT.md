@@ -5,22 +5,19 @@
 
 ## Git & Version State
 <!-- SNAPSHOT_GIT_START -->
-- **Ultimo aggiornamento:** `2027-01-02 02:08 UTC`
+- **Ultimo aggiornamento:** `2027-01-02 02:13 UTC`
 - **Branch attivo:** `dev`
-- **Versione:** `1.1.0-beta.2 (beta, from app/__init__.py)`
+- **Versione:** `1.1.0 (stable, from app/__init__.py)`
 - **Stato Git (`git status --short`):**
   - `M STATO_PROGETTO.md`
   - ` M app/__init__.py`
-  - ` M app/ui/app.js`
-  - ` M app/ui/index.html`
-  - ` M app/ui/styles.css`
 - **Ultimi commit:**
+  - `35ebc0b refactor(ui): remove main search bar source dropdown, keep multi-source in advanced search, and release v1.1.0-beta.2`
   - `4995386 feat(wiki,modal,export): add on-demand Italian Wikipedia criticism section to dictionary modal and single-card exports`
   - `7aba81d fix(ui,streaming): single-bottle loading, centered settings loaders, reliable badge observer, strict Archive.org matching, and release v1.1.0-beta.1`
   - `647a570 fix(ui): elevate search dropdowns above results, restyle search bar pill, and release v1.0.42-beta.4`
   - `a0cc229 fix(streaming): observe visible card containers for platform badges and harden foreign fallback`
-  - `7612321 perf(streaming): throttle platform badge checks, parallelize Film/TV resolution, and release v1.0.42-beta.3`
-- **Ultimi tag:** `v1.1.0-beta.1`, `v1.0.42-beta.4`, `v1.0.42-beta.3`, `v1.0.42-beta.2`, `v1.0.42-beta.1`
+- **Ultimi tag:** `v1.1.0-beta.2`, `v1.1.0-beta.1`, `v1.0.42-beta.4`, `v1.0.42-beta.3`, `v1.0.42-beta.2`
 <!-- SNAPSHOT_GIT_END -->
 
 ## Governance Files
